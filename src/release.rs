@@ -178,7 +178,7 @@ fn publish_one(project: &Project, lock: &Lock, member: &Member, folder: &Folder,
     if !unproved {
         eprintln!("Proving {} {} and what it uses", package.name, package.version);
         prover::start()?;
-        let failed: Vec<_> = prover::prove(&units.iter().collect::<Vec<_>>())?.into_iter().filter(|v| !v.proved).collect();
+        let failed: Vec<_> = prover::prove(&units.iter().collect::<Vec<_>>(), prover::PATIENCE)?.into_iter().filter(|v| !v.proved).collect();
         if let Some(first) = failed.first() {
             bail!("`{}` isn't proved. `--unproved` publishes it anyway, and says so.\n{}", first.name, first.log.trim());
         }
@@ -336,7 +336,7 @@ pub fn prove_again(folder: &Folder, name: &str, version: &Version) -> Result<()>
     units.push(unit(pack::unpack(&folder.archive(name, release)?)?)?);
     let sorted = crate::project::sort(&units)?;
     prover::start()?;
-    if let Some(bad) = prover::prove(&sorted)?.into_iter().find(|v| !v.proved) {
+    if let Some(bad) = prover::prove(&sorted, prover::PATIENCE)?.into_iter().find(|v| !v.proved) {
         bail!("`{}` isn't proved here.\n{}", bad.name, bad.log.trim());
     }
     if units.iter().any(|u| !u.manifest.package.unproved.is_empty()) {

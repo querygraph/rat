@@ -111,6 +111,9 @@ enum Cmd {
     },
     /// Check the proofs of the project and of all that it uses, together
     Prove {
+        /// How many seconds one step may take
+        #[arg(long, default_value_t = prover::PATIENCE, value_parser = clap::value_parser!(u32).range(1..))]
+        timeout: u32,
         #[arg(long)]
         locked: bool,
         #[arg(long)]
@@ -255,6 +258,9 @@ enum DenCmd {
         /// Don't see whether Rattle compiles it, which takes Docker
         #[arg(long, requires = "unproved")]
         untried: bool,
+        /// How many seconds one step of the proof may take
+        #[arg(long, default_value_t = prover::PATIENCE, value_parser = clap::value_parser!(u32).range(1..))]
+        timeout: u32,
         /// The address that the den is served from
         #[arg(long, default_value = den::HOME)]
         url: String,
@@ -362,7 +368,7 @@ fn go(cli: Cli) -> Result<()> {
         Cmd::Test { names, ignored, prove, timeout, locked, json } => {
             test(&open()?, mode(locked), &prover::Asked { filters: &names, ignored, seconds: timeout }, prove, json)
         }
-        Cmd::Prove { locked, json } => prove(&open()?, mode(locked), json),
+        Cmd::Prove { timeout, locked, json } => prove(&open()?, mode(locked), timeout, json),
         Cmd::Vendor => {
             let project = open()?;
             let mut units = project.units(&project.settle(Mode::Usual, &[])?, &project.chosen(), false)?;
@@ -484,11 +490,19 @@ fn den_command(command: DenCmd) -> Result<()> {
             println!("Yanked {name} {version}. Sign the den to say so.");
         }
         DenCmd::Prove { den, name, version } => release::prove_again(&den::Folder(den), &name, &version)?,
-        DenCmd::Rox { den, copy, report, original, revise, unproved, untried, url } => {
+        DenCmd::Rox { den, copy, report, original, revise, unproved, untried, timeout, url } => {
             let made = rox::publish(
                 &den::Folder(den),
                 &copy,
-                &rox::Given { unproved, untried, original: original.as_deref(), reports: &report, revise: revise.as_deref(), url: &url },
+                &rox::Given {
+                    unproved,
+                    untried,
+                    original: original.as_deref(),
+                    reports: &report,
+                    revise: revise.as_deref(),
+                    url: &url,
+                    seconds: timeout,
+                },
             )?;
             println!(
                 "{} {} {}, with {} and {}\nsha256 {}",
@@ -788,11 +802,11 @@ fn write_program(place: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn prove(project: &Project, mode: Mode, as_json: bool) -> Result<()> {
+fn prove(project: &Project, mode: Mode, seconds: u32, as_json: bool) -> Result<()> {
     let units = project.units(&project.settle(mode, &[])?, &project.some()?, false)?;
     prover::start()?;
     let started = std::time::Instant::now();
-    let verdicts = prover::prove(&units.iter().collect::<Vec<_>>())?;
+    let verdicts = prover::prove(&units.iter().collect::<Vec<_>>(), seconds)?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&json!({"rattle": prover::rattle(), "packages": verdict_list(&verdicts, &units)}))?);
     } else {
@@ -857,7 +871,7 @@ fn test(project: &Project, mode: Mode, asked: &prover::Asked, prove: bool, as_js
         let mut proofs = json!(null);
         if prove && !tests.is_empty() {
             units.push(prover::io_harness(units.last().context("no package")?)?);
-            let verdicts = prover::prove(&units.iter().collect::<Vec<_>>())?;
+            let verdicts = prover::prove(&units.iter().collect::<Vec<_>>(), prover::PATIENCE)?;
             unproved += verdicts.iter().filter(|v| !v.proved).count();
             proofs = json!(verdict_list(&verdicts, &units));
             if !as_json {

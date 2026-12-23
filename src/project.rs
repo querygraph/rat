@@ -76,6 +76,8 @@ pub struct Unit {
     pub uses: Vec<String>,
     pub edition: Option<String>,
     pub features: Vec<String>,
+    /// What `env!` finds.
+    pub environment: BTreeMap<String, String>,
     /// Whether to keep its tests, which then count as part of it.
     pub tests: bool,
 }
@@ -93,7 +95,17 @@ impl Unit {
     pub fn new(manifest: Manifest, files: Files) -> Result<Unit> {
         let uses = manifest.dependencies.iter().map(|(n, d)| d.key(n)).collect();
         let root = manifest::root(&manifest, &files)?;
-        Ok(Unit { name: manifest.package.name.clone(), root, manifest, files, uses, edition: None, features: vec![], tests: false })
+        Ok(Unit {
+            name: manifest.package.name.clone(),
+            root,
+            manifest,
+            files,
+            uses,
+            edition: None,
+            features: vec![],
+            environment: BTreeMap::new(),
+            tests: false,
+        })
     }
 
     /// The crate with its tests, and with what they use.
@@ -719,7 +731,20 @@ pub fn rox_unit(copy: &crate::rox::Copy, files: Files) -> Unit {
         axioms: vec![],
         unproved: vec![],
     };
+    // Cargo sets these for rustc. Few crates read them, and the others keep the proofs that they have.
+    let asks = files.iter().any(|(p, b)| p.ends_with(".rs") && b.windows(6).any(|w| w == b"CARGO_"));
+    let v = &copy.version;
+    let environment = [
+        ("CARGO_CRATE_NAME", krate(&copy.name)),
+        ("CARGO_PKG_NAME", copy.name.clone()),
+        ("CARGO_PKG_VERSION", v.to_string()),
+        ("CARGO_PKG_VERSION_MAJOR", v.major.to_string()),
+        ("CARGO_PKG_VERSION_MINOR", v.minor.to_string()),
+        ("CARGO_PKG_VERSION_PATCH", v.patch.to_string()),
+        ("CARGO_PKG_VERSION_PRE", v.pre.to_string()),
+    ];
     Unit {
+        environment: environment.into_iter().filter(|_| asks).map(|(k, v)| (k.to_string(), v)).collect(),
         name: format!("{ROX}{}", copy.name),
         manifest: Manifest {
             package,

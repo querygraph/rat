@@ -416,3 +416,43 @@ fn many_rats_prove_at_once() {
         }
     });
 }
+
+#[test]
+#[ignore = "needs Docker"]
+fn a_proof_can_be_stopped() {
+    let w = World::new();
+    let container =
+        format!("rat-{}", serde_json::from_str::<serde_json::Value>(include_str!("../assets/prover.json")).unwrap()["id"].as_str().unwrap());
+    let name = format!("slow{}", std::process::id());
+    w.ok(".", &["new", &name]);
+    let many: String =
+        (0..300).map(|n| format!("pub fn f{n}(a: u32, b: u32) -> u32 {{ if a < b {{ a / 2 + {n} % 7 }} else {{ b / 2 }} }}\n")).collect();
+    w.write(&format!("{name}/src/lib.rt"), &many);
+    let (good, said) = w.rat(&name, &["prove", "--timeout", "1"]);
+    assert!(!good && said.contains("took more than 1 s"), "{said}");
+    // Whoever stops rat stops the proof.
+    let runs = || {
+        let done = Command::new("docker").args(["exec", &container, "ps", "-o", "args"]).output().unwrap();
+        String::from_utf8_lossy(&done.stdout).lines().filter(|l| l.contains(&format!("--crate-name {name}"))).count()
+    };
+    let mut rat = Command::new(env!("CARGO_BIN_EXE_rat"))
+        .arg("prove")
+        .current_dir(w.at(&name))
+        .env("RAT_CACHE", w.at("cache"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let wait = |what: &dyn Fn() -> bool| {
+        (0..100).any(|_| {
+            what() || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                false
+            }
+        })
+    };
+    assert!(wait(&|| runs() > 0), "the proof never started");
+    rat.kill().unwrap();
+    rat.wait().unwrap();
+    assert!(wait(&|| runs() == 0), "the proof goes on with no rat");
+}

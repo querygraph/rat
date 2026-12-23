@@ -11,6 +11,7 @@ rattle_library(
     srcs = glob(["src/**", "{root}"]),
     axioms = {axioms},
     const_eval = True,
+    crate_env = {environment},
     crate_edition = "{edition}",
     crate_features = {features},
     root = "{root}",
@@ -147,6 +148,20 @@ TEST_DEPS = [Label(d) for d in %r]
 AXIOMS = %r
 """ % ([_STD] + [label(d) for d in deps], [label(d) for d in test_deps], axioms.keys())
 
+def _environment(p):
+    """What Cargo gives rustc, and rat gives the prover."""
+    numbers, _, pre = p["version"].partition("+")[0].partition("-")
+    major, minor, patch = numbers.split(".")
+    return {
+        "CARGO_CRATE_NAME": _crate(p["name"]),
+        "CARGO_PKG_NAME": p["name"].removeprefix("rox:"),
+        "CARGO_PKG_VERSION": p["version"],
+        "CARGO_PKG_VERSION_MAJOR": major,
+        "CARGO_PKG_VERSION_MINOR": minor,
+        "CARGO_PKG_VERSION_PATCH": patch,
+        "CARGO_PKG_VERSION_PRE": pre,
+    }
+
 def _rat_impl(mctx):
     tags = [tag for mod in mctx.modules for tag in mod.tags.lock]
     if len(tags) != 1:
@@ -177,6 +192,7 @@ def _rat_impl(mctx):
                 root = p["root"],
                 axioms = repr(p.get("axioms", [])),
                 edition = p.get("edition", ""),
+                environment = repr(_environment(p)) if is_rox else "{}",
                 features = repr(p.get("features", [])),
                 unproved = repr(p.get("unproved", [])),
                 deps = repr([_STD] + [label(d) for d in p.get("dependencies", [])]),

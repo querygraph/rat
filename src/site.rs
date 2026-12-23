@@ -160,6 +160,9 @@ fn copies(name: &str, list: &[&Copy]) -> String {
             if copy.as_published() { ",".into() } else { format!(", for {}", e(&o.target)) },
             if o.features.is_empty() { "off".into() } else { e(&o.features.join(", ")) }
         );
+        if copy.proof.is_some() {
+            body += "<p>The proof says that this code has no undefined behavior on x86-64 Linux with those features, for callers that keep to its types and to what its unsafe functions ask. It doesn’t say that the code does what its author meant. Code that is only for other systems isn’t covered, and what its macros write is checked where they are used.</p>\n";
+        }
         if let Some(why) = &copy.revised {
             body += &format!("<p>Better than the copy before it: {}</p>\n", e(why));
         }

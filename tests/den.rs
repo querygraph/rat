@@ -549,7 +549,7 @@ fn a_crate_as_published() {
     };
     report(lib);
     entry(&sum, false);
-    refused(&[], "needs a --report");
+    refused(&[], "needs a proof or a --report");
     entry(&sum, true);
     refused(&["--report", "report.json"], "yanked");
     entry(&"a".repeat(64), false);

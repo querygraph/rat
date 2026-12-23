@@ -27,6 +27,8 @@ const LIBRARY_CRATES: &[(&str, &str)] = &[
     ("alloc", ",core,global"),
     ("std", ",core,access,alloc,global,heap,os"),
 ];
+/// How long one step of a proof may take, unless somebody says otherwise. Most take seconds.
+pub const PATIENCE: u32 = 1800;
 /// Part of each proof's name, so a change here proves everything again.
 const STEPS: &str = "1";
 
@@ -65,6 +67,36 @@ fn ran(args: &[&str], input: Option<&[u8]>) -> Result<Output> {
         bail!("docker {}: {}", args[0], String::from_utf8_lossy(&done.stderr).trim());
     }
     Ok(done)
+}
+
+/// Run a script in the container, with files for it to unpack where it says `$unpack`. Everything that it starts ends
+/// when this rat does, even if somebody stops it: rat holds the script's input open, and the script watches it.
+/// `$d` is a new folder that goes when it ends.
+fn script(name: &str, script: &str, tar: &[u8]) -> Result<Output> {
+    let whole = format!(
+        "exec 3<&0 < /dev/null; (cat <&3 > /dev/null; kill -TERM 0) & w=$!; mkdir -p /rat/run; find /rat/run -maxdepth 1 -mmin +2880 -exec rm -rf {{}} +; d=$(mktemp -d /rat/run/XXXXXX)
+trap 'kill $w 2> /dev/null; rm -rf \"$d\"' EXIT; trap 'exit 143' TERM INT
+{script}"
+    );
+    // The watcher may only read what comes after the files.
+    let whole =
+        whole.replacen("exec 3<&0 < /dev/null;", &format!("exec 3<&0 < /dev/null; f=$(mktemp /tmp/rat-XXXXXX); head -c {} <&3 > $f;", tar.len()), 1);
+    let whole = whole.replace("$unpack", "{ tar xf $f; rm -f $f; }");
+    let mut command = Command::new("docker");
+    command.args(["exec", "-i", name, "sh", "-ec", &whole]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().context("rat runs Rattle in Docker, and can't start `docker`")?;
+    let mut pipe = child.stdin.take();
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(move || {
+            if let Some(pipe) = &mut pipe {
+                let _ = pipe.write_all(tar).and_then(|()| pipe.flush());
+            }
+            pipe
+        });
+        let done = child.wait_with_output();
+        drop(sent.join());
+        Ok(done?)
+    })
 }
 
 fn tar_of<'a>(files: impl Iterator<Item = (String, &'a [u8])>) -> Result<Vec<u8>> {
@@ -232,6 +264,9 @@ fn conditions(unit: &Unit) -> Vec<String> {
     for feature in &unit.features {
         words.extend(["--feature".to_string(), format!("{}/{feature}", unit.krate())]);
     }
+    for (key, value) in &unit.environment {
+        words.extend(["--env".to_string(), format!("{}/{key}={value}", unit.krate())]);
+    }
     if unit.tests {
         words.push("--tests".to_string());
     }
@@ -253,11 +288,10 @@ pub fn build(units: &[&Unit]) -> Result<(Vec<u8>, String)> {
         words.push(format!("{}={}/{},core,std{uses}", unit.krate(), unit.krate(), unit.root));
     }
     let line = words.iter().map(|w| quoted(w)).collect::<Vec<_>>().join(" ");
-    let script =
-        format!("d=$(mktemp -d /rat/run/XXXXXX); trap 'rm -rf \"$d\"' EXIT; mkdir \"$d/in\"; cd \"$d/in\"; tar xf -; {line} >&2; cat ../out");
+    let steps = format!("mkdir \"$d/in\"; cd \"$d/in\"; $unpack; {line} >&2; cat ../out");
     let files: Vec<_> = sources(units).collect();
     let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
-    let done = docker(&["exec", "-i", &container(), "sh", "-ec", &script], Some(&tar))?;
+    let done = script(&container(), &steps, &tar)?;
     let said = String::from_utf8_lossy(&done.stderr).into_owned();
     if !done.status.success() {
         bail!("Rattle can't compile it.\n{}", said.trim());
@@ -390,8 +424,8 @@ pub fn test(units: &[&Unit], asked: &Asked) -> Result<Vec<Test>> {
         steps += &format!("$R link --crate-name {harness} --unproved --threads $threads --output ../{harness} {objects} ../o/{harness}.rts\n");
     }
     let id = format!("test-{}-{}", std::process::id(), &util::sha256(format!("{:?}{krate}", std::time::SystemTime::now()).as_bytes())[..8]);
-    let script = format!(
-        "R={}; threads={cpus}; mkdir -p /rat/built /rat/run/{id}/in /rat/run/{id}/o; chmod 755 /rat/run /rat/run/{id}; cd /rat/run/{id}/in; tar xf -
+    let whole = format!(
+        "R={}; threads={cpus}; mkdir -p /rat/built /rat/run/{id}/in /rat/run/{id}/o; chmod 755 /rat/run /rat/run/{id}; cd /rat/run/{id}/in; $unpack
 exec 9> /rat/built.lock; flock 9
 if [ \"$(cat /rat/built/whole 2> /dev/null)\" != {} ]; then rm -rf /rat/built/*
 {library}echo {} > /rat/built/whole; fi
@@ -405,7 +439,7 @@ flock -u 9
     files.extend(HARNESS.iter().map(|(p, b)| (format!("rat_harness/{p}"), b.as_bytes().to_vec())));
     let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
     let name = container();
-    let went = docker(&["exec", "-i", &name, "sh", "-ec", &script], Some(&tar)).and_then(|built| {
+    let went = script(&name, &whole, &tar).and_then(|built| {
         if !built.status.success() {
             bail!("Rattle can't compile `{}` with its tests.\n{}", tested.name, String::from_utf8_lossy(&built.stderr).trim());
         }
@@ -608,7 +642,7 @@ fn step_words(step: &str, unit: &Unit, at: &dyn Fn(&str, &str) -> String, below:
 }
 
 /// Prove each unit against the exact versions below it, dependencies first. A proof that was done before is kept.
-pub fn prove(units: &[&Unit]) -> Result<Vec<Verdict>> {
+pub fn prove(units: &[&Unit], seconds: u32) -> Result<Vec<Verdict>> {
     let keys = keys(units);
     let at = |name: &str, path: &str| format!("work/{}/{path}", keys[name]);
     let mut files: Vec<(String, Vec<u8>)> = vec![];
@@ -627,7 +661,7 @@ pub fn prove(units: &[&Unit]) -> Result<Vec<Verdict>> {
         for step in ["interface", "contracts", "theorem", "typing"] {
             let words = step_words(step, unit, &at, &below)?;
             let line: Vec<String> = words.iter().map(|w| if w == "$threads" { "$threads".to_string() } else { quoted(w) }).collect();
-            steps += &format!("{}\n", line.join(" "));
+            steps += &format!("timeout -k 5 {seconds} {}\n", line.join(" "));
         }
         let key = &keys[&unit.name];
         files.push((format!("{key}/steps"), steps.into_bytes()));
@@ -635,35 +669,45 @@ pub fn prove(units: &[&Unit]) -> Result<Vec<Verdict>> {
         files.extend(unit.files.iter().map(|(p, b)| (format!("{key}/{p}"), b.clone())));
     }
     // The recipe's paths start at /rattle, and rat's own work is beside them.
-    let mut script = String::from(
-        "mkdir -p /rat/work
-n=$(mktemp -d /rat/run/XXXXXX); trap 'rm -rf \"$n\"' EXIT; tar xf - -C \"$n\"
-cat > \"$n/one\" <<'END'
-cd /rat/work/$1 && touch . && [ ! -e proved ] || exit 0
-for each in $(cat needs); do [ -e ../$each/proved ] || { echo 'error: a package that this one uses is not proved' > log; exit 0; }; done
-if sh -e steps > log 2>&1; then rm -rf *.cache; touch proved; else rm -rf *.cache; fi
+    let mut steps = format!(
+        "export d; mkdir -p /rat/work /rat/view /rat/locks; exec 9> /rat/locks/view; flock 9
+for p in /rattle/bazel-out /rattle/external /rat/work; do [ -e /rat/view/${{p##*/}} ] || ln -s $p /rat/view/${{p##*/}}; done; exec 9>&-
+cd \"$d\"; $unpack
+cat > one <<'END'
+# Another rat may want the same proof. It waits here, and then finds it done.
+exec 8> /rat/locks/$1; flock 8; cd /rat/work
+if [ -e $1/proved ]; then touch $1; cd $1; else
+  rm -rf $1; mv \"$d/$1\" $1; cd $1
+  for each in $(cat needs); do [ -e ../$each/proved ] || {{ echo 'error: a package that this one uses is not proved' > \"$d/$1.log\"; exit 0; }}; done
+  # A proof can take 5 GB, so only a few run at once, whoever asked for them.
+  while :; do for slot in 1 2 3 4; do exec 7> /rat/locks/slot$slot; flock -n 7 && break 2; done; sleep 1; done
+  if sh -e steps > log 2>&1; then touch proved; else
+    case $? in 124|137|143) echo 'error: a step took more than {seconds} s, so rat stopped it' >> log;; esac
+  fi
+  rm -rf *.cache
+fi
+cp log \"$d/$1.log\"; [ ! -e proved ] || touch \"$d/$1.proved\"
 END
-exec 9> /rat/lock; flock 9
-mkdir -p /rat/view; for p in /rattle/bazel-out /rattle/external /rat/work; do [ -e /rat/view/${p##*/} ] || ln -s $p /rat/view/${p##*/}; done
-(cd \"$n\"; for k in */; do [ -e /rat/work/$k/proved ] || { rm -rf /rat/work/$k; mv $k /rat/work/; }; done)
-",
+"
     );
     let cpus = processors()?.div_ceil(2);
     for level in 0..=depth.values().max().copied().unwrap_or(0) {
         let these: Vec<&str> = units.iter().filter(|u| depth[u.name.as_str()] == level).map(|u| keys[&u.name].as_str()).collect();
-        // A proof can take 5 GB, so few run at once, and they share the processors.
+        // They share the processors.
         let jobs = these.len().min(cpus.div_ceil(2)).min(4);
-        script += &format!("export threads={}; echo {} | xargs -n1 -P{jobs} sh \"$n/one\"\n", (cpus / jobs.max(1)).max(1), these.join(" "));
+        steps += &format!("export threads={}; echo {} | xargs -n1 -P{jobs} sh \"$d/one\"\n", (cpus / jobs.max(1)).max(1), these.join(" "));
     }
-    script += "cd /rat/work\n";
     for unit in units {
         let key = &keys[&unit.name];
-        script += &format!("[ -e {key}/proved ] && echo '{key} proved' || echo '{key} failed'; tail -c 4000 {key}/log | sed 's/^/| /'\n");
+        steps += &format!("[ -e {key}.proved ] && echo '{key} proved' || echo '{key} failed'; tail -c 4000 {key}.log | sed 's/^/| /'\n");
     }
     // Keep the newest few hundred proofs.
-    script += "ls -1t | tail -n +400 | xargs -r rm -rf\n";
+    steps += "cd /rat/work; ls -1t | tail -n +400 | xargs -r rm -rf\n";
     let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
-    let done = ran(&["exec", "-i", &container(), "sh", "-ec", &script], Some(&tar))?;
+    let done = script(&container(), &steps, &tar)?;
+    if !done.status.success() {
+        bail!("the prover stopped. {}", String::from_utf8_lossy(&done.stderr).trim());
+    }
     let said = String::from_utf8_lossy(&done.stdout).into_owned();
     let mut verdicts: Vec<Verdict> = vec![];
     for line in said.lines() {

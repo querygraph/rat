@@ -305,6 +305,9 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         if changed.len() == 1 { "1 changed copy".into() } else { format!("{} changed copies", changed.len()) },
         count(others + newer.len(), "crate"),
     );
+    if proved > 0 && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        println!("The proofs are for x86-64 Linux, and this machine is another.");
+    }
     if !changed.is_empty() {
         println!("Cargo.lock has the checksums that the den signed. Build with cargo, as always.");
     }

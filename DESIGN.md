@@ -50,7 +50,9 @@ cache with files of different ages shows an older den and never a broken one. Ho
 exact version, or a package with nothing older, doesn't wait.
 
 **Proof in a container.** Sources stream in and results stream out. It has no network, no mounts and no capabilities. So
-it doesn't matter which folders Docker shares, or whether Docker is on this machine.
+it doesn't matter which folders Docker shares, or whether Docker is on this machine. At most four proofs run at once, whoever asked
+for them, and one that two people want is done once. A step that takes over half an hour is stopped. If you stop rat, its proofs
+stop too.
 
 **Tests in processes of their own.** `rat test` uses Rattle's harness programs and its rules for what passes, so a test means the
 same here and in Bazel. Each test runs alone, so one that aborts or never ends fails only itself. `[dev-dependencies]` are resolved
@@ -81,7 +83,7 @@ an import feature:
   can build alone and still fail its users. This compares names, not types or what a macro writes, so a test with a real
   project is still worth its time.
 - A crate that needs no change isn't a copy. The den takes the archive that crates.io has, by the hash in its index, and only
-  with Rox's report about those files.
+  with Rox's report about those files or a proof that rat made. The page says which features and system the proof is for.
 - Rattle compiles each crate when it is shelved. If it can't, the den gives the reason, and rat doesn't offer the crate to a
   Rattle project. rustc may still build it.
 - "Rox checked it" and "rat proved it" are separate statements, and a copy with neither says "Not proved".

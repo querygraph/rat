@@ -24,6 +24,8 @@ use std::path::Path;
 use std::process::Command;
 
 const CRATES_IO: &str = "https://github.com/rust-lang/crates.io-index";
+/// What the prover builds for.
+pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 const AS_PUBLISHED: &str = "as-published-1";
 /// Licences that let anyone share a changed copy. Rox uses the same idea.
 const LICENSES: &[&str] = &[
@@ -189,7 +191,7 @@ impl Copy {
     pub fn check(&self) -> Result<()> {
         let o = &self.origin;
         let same = self.sha256 == o.original.checksum;
-        if self.as_published() != same || same != o.changes.is_empty() || (same && self.records.is_empty()) {
+        if self.as_published() != same || same != o.changes.is_empty() || (same && self.records.is_empty() && self.proof.is_none()) {
             bail!("{} {} doesn't say rightly whether it was changed", self.name, self.version);
         }
         Ok(())
@@ -406,6 +408,8 @@ pub struct Given<'a> {
     /// What is better about it than about the copy that the den has.
     pub revise: Option<&'a str>,
     pub url: &'a str,
+    /// How long a step of the proof may take.
+    pub seconds: u32,
 }
 
 /// What crates.io says about `NAME@VERSION`, for a crate that needs no change.
@@ -471,8 +475,8 @@ fn roxified(dir: &Path) -> Result<Origin> {
 pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     let as_is = !dir.is_dir();
     let mut origin = if as_is { published(&dir.to_string_lossy())? } else { roxified(dir)? };
-    if as_is && given.reports.is_empty() {
-        bail!("a crate as published needs a --report. Without one, the den would say no more than crates.io does.");
+    if as_is && given.reports.is_empty() && given.unproved {
+        bail!("a crate as published needs a proof or a --report. Without either, the den would say no more than crates.io does.");
     }
     if !util::is_sha256(&origin.original.checksum) {
         bail!("the original's checksum has to be the SHA-256 that crates.io gives");
@@ -641,13 +645,14 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         // The same archive, with more records. What was said before stands.
         copy = Copy { records: copy.records, dependencies: copy.dependencies, ..old.clone() };
     }
-    copy.check()?;
     if !given.unproved && copy.proof.is_none() {
-        copy.proof = Some(prove(folder, &copy, files)?);
+        copy.proof = Some(prove(folder, &copy, files, given.seconds)?);
+        copy.origin.target = TARGET.into();
         copy.unfit = None;
     } else if copy.proof.is_none() && !given.untried {
         copy.unfit = unfit(folder, &copy, files)?;
     }
+    copy.check()?;
     for (place, bytes) in written {
         util::write(&place, &bytes)?;
     }
@@ -710,10 +715,10 @@ fn unfit(folder: &Folder, copy: &Copy, files: Files) -> Result<Option<String>> {
 }
 
 /// Prove a copy here, on top of the copies that it uses.
-fn prove(folder: &Folder, copy: &Copy, files: Files) -> Result<Proof> {
+fn prove(folder: &Folder, copy: &Copy, files: Files, seconds: u32) -> Result<Proof> {
     let (units, (with, revisions)) = units(folder, copy, files)?;
     crate::prover::start()?;
-    if let Some(bad) = crate::prover::prove(&crate::project::sort(&units)?)?.into_iter().find(|v| !v.proved) {
+    if let Some(bad) = crate::prover::prove(&crate::project::sort(&units)?, seconds)?.into_iter().find(|v| !v.proved) {
         bail!("rat can't prove `{}` as it stands. --unproved shelves it anyway, and says so.\n{}", bad.name, bad.log.trim());
     }
     Ok(Proof { by: Prover::Publisher, rattle: crate::prover::rattle().to_string(), with, revisions })
