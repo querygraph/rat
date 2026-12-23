@@ -1,5 +1,9 @@
 # Changes
 
+## Next
+
+- `assets/status.json` counts each crate once, by its newest version, as the front page of a den does. It counted versions.
+
 ## 0.1.0 (2026-12-23)
 
 An early preview. The format of `rat.toml`, `rat.lock` and a den may still change.

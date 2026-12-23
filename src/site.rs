@@ -342,10 +342,11 @@ pub fn status(folder: &Folder) -> Result<()> {
     let mut most: Vec<_> = live.iter().filter(|(i, _)| users(&i.name) > 0).copied().collect();
     most.sort_by_key(|(i, _)| (std::cmp::Reverse(users(&i.name)), i.name.clone()));
     let copies = rox::copies(&folder.0)?;
-    let mut newest: BTreeMap<(&str, &semver::Version), &Copy> = BTreeMap::new();
+    // Each crate once, by its newest version, as the front page counts them.
+    let mut newest: BTreeMap<&str, &Copy> = BTreeMap::new();
     for copy in &copies {
-        let one = newest.entry((&copy.name, &copy.version)).or_insert(copy);
-        if copy.revision > one.revision {
+        let one = newest.entry(&copy.name).or_insert(copy);
+        if (&copy.version, copy.revision) > (&one.version, one.revision) {
             *one = copy;
         }
     }

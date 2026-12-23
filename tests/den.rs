@@ -468,6 +468,28 @@ fn a_den_says_how_it_is() {
     w.publish("new", "1.0.0", F, "", 1);
     assert_eq!((status()["scutes"].as_u64(), status()["latest"][0]["name"].as_str()), (Some(4), Some("new")));
     assert!(status()["list"].as_u64() > said["list"].as_u64());
+    // Two versions of a crate are one crate, as on the front page.
+    for version in ["1.0.0", "1.2.0"] {
+        let write = |path: &str, text: &str| {
+            std::fs::create_dir_all(w.at(path).parent().unwrap()).unwrap();
+            std::fs::write(w.at(path), text).unwrap();
+        };
+        let sum = original::pack(&w.at("some.crate"), &format!("some-crate-{version}"), &[("src/lib.rs", "pub fn a() {}\n")]);
+        write("some/Cargo.toml", &format!("[package]\nname = \"some-crate\"\nversion = \"{version}\"\nedition = \"2021\"\nlicense = \"MIT\"\n"));
+        write("some/LICENSE", "MIT");
+        write("some/ROXIFIED.md", "# A changed copy\n");
+        write("some/src/lib.rs", "pub fn a() { }\n");
+        let origin = serde_json::json!({
+            "format": "roxified-1", "rox": "0.1.0", "rattle": "0", "prover": "0", "features": [], "target": "x86_64-unknown-linux-gnu",
+            "original": {"name": "some-crate", "version": version, "source": "registry+https://github.com/rust-lang/crates.io-index", "checksum": sum},
+            "changes": [{"file": "src/lib.rs", "line": 1, "kind": "checked", "item": null, "why": "x"}],
+        });
+        write("some/roxified.json", &origin.to_string());
+        w.ok(".", &["den", "rox", "den", "some", "--original", "some.crate", "--unproved", "--untried"]);
+    }
+    w.ok(".", &["den", "site", "den"]);
+    assert_eq!(status()["crates"].as_u64(), Some(1));
+    assert!(std::fs::read_to_string(w.at("den/index.html")).unwrap().contains("Not proved</a> <small>1</small>"));
 }
 
 #[test]
