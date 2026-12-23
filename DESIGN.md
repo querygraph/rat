@@ -126,6 +126,10 @@ hashes in the lock. That costs no server and nobody has to volunteer, but it cat
 
 ## What it can't do
 
+- A proof of a Rust crate is about the code as Rattle compiles it, where an overflow panics, `debug_assert!` runs and a panic ends
+  the program. This crate is proved, and an ordinary release of it reads out of bounds, since `i + 1` wraps to 0:
+  `pub fn get(s: &[u8], i: usize) -> u8 { if i + 1 > s.len() { return 0; } unsafe { *s.get_unchecked(i) } }`. The den said "proved"
+  with no such limit until 23 December 2026. Now each record says whether the crate has unsafe code, and rat says what follows.
 - `rat prove` checks theorems. Rattle's final verdict on an executable takes Bazel on Linux, because the prover image lacks
   the theorems of `std`.
 - Bazel builds what the lock says. It doesn't look at `[grants]`, so CI has to run `rat lock --check`.

@@ -32,6 +32,11 @@ A Rattle package is called a *scute*. [DESIGN.md](DESIGN.md) says why rat works 
 
 `rat prove` means that Rattle accepts every theorem of these packages. For a verified executable, use Bazel.
 
+**What a proof means for Cargo.** Rattle proves code in which an overflow panics, `debug_assert!` runs, and a panic ends the program.
+A Cargo release does none of these, and a debug build unwinds. A crate with no `unsafe` code is kept from undefined behavior by
+rustc in any build. For one that has some, the proof counts only for a profile with `overflow-checks = true`,
+`debug-assertions = true` and `panic = "abort"`. `rat cargo` and the den's pages say which crates those are.
+
 ## Tests
 
 `rat test` compiles a package with its `#[test]` functions and runs each in a process of its own, in the container, as a user who

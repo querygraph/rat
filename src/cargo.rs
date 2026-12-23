@@ -169,6 +169,17 @@ impl Drop for Undo {
     }
 }
 
+/// Whether the project's release build does what Rattle assumes.
+fn like_rattle(root: &Path) -> Result<bool> {
+    let text = std::fs::read_to_string(root.join("Cargo.toml")).context("can't read Cargo.toml")?;
+    let manifest: toml::Table = toml::from_str(&text).context("Cargo.toml has a mistake")?;
+    let release = manifest.get("profile").and_then(|p| p.get("release"));
+    let is = |key: &str, want: toml::Value| release.and_then(|r| r.get(key)) == Some(&want);
+    // A setting for one package can turn a check off again.
+    let own = release.is_some_and(|r| r.get("package").is_some());
+    Ok(is("overflow-checks", true.into()) && is("debug-assertions", true.into()) && is("panic", "abort".into()) && !own)
+}
+
 /// Whether the proof is about the features that this project has.
 fn fits(copy: &Copy, used: &Used) -> bool {
     copy.proved_with().any(|set| set.iter().collect::<BTreeSet<_>>() == used.features.iter().collect())
@@ -176,7 +187,7 @@ fn fits(copy: &Copy, used: &Used) -> bool {
 
 fn describe(copy: &Copy, used: &Used) {
     let changes = if copy.as_published() { "as published".into() } else { format!("the den's copy, {}", count(copy.origin.changes.len(), "change")) };
-    println!("{} {}: {changes}, {}", copy.name, copy.shown(), if copy.proof.is_some() { "proved safe" } else { "not proved" });
+    println!("{} {}: {changes}, {}", copy.name, copy.shown(), if copy.proof.is_some() { "proved" } else { "not proved" });
     for r in copy.records.iter().filter(|_| copy.proof.is_none()) {
         let more = "if the parts that it set aside are";
         let said = match (r.safe, r.safe_if) {
@@ -312,7 +323,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     let (plain, others_to_tell): (Vec<_>, Vec<_>) = chosen.iter().partition(|(used, copy)| copy.as_published() && fits(copy, used));
     if !plain.is_empty() {
         let names: Vec<String> = plain.iter().map(|(_, copy)| format!("{} {}", copy.name, copy.version)).collect();
-        println!("Proved safe as published, with this project's features:\n  {}\n", names.join(", "));
+        println!("Proved as published, with this project's features:\n  {}\n", names.join(", "));
     }
     for (used, copy) in others_to_tell {
         describe(copy, used);
@@ -331,6 +342,14 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     );
     if others_proved > 0 {
         println!("{others_proved} more proved with other features than this project has.");
+    }
+    let exposed: Vec<&str> = chosen.iter().filter(|(_, c)| c.unsafe_code != Some(false)).map(|(_, c)| c.name.as_str()).collect();
+    if !exposed.is_empty() && !like_rattle(&root)? {
+        println!(
+            "\nThese have unsafe code: {}.\nWhat was proved or checked about them doesn't count for this project's release build, nor for a debug build that unwinds. In Rattle an overflow panics,\n`debug_assert!` runs, and a panic ends the program, and unsafe code can rely on that. It would count with this in Cargo.toml:\n\n[profile.release]\n{}\n",
+            exposed.join(", "),
+            rox::LIKE_RATTLE
+        );
     }
     if proved + others_proved > 0 && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         println!("The proofs are for x86-64 Linux, and this machine is another.");

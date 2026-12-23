@@ -193,7 +193,19 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
             }
         );
         if copy.proof.is_some() {
-            body += "<p>The proof says that this code has no undefined behavior on x86-64 Linux with those features, for callers that keep to its types and to what its unsafe functions ask. It doesn’t say that the code does what its author meant. Code that is only for other systems isn’t covered, and what its macros write is checked where they are used.</p>\n";
+            body += "<p>The proof is about this code on x86-64 Linux with those features, as Rattle compiles it: it has no undefined behavior, for callers that keep to its types and to what its unsafe functions ask. It doesn’t say that the code does what its author meant. Code that is only for other systems isn’t covered, and what its macros write is checked where they are used.</p>\n";
+        }
+        if copy.proof.is_some() || !copy.records.is_empty() {
+            let what = if copy.proof.is_some() { "proof" } else { "report" };
+            body += &match copy.unsafe_code {
+                Some(false) => format!(
+                    "<p>In a Cargo build it can behave otherwise where an overflow or a panic happens. It has no <code>unsafe</code> code, so rustc itself keeps this crate’s own code from undefined behavior in any build, whatever the {what} covers. The crates that it uses have pages of their own.</p>\n"
+                ),
+                _ => format!(
+                    "<p class=\"no\">It has <code>unsafe</code> code, and the {what} says nothing about a usual Cargo build. In Rattle an overflow panics, <code>debug_assert!</code> runs, and a panic ends the program. Unsafe code can rely on that. A Cargo release does none of these, and a debug build unwinds. The {what} counts only for a profile that has:</p>\n<pre>{}</pre>\n",
+                    e(rox::LIKE_RATTLE)
+                ),
+            };
         }
         if let Some(why) = &copy.revised {
             body += &format!("<p>Better than the copy before it: {}</p>\n", e(why));

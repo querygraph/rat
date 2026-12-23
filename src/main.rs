@@ -468,6 +468,7 @@ fn den_command(command: DenCmd) -> Result<()> {
         DenCmd::Sign { den, key } => {
             let key = den::read_key(&key)?;
             let folder = den::Folder(den);
+            rox::look_for_unsafe(&folder)?;
             release::check_den(&folder, None)?;
             match folder.sign(&key)? {
                 Some(root) => println!(
@@ -1124,13 +1125,19 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
                     let sets: Vec<String> = copy.proved_with().map(|s| s.join(", ")).collect();
                     if sets.is_empty() { copy.origin.features.join(", ") } else { sets.join("] or [") }
                 },
-                if copy.proof.is_some() { "proved safe" } else { "not proved" }
+                if copy.proof.is_some() { "proved" } else { "not proved" }
             );
             if copy.removed() > 0 {
                 println!("  Its API is smaller than the original's: {} removed", count(copy.removed(), "item"));
             }
             if let Some(why) = &copy.unfit {
                 println!("  For Cargo only: Rattle can't compile it yet. {why}");
+            }
+            if copy.unsafe_code != Some(false) {
+                println!(
+                    "  It has unsafe code, so this doesn't count for a Cargo build unless its profile has {}",
+                    rox::LIKE_RATTLE.replace('\n', ", ")
+                );
             }
             for edit in &copy.origin.changes {
                 println!("  {}: {}: {}", edit.kind, edit.place(), edit.why);

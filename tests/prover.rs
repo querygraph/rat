@@ -253,6 +253,11 @@ fn cargo_projects() {
     assert!(said.contains("1 crate from the den") && said.contains("1 crate not in it"), "{said}");
     let after = files(&w);
     assert!(after[0].starts_with("# mine\n[build]\njobs = 2\n") && after[1].contains(&url) && !after[1].contains(SLAB), "{after:?}");
+    assert!(said.contains("These have unsafe code: slab.") && said.contains("[profile.release]\noverflow-checks = true"), "{said}");
+    let manifest = std::fs::read_to_string(w.at("app/Cargo.toml")).unwrap();
+    w.write("app/Cargo.toml", &format!("{manifest}\n[profile.release]\noverflow-checks = true\ndebug-assertions = true\npanic = \"abort\"\n"));
+    assert!(!w.ok("app", &["cargo"]).contains("have unsafe code"));
+    w.write("app/Cargo.toml", &manifest);
     w.ok("app", &["cargo"]);
     w.ok("app", &["cargo", "--check"]);
     assert_eq!(files(&w), after);
@@ -519,6 +524,7 @@ fn a_proof_is_for_its_features() {
     w.2 = Some(url);
     let said = w.ok("app", &["cargo"]);
     assert!(!said.contains("is for the features") && said.contains("1 proved"), "{said}");
+    assert!(!said.contains("have unsafe code"), "{said}");
 }
 
 /// A build script below a crate changes what the crate is proved against, and a first proof can choose its features.

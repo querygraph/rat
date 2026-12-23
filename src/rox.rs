@@ -100,6 +100,9 @@ pub struct Copy {
     pub edition: String,
     pub root: String,
     pub has_build_script: bool,
+    /// Whether it has `unsafe` code. Then a proof counts only for builds like Rattle's: see `LIKE_RATTLE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsafe_code: Option<bool>,
     /// The other copies that it uses.
     pub dependencies: BTreeMap<String, VersionReq>,
     #[serde(flatten)]
@@ -706,6 +709,7 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         license: word("license"),
         edition: word("edition"),
         has_build_script: of_kind("custom-build").is_some(),
+        unsafe_code: Some(has_unsafe(&files)),
         unfit: None,
         yanked: None,
         name: name.clone(),
@@ -721,6 +725,7 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     if let Some(old) = known {
         // The same archive, with more records. What was said before stands.
         copy = Copy {
+            unsafe_code: copy.unsafe_code,
             records: copy.records,
             dependencies: copy.dependencies,
             origin: Origin { features: copy.origin.features, ..old.origin.clone() },
@@ -799,6 +804,28 @@ fn units(folder: &Folder, copy: &Copy, files: Files) -> Result<(Vec<crate::proje
         open.extend(found.dependencies.clone());
     }
     Ok((units, (with, revisions), scripts))
+}
+
+/// What Cargo needs in a profile for the code to be what Rattle proves. An overflow panics there, `debug_assert!` runs, and
+/// a panic ends the program with no unwinding. Unsafe code can rely on each of these. A usual release has none, and a debug build unwinds.
+pub const LIKE_RATTLE: &str = "overflow-checks = true\ndebug-assertions = true\npanic = \"abort\"";
+
+/// Whether the word `unsafe` is anywhere but in a comment of its own line. It sees it in strings too, and never misses it.
+fn has_unsafe(files: &Files) -> bool {
+    let aside = |p: &str| ["tests/", "benches/", "examples/"].iter().any(|d| p.starts_with(d)) || p.ends_with(".md") || p == "build.rs";
+    let word = |line: &str| line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "unsafe");
+    let says = |b: &[u8]| String::from_utf8_lossy(b).lines().any(|l| !l.trim_start().starts_with("//") && word(l));
+    files.iter().any(|(p, b)| !aside(p) && says(b))
+}
+
+/// Look at the copies on a shelf that were put there before anybody looked.
+pub fn look_for_unsafe(folder: &Folder) -> Result<()> {
+    for mut copy in copies(&folder.0)?.into_iter().filter(|c| c.unsafe_code.is_none()) {
+        let bytes = util::read(&folder.0.join("rox").join(archive_path(&copy.name, &copy.version, &copy.sha256)))?;
+        copy.unsafe_code = Some(has_unsafe(&unpack(&bytes, &copy.name, &copy.version)?));
+        util::write(&folder.0.join("rox").join(copy.path()), &pretty(&copy)?)?;
+    }
+    Ok(())
 }
 
 /// The versions that something was proved with, and which copies of them if not the first.
@@ -893,6 +920,16 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsafe_code_is_never_missed() {
+        let has = |path: &str, text: &str| has_unsafe(&Files::from([(path.to_string(), text.as_bytes().to_vec())]));
+        assert!(has("src/lib.rs", "fn f() { let s = \"//\"; unsafe { g(s) } }"));
+        assert!(has("src/a.rs", "let q = '\"'; unsafe{}"));
+        assert!(has("src/table.in", "unsafe fn f() {}"));
+        assert!(!has("src/lib.rs", "#![forbid(unsafe_code)]\n    // unsafe is not here\n/// nor unsafe here\nfn f() {}"));
+        assert!(!has("tests/a.rs", "unsafe {}") && !has("README.md", "unsafe"));
+    }
 
     #[test]
     fn features_need_what_they_name() {
