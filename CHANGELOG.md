@@ -30,4 +30,5 @@ An early preview. The format of `rat.toml`, `rat.lock` and a den may still chang
 - Rattle's compiler and prover are for x86-64 Linux. Elsewhere rat runs them in Docker. That was tried on an Intel Mac, and not on Apple chips or Windows.
 - What is proved about a crate with unsafe code holds only when it is built with `overflow-checks = true`, `debug-assertions = true` and `panic = "abort"`.
 - A crate with a build script, or above one with a build script, can't be proved yet. Nor can a procedural macro.
-- The den has Rust crates and no Rattle packages yet.
+- A program that needs a C library can't be linked yet.
+- The den has only a few Rattle packages so far: zlib, in ten parts.
