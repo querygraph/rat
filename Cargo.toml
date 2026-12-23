@@ -10,7 +10,7 @@ publish = false
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 flate2 = "1"
 getrandom = "0.3"
 pubgrub = "0.4"
