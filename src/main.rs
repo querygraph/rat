@@ -3,6 +3,7 @@ mod cargo;
 mod den;
 mod iface;
 mod manifest;
+mod outdated;
 mod pack;
 mod project;
 mod prover;
@@ -141,6 +142,11 @@ enum Cmd {
         /// Leave this crate as it is
         #[arg(long, value_name = "NAME")]
         except: Vec<String>,
+    },
+    /// Show newer releases of what this project uses, and what holds each back
+    Outdated {
+        #[arg(long)]
+        json: bool,
     },
     /// Say which releases in rat.lock were yanked, and what each package may do
     Audit {
@@ -402,6 +408,7 @@ fn go(cli: Cli) -> Result<()> {
             bazel::write(&project, &lock, rattle.as_deref(), check)
         }
         Cmd::Cargo { check, remove, except } => cargo::run(some_client(offline, &only)?, &cargo::Asked { check, remove, except: &except, offline }),
+        Cmd::Outdated { json } => outdated::run(&open()?, json),
         Cmd::Audit { json } => audit(&open()?, json),
         Cmd::Search { words, json } => search(some_client(offline, &only)?, &words, json),
         Cmd::Info { name, json } => info(some_client(offline, &only)?, &name, json),

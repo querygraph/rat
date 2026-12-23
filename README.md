@@ -10,7 +10,8 @@ rat run                 # compile and run
 rat test                # run its tests
 rat prove               # check the proofs of this project and of all that it uses
 rat add NAME            # use a package from the den
-rat add NAME --rox      # use a Rust crate that Rox changed so that Rattle can check it
+rat add NAME --rox      # use a Rust crate that the den has proved or checked, or that Rox changed for Rattle
+rat outdated            # what is newer, and who or what holds each release back
 ```
 
 It needs Docker and Git. The first build downloads a pinned prover of 158 MB, which unpacks to 1.4 GB. Rattle compiles

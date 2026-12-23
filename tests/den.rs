@@ -820,3 +820,27 @@ fn circles_and_empty_workspaces() {
     w.package("two", "0.1.0", F, "one = { path = \"../one\" }");
     w.fails("one", &["add", "--dev", "two", "--path", "../two"], "one's tests → two → one");
 }
+
+#[test]
+fn outdated_says_what_holds_a_release_back() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 90);
+    w.publish("mid", "1.0.0", F, "base = \"^1.0\"\n\n[grants]\nbase = [\"unproved\"]", 80);
+    w.package("app", "0.1.0", F, "mid = \"^1.0\"\n\n[grants]\nbase = [\"unproved\"]\nmid = [\"unproved\"]");
+    w.ok("app", &["lock"]);
+    assert!(w.ok("app", &["outdated"]).contains("All 2 packages from the den are the newest"));
+    w.publish("base", "1.1.0", F, "", 40);
+    w.publish("base", "2.0.0", F, "", 30);
+    w.publish("mid", "1.0.1", F, "base = \"^1.0\"\n\n[grants]\nbase = [\"unproved\"]", 0);
+    let before = w.lock("app");
+    let said = w.ok("app", &["outdated"]);
+    assert!(said.contains("base 1.0.0\n  1.1.0 fits\n  2.0.0 is out, but mid wants ^1.0"), "{said}");
+    assert!(said.contains("mid 1.0.0\n  1.0.1 is out, but it is 0 min old, and this project waits 72 h"), "{said}");
+    let list: Value = serde_json::from_str(&w.ok("app", &["outdated", "--json"])).unwrap();
+    assert_eq!((&list[0]["fits"], &list[0]["newest"], &list[1]["fits"]), (&"1.1.0".into(), &"2.0.0".into(), &Value::Null));
+    assert_eq!(w.lock("app"), before, "it only looks");
+    // What it says fits is what `rat update` takes.
+    w.ok("app", &["update"]);
+    let said = w.ok("app", &["outdated"]);
+    assert!(said.contains("base 1.1.0\n  2.0.0 is out") && !said.contains(" fits"), "{said}");
+}
