@@ -50,7 +50,8 @@ pub fn collect(dir: &Path) -> Result<Files> {
                 continue;
             }
             if !belongs(&path) {
-                if !inside.is_empty() {
+                // Editors read AnTT's settings from there. rat makes its own, so a package goes without.
+                if !inside.is_empty() && name != "antt-project.json" {
                     bail!("{path} isn't a .antt file, and specs/, lemmas/ and proofs/ hold nothing else");
                 }
                 continue;
@@ -179,6 +180,19 @@ mod tests {
         assert_eq!(one, archive(&files()).unwrap());
         assert_eq!(unpack(&one).unwrap(), files());
         assert!(unpack(&one[..one.len() / 2]).is_err());
+    }
+
+    #[test]
+    fn settings_of_an_editor_stay_out() {
+        let dir = tempfile::tempdir().unwrap();
+        write_to(&files(), dir.path()).unwrap();
+        for at in ["proofs/Lib.antt", "specs/antt-project.json"] {
+            util::write(&dir.path().join(at), b"{}").unwrap();
+        }
+        let all = collect(dir.path()).unwrap();
+        assert!(all.contains_key("proofs/Lib.antt") && !all.contains_key("specs/antt-project.json"));
+        util::write(&dir.path().join("specs/notes.json"), b"{}").unwrap();
+        assert!(collect(dir.path()).unwrap_err().to_string().contains("specs/notes.json isn't a .antt file"));
     }
 
     fn hostile(path: &str, kind: tar::EntryType) -> Vec<u8> {
