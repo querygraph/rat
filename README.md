@@ -12,6 +12,7 @@ rat prove               # check the proofs of this project and of all that it us
 rat add NAME            # use a package from the den
 rat add NAME --rox      # use a Rust crate that the den has proved or checked, or that Rox changed for Rattle
 rat outdated            # what is newer, and who or what holds each release back
+rat clean               # free the disk that old proofs take
 ```
 
 `rat completions zsh` writes completions for zsh, and for other shells by their names.

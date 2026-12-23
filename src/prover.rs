@@ -77,7 +77,7 @@ fn ran(args: &[&str], input: Option<&[u8]>) -> Result<Output> {
 /// `$d` is a new folder that goes when it ends.
 fn script(name: &str, script: &str, tar: &[u8]) -> Result<Output> {
     let whole = format!(
-        "exec 3<&0 < /dev/null; (cat <&3 > /dev/null; kill -TERM 0) & w=$!; mkdir -p /rat/run; find /rat/run -maxdepth 1 -mmin +2880 -exec rm -rf {{}} +; d=$(mktemp -d /rat/run/XXXXXX)
+        "exec 3<&0 < /dev/null; (cat <&3 > /dev/null; kill -TERM 0) & w=$!; mkdir -p /rat/run; find /rat/run -mindepth 1 -maxdepth 1 -mmin +2880 -exec rm -rf {{}} +; d=$(mktemp -d /rat/run/XXXXXX)
 trap 'kill $w 2> /dev/null; rm -rf \"$d\"' EXIT; trap 'exit 143' TERM INT
 {script}"
     );
@@ -248,6 +248,26 @@ fn ready(name: &str) -> Result<()> {
     ran(&["exec", "-i", name, "sh", "-ec", "mkdir -p /rat/work /rat/run && rm -rf /rat/library && tar xf - -C /rat"], Some(&tar))?;
     ran(&["exec", "-i", name, "sh", "-ec", "cat > /rat/library.sha256"], Some(LIBRARY.as_bytes()))?;
     Ok(())
+}
+
+/// Clear finished proofs, and what runs that somebody killed left behind. Says how many went, and how many MB they had.
+/// It writes nothing, since a full disk is why somebody would ask. A run can take long and has no lock, so its folder stays for two days. Another rat may be about to use a proof from the last hour.
+pub fn clean() -> Result<Option<(usize, u64)>> {
+    let name = container();
+    if !docker(&["exec", &name, "true"], None)?.status.success() {
+        return Ok(None);
+    }
+    let steps = "n=0; kb=0
+for old in $(find /rat/work -mindepth 1 -maxdepth 1 -mmin +60 2> /dev/null; find /rat/run -mindepth 1 -maxdepth 1 -mmin +2880 2> /dev/null); do
+  size=$(du -sk \"$old\" 2> /dev/null | cut -f1); lock=/rat/locks/${old##*/}
+  if [ -e \"$lock\" ]; then flock -n \"$lock\" rm -rf \"$old\" || continue; else rm -rf \"$old\"; fi
+  n=$((n + 1)); kb=$((kb + ${size:-0}))
+done
+echo $n $((kb / 1024))";
+    let done = ran(&["exec", &name, "sh", "-c", steps], None)?;
+    let said = String::from_utf8_lossy(&done.stdout).into_owned();
+    let (many, size) = said.trim().split_once(' ').context("the prover didn't say what it cleared")?;
+    Ok(Some((many.parse()?, size.parse()?)))
 }
 
 /// A word that a shell takes as it is.

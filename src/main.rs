@@ -197,6 +197,8 @@ enum Cmd {
     },
     /// Get the prover ready. The first build does this too.
     Setup,
+    /// Clear old proofs from the prover's disk. They are made again when a project needs them
+    Clean,
     /// Write completions for a shell: bash, zsh, fish, elvish or powershell
     Completions { shell: clap_complete::Shell },
     /// Look after a den
@@ -470,6 +472,13 @@ fn go(cli: Cli) -> Result<()> {
         Cmd::Setup => {
             prover::start()?;
             println!("Rattle {} is ready in the container {}", &prover::rattle()[..9], prover::container());
+            Ok(())
+        }
+        Cmd::Clean => {
+            match prover::clean()? {
+                Some((many, size)) => println!("Cleared {} with {size} MB. Those from the last hour stay.", count(many, "old folder")),
+                None => println!("The prover isn't running here, so there is nothing to clear"),
+            }
             Ok(())
         }
         Cmd::Den(command) => den_command(command),

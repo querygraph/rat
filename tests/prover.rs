@@ -434,6 +434,34 @@ fn many_rats_prove_at_once() {
 
 #[test]
 #[ignore = "needs Docker"]
+fn old_proofs_can_go() {
+    let w = World::new();
+    let container =
+        format!("rat-{}", serde_json::from_str::<serde_json::Value>(include_str!("../assets/prover.json")).unwrap()["id"].as_str().unwrap());
+    let id = format!("test-clean-{}", std::process::id());
+    let inside = |script: &str| {
+        let done = Command::new("docker").args(["exec", &container, "sh", "-ec", script]).output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8_lossy(&done.stdout).trim().to_string()
+    };
+    w.ok(".", &["setup"]);
+    // An old one, one from now, and an old one that somebody uses.
+    inside(&format!(
+        "mkdir -p /rat/work /rat/locks; cd /rat/work; mkdir {id}-old {id}-new {id}-used; touch /rat/locks/{id}-old /rat/locks/{id}-used; touch -t 202601010000 {id}-old {id}-used"
+    ));
+    let hold = format!("flock /rat/locks/{id}-used sh -c 'while [ -e /rat/locks/{id}-old ]; do sleep 1; done'");
+    let mut user = Command::new("docker").args(["exec", &container, "sh", "-c", &hold]).spawn().unwrap();
+    inside(&format!("while flock -n /rat/locks/{id}-used true; do sleep 1; done"));
+    assert!(w.ok(".", &["clean"]).contains("Cleared "));
+    let left = inside(&format!("ls /rat/work | grep {id} || true"));
+    inside(&format!("rm /rat/locks/{id}-old"));
+    user.wait().unwrap();
+    inside(&format!("rm -rf /rat/work/{id}-* /rat/locks/{id}-*"));
+    assert_eq!(left, format!("{id}-new\n{id}-used"));
+}
+
+#[test]
+#[ignore = "needs Docker"]
 fn a_proof_can_be_stopped() {
     let w = World::new();
     let container =
