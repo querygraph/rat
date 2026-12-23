@@ -109,6 +109,7 @@ pub fn run(project: &Project, as_json: bool) -> Result<()> {
     }
     let ready = found.iter().filter(|r| r.fits.is_some() || r.revision.is_some()).count();
     match (found.len(), ready) {
+        (0, _) if packages.len() == 1 => println!("The 1 package from the den is the newest"),
         (0, _) => println!("All {} from the den are the newest", count(packages.len(), "package")),
         (_, 0) => {}
         _ => println!("\n`rat update` moves to what fits. `rat diff NAME OLD NEW` shows what changed in the contracts."),
