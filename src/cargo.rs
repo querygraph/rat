@@ -182,12 +182,12 @@ fn like_rattle(root: &Path) -> Result<bool> {
 
 /// Whether the proof is about the features that this project has.
 fn fits(copy: &Copy, used: &Used) -> bool {
-    copy.proved_with().any(|set| set.iter().collect::<BTreeSet<_>>() == used.features.iter().collect())
+    copy.status() == "proved" && copy.proved_with().any(|set| set.iter().collect::<BTreeSet<_>>() == used.features.iter().collect())
 }
 
 fn describe(copy: &Copy, used: &Used) {
     let changes = if copy.as_published() { "as published".into() } else { format!("the den's copy, {}", count(copy.origin.changes.len(), "change")) };
-    println!("{} {}: {changes}, {}", copy.name, copy.shown(), if copy.proof.is_some() { "proved" } else { "not proved" });
+    println!("{} {}: {changes}, {}", copy.name, copy.shown(), copy.status());
     for r in copy.records.iter().filter(|_| copy.proof.is_none()) {
         let more = "if the parts that it set aside are";
         let said = match (r.safe, r.safe_if) {
@@ -201,7 +201,7 @@ fn describe(copy: &Copy, used: &Used) {
         println!("  its API is smaller than the original's: {} removed", count(copy.removed(), "item"));
     }
     let theirs: Vec<&String> = used.features.iter().collect();
-    if copy.proof.is_some() && !fits(copy, used) {
+    if copy.status() == "proved" && !fits(copy, used) {
         let sets: Vec<String> = copy.proved_with().map(|s| format!("[{}]", s.join(", "))).collect();
         println!(
             "  the proof is for the features {}, and this project has [{}]",
@@ -332,7 +332,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         println!("{line}");
     }
     let proved = chosen.iter().filter(|(used, copy)| fits(copy, used)).count();
-    let others_proved = chosen.iter().filter(|c| c.1.proof.is_some()).count() - proved;
+    let others_proved = chosen.iter().filter(|c| c.1.status() == "proved").count() - proved;
     println!(
         "\n{} from the den: {} as published and {}. {proved} proved. {} not in it, or left alone.",
         count(chosen.len(), "crate"),

@@ -552,6 +552,8 @@ fn has_message(said: &[u8], text: &[u8]) -> bool {
 pub struct Verdict {
     pub name: String,
     pub proved: bool,
+    /// Whether anything in it was there to prove: Rattle's contracts name each item.
+    pub covers_code: bool,
     pub log: String,
 }
 
@@ -699,7 +701,8 @@ END
     }
     for unit in units {
         let key = &keys[&unit.name];
-        steps += &format!("[ -e {key}.proved ] && echo '{key} proved' || echo '{key} failed'; tail -c 4000 {key}.log | sed 's/^/| /'\n");
+        steps += &format!("if [ ! -e {key}.proved ]; then echo '{key} failed'
+elif grep -aqF '{name}::' /rat/work/{key}/*.contracts; then echo '{key} proved'; else echo '{key} empty'; fi; tail -c 4000 {key}.log | sed 's/^/| /'\n", name = unit.krate());
     }
     // Keep the newest few hundred proofs.
     steps += "cd /rat/work; ls -1t | tail -n +400 | xargs -r rm -rf\n";
@@ -719,7 +722,7 @@ END
         } else if let Some((key, word)) = line.split_once(' ')
             && let Some(unit) = units.iter().find(|u| keys[&u.name] == key)
         {
-            verdicts.push(Verdict { name: unit.name.clone(), proved: word == "proved", log: String::new() });
+            verdicts.push(Verdict { name: unit.name.clone(), proved: word != "failed", covers_code: word == "proved", log: String::new() });
         }
     }
     // Rattle names the folder of a proof, and a reader knows the package.

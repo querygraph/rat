@@ -570,6 +570,17 @@ fn proofs_know_what_is_below() {
     let (good, said) = shelve("above-it", &[]);
     assert!(!good && said.contains("it uses scripted, which has a build script"), "{said}");
 
+    // Rattle accepts code that isn't there, or that is only macros. rat doesn't call that proved.
+    crate_("elsewhere", "", &[("src/lib.rs", "#[cfg(windows)]\npub fn read(p: *const u8) -> u8 { unsafe { *p } }\n")]);
+    crate_("macros-only", "", &[("src/lib.rs", "#[macro_export]\nmacro_rules! read { ($p:expr) => { unsafe { *$p } } }\n")]);
+    for name in ["elsewhere", "macros-only"] {
+        let (good, said) = shelve(name, &[]);
+        assert!(good && said.contains("nothing to prove on Linux") && !said.contains(", proved"), "{said}");
+    }
+    crate_("plain-one", "", &[("src/lib.rs", lib)]);
+    let (good, said) = shelve("plain-one", &[]);
+    assert!(good && said.contains(", proved"), "{said}");
+
     // Shelved with its default features, which can't be proved and need another crate. Then proved with none.
     let two = "#[cfg(feature = \"raw\")]\npub fn read(p: *const u8) -> u8 { unsafe { *p } }\npub fn f() -> u8 { 1 }\n";
     crate_(

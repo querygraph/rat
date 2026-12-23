@@ -153,6 +153,10 @@ pub struct Proof {
     /// there because a feature is off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<Vec<String>>,
+    /// Whether the crate has any code of its own there. One that is only for another system, or only macros, has none, and
+    /// then its proof says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covers_code: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

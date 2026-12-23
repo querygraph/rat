@@ -547,7 +547,7 @@ fn den_command(command: DenCmd) -> Result<()> {
                 if made.as_published() { "As published:" } else { "Roxified" },
                 made.name,
                 made.shown(),
-                if made.proof.is_some() { "proved" } else { "not proved" },
+                made.status(),
                 count(made.origin.changes.len(), "change"),
                 count(made.records.len(), "record"),
                 made.sha256
@@ -1125,7 +1125,7 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
                     let sets: Vec<String> = copy.proved_with().map(|s| s.join(", ")).collect();
                     if sets.is_empty() { copy.origin.features.join(", ") } else { sets.join("] or [") }
                 },
-                if copy.proof.is_some() { "proved" } else { "not proved" }
+                copy.status()
             );
             if copy.removed() > 0 {
                 println!("  Its API is smaller than the original's: {} removed", count(copy.removed(), "item"));

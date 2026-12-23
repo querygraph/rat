@@ -208,6 +208,15 @@ impl Copy {
         self.proof.iter().flat_map(|p| std::iter::once(&self.origin.features).chain(&p.also))
     }
 
+    /// In a word. Rattle also accepts a crate that has no code of its own on Linux, and that proves nothing.
+    pub fn status(&self) -> &'static str {
+        match &self.proof {
+            None => "not proved",
+            Some(p) if p.covers_code == Some(false) => "with nothing to prove on Linux",
+            Some(_) => "proved",
+        }
+    }
+
     /// A later record of the same copy says all that this one says.
     pub fn kept_by(&self, later: &Copy) -> Result<()> {
         if later.path() != self.path()
@@ -744,6 +753,11 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     } else if copy.proof.is_none() && !given.untried {
         copy.unfit = unfit(folder, &copy, files.clone())?;
     }
+    // Proofs from before anybody counted.
+    if !given.unproved && copy.proof.as_ref().is_some_and(|p| p.covers_code.is_none()) {
+        let made = prove(folder, &copy, files.clone(), given.seconds)?;
+        copy.proof.as_mut().context("it has no proof")?.covers_code = made.covers_code;
+    }
     if !given.unproved {
         for set in sets {
             if copy.proved_with().any(|known| *known == set) {
@@ -758,6 +772,9 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
             let proof = copy.proof.as_mut().context("it has no proof")?;
             if (&made.rattle, &made.with, &made.revisions) != (&proof.rattle, &proof.with, &proof.revisions) {
                 bail!("its first proof was made with other versions, so this one can't go beside it");
+            }
+            if made.covers_code == Some(true) {
+                proof.covers_code = Some(true);
             }
             proof.also.push(set);
         }
@@ -860,10 +877,12 @@ fn prove(folder: &Folder, copy: &Copy, files: Files, seconds: u32) -> Result<Pro
         );
     }
     crate::prover::start()?;
-    if let Some(bad) = crate::prover::prove(&crate::project::sort(&units)?, seconds)?.into_iter().find(|v| !v.proved) {
+    let verdicts = crate::prover::prove(&crate::project::sort(&units)?, seconds)?;
+    let covers_code = verdicts.iter().find(|v| v.name == format!("rox:{}", copy.name)).map(|v| v.covers_code);
+    if let Some(bad) = verdicts.into_iter().find(|v| !v.proved) {
         bail!("rat can't prove `{}` as it stands. --unproved shelves it anyway, and says so.\n{}", bad.name, bad.log.trim());
     }
-    Ok(Proof { by: Prover::Publisher, rattle: crate::prover::rattle().to_string(), with, revisions, also: vec![] })
+    Ok(Proof { by: Prover::Publisher, rattle: crate::prover::rattle().to_string(), with, revisions, also: vec![], covers_code })
 }
 
 /// Rox's report has to be about these very files.

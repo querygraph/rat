@@ -76,6 +76,7 @@ fn page(title: &str, about: &str, body: &str) -> String {
 
 fn proof(proof: &Option<Proof>) -> String {
     match proof {
+        Some(p) if p.covers_code == Some(false) => "<span>Nothing to prove on Linux</span>".to_string(),
         Some(p) => {
             let who = if p.by == Prover::Den { "the den" } else { "its publisher" };
             format!("<span class=\"yes\">Proved by {who}</span> with Rattle <code>{}</code>", e(&p.rattle.chars().take(9).collect::<String>()))
@@ -192,7 +193,9 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
                 words.collect::<Vec<String>>().join("; or with ")
             }
         );
-        if copy.proof.is_some() {
+        if copy.proof.as_ref().is_some_and(|p| p.covers_code == Some(false)) {
+            body += "<p>Rattle accepts it, but with these features it has no code of its own on x86-64 Linux: it is only for other systems, or it only passes on other crates’ code or macros. So this says nothing about the rest of its code.</p>\n";
+        } else if copy.proof.is_some() {
             body += "<p>The proof is about this code on x86-64 Linux with those features, as Rattle compiles it: it has no undefined behavior, for callers that keep to its types and to what its unsafe functions ask. It doesn’t say that the code does what its author meant. Code that is only for other systems isn’t covered, and what its macros write is checked where they are used.</p>\n";
         }
         if copy.proof.is_some() || !copy.records.is_empty() {
