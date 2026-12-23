@@ -24,6 +24,10 @@ pub struct Lock {
     pub rattle: String,
     /// A hash of every requirement that led to these versions.
     pub inputs: String,
+    /// The den's list that these versions came from: the start of its key, the number and the hash. The den has to stand
+    /// by it for everybody who has this file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub den: Option<String>,
     /// What rat.toml itself lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<String>,
@@ -490,6 +494,9 @@ impl Project {
         let mut versions: BTreeMap<String, Version> = near.iter().map(|(n, x)| (n.clone(), x.unit.manifest.package.version.clone())).collect();
         let mut client = if closed { None } else { Some(self.client()?) };
         if let Some(client) = &mut client {
+            if let Some(seen) = old.as_ref().and_then(|l| l.den.as_ref()) {
+                client.agree(&seen.parse().context("in rat.lock")?, "rat.lock")?;
+            }
             let kept = old.iter().flat_map(|l| &l.packages).filter(|p| locked.contains_key(&p.name) && p.name.starts_with(ROX));
             client.taste.keep = kept.map(|p| p.sha256.clone()).collect();
             let (mut asked, mut root) =
@@ -580,6 +587,13 @@ impl Project {
         }
         self.check_circles(&lock)?;
         self.check_grants(&lock)?;
+        if lock.packages.iter().any(|p| ["den", "rox"].contains(&p.source.as_str())) {
+            lock.den = old.as_ref().and_then(|l| l.den.clone());
+            // A newer list alone is no reason to change the file.
+            if old.as_ref() != Some(&lock) || lock.den.is_none() {
+                lock.den = client.as_mut().map(|c| c.seen()).transpose()?.map(|s| s.to_string());
+            }
+        }
         if old.as_ref() != Some(&lock) {
             let text = format!("# rat writes this file. Commit it, and don't edit it.\n{}", toml::to_string(&lock)?);
             util::write(&self.home.join(LOCK), text.as_bytes())?;

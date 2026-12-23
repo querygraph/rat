@@ -26,7 +26,8 @@ A Rattle package is called a *scute*. [DESIGN.md](DESIGN.md) says why rat works 
 - **You grant what a package may do.** A package that can do IO, call foreign code, assume axioms or skip proofs is
   refused until rat.toml says so, however deep in the tree it is.
 - **One signature covers the den.** It is static files, so any host or folder can hold it. A mirror can't change a
-  release, and rat notices if a den goes back in time or rewrites a release that this machine has seen.
+  release, and rat notices if a den goes back in time or rewrites a release. Every rat.lock is a witness: it names the den's list
+  that it came from, and a den can't show its readers two histories without some lock file giving it away.
 - **Proofs are checked against the exact versions in rat.lock**, not against the ones the author had.
 
 `rat prove` means that Rattle accepts every theorem of these packages. For a verified executable, use Bazel.

@@ -287,7 +287,7 @@ fn even_the_keeper_cannot_rewrite_history() {
     copy(&other.at("den"), &w.at("den"));
     w.fails("app", &["update"], "two different lists");
     w.publish("later", "1.0.0", F, "", 1);
-    w.fails("app", &["update"], "changed after it was published");
+    w.fails("app", &["update"], "two histories: this machine has its list 1");
     w.fails(".", &["den", "check", "den", "--base", "before"], "changed after it was published");
 }
 
@@ -843,4 +843,51 @@ fn outdated_says_what_holds_a_release_back() {
     w.ok("app", &["update"]);
     let said = w.ok("app", &["outdated"]);
     assert!(said.contains("base 1.1.0\n  2.0.0 is out") && !said.contains(" fits"), "{said}");
+}
+
+/// Whoever has a rat.lock can catch a den that shows two histories, with nothing else to go by.
+#[test]
+fn a_lock_file_is_a_witness() {
+    let w = World::new();
+    let grants = "[grants]\nbase = [\"unproved\"]\nmore = [\"unproved\"]";
+    w.publish("base", "1.0.0", F, "", 90);
+    copy(&w.at("den"), &w.at("other"));
+    w.package("app", "0.1.0", F, &format!("base = \"1\"\n\n{grants}"));
+    w.publish("base", "1.1.0", F, "", 80);
+    w.ok("app", &["lock"]);
+    let line = w.lock("app").lines().find(|l| l.starts_with("den = ")).unwrap().to_string();
+    let list = original::hash(&std::fs::read(w.at("den/den.json")).unwrap());
+    assert_eq!(line, format!("den = \"{} 2 {list}\"", &w.key[..16]));
+    // The den goes on, and the lock file keeps the list that it came from until its packages change.
+    w.publish("more", "1.0.0", F, "", 70);
+    w.ok("app", &["lock"]);
+    assert!(w.lock("app").contains(&line));
+    w.package("app", "0.1.0", F, &format!("base = \"1\"\nmore = \"1\"\n\n{grants}"));
+    w.ok("app", &["lock"]);
+    assert!(w.lock("app").contains(&format!("den = \"{} 3 ", &w.key[..16])));
+    let said = w.ok(".", &["den", "history"]);
+    assert!(said.contains(&list) && said.lines().filter(|l| l.contains("package")).count() == 3, "{said}");
+    w.ok(".", &["den", "check", "den", "--base", "other"]);
+
+    // The keeper shows someone else another history, with proper signatures. Its lists 2 and 3 aren't these.
+    std::fs::rename(w.at("den"), w.at("shown")).unwrap();
+    std::fs::rename(w.at("other"), w.at("den")).unwrap();
+    for (version, days) in [("1.0.1", 60), ("1.2.0", 50), ("1.3.0", 40)] {
+        w.publish("base", version, F, "", days);
+    }
+    w.fails(".", &["den", "check", "den", "--base", "shown"], "");
+    // This machine never saw a den before. Only the lock file knows.
+    std::fs::remove_dir_all(w.at("cache")).unwrap();
+    w.fails("app", &["update"], "two histories: rat.lock has its list 3");
+    w.ok(".", &["den", "history"]);
+
+    // A log that somebody changed isn't the one that was signed.
+    let root: Value = serde_json::from_slice(&std::fs::read(w.at("den/den.json")).unwrap()).unwrap();
+    let log = w.at("den/by-hash").join(root["log"].as_str().unwrap());
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text.lines().count(), 3);
+    std::fs::write(&log, text.replacen("2 ", "9 ", 1)).unwrap();
+    std::fs::remove_dir_all(w.at("cache")).unwrap();
+    w.fails(".", &["den", "history"], "isn't what was signed");
+    w.fails(".", &["den", "check", "den"], "isn't the one that was signed");
 }

@@ -304,6 +304,24 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
             }
         }
     }
+    if let Some(root) = folder.root()? {
+        let lists = folder.log(&root)?;
+        for (serial, hash) in &lists {
+            let bytes = util::read(&folder.0.join(den::by_hash(hash)))?;
+            if util::sha256(&bytes) != *hash || serde_json::from_slice::<den::Root>(&bytes)?.serial != *serial {
+                bail!("the log's list {serial} isn't the one that was signed");
+            }
+        }
+        if let Some(old) = base.map(|b| b.root()).transpose()?.flatten() {
+            old.kept_by(&root)?;
+            let hash = util::sha256(&util::read(&base.context("no base")?.0.join("den.json"))?);
+            // A den from before there were logs has none, until it is signed again.
+            let kept = if old.serial == root.serial { old == root } else { root.log.is_none() || lists.contains(&(old.serial, hash)) };
+            if !kept {
+                bail!("the log doesn't have the base's list {}", old.serial);
+            }
+        }
+    }
     Ok(count)
 }
 

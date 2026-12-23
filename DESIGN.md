@@ -44,7 +44,8 @@ index has the hash of each archive. A client checks the signature, that the seri
 has two lists, and that no release it knows has changed or gone. Everything that changes is read from `by-hash/`, so a
 cache with files of different ages shows an older den and never a broken one. Hosting costs a bucket.
 
-**Lock files don't name the den.** They hold hashes, so a mirror works with no change to the lock.
+**Lock files name no address.** They hold hashes, and the start of the den's key with the list that they came from. So a mirror
+works with no change to the lock, and has to stand by that list.
 
 **A cooldown.** `rat update` skips releases younger than 72 hours, because most hijacked releases are found soon. An
 exact version, or a package with nothing older, doesn't wait.
@@ -104,7 +105,7 @@ that we searched them and found nothing; their servers may do more.
 | --- | --- | --- | --- |
 | Contracts decide the version | enforced | none found | shown, not enforced |
 | Grants for each package | yes | none found | none found |
-| Signatures | one key for the den | its docs: "a version carries no signature" | transparency log with witnesses |
+| Signatures | one key for the den, and a log of all its lists with every rat.lock as a witness | its docs: "a version carries no signature" | transparency log with witnesses |
 | Theorems checked again after publishing | by the den's keeper, and by you | by the platform, on every version | yes |
 | Final verdict on a program | with Bazel, from the same lock | yes | not checked by us |
 | On a Mac | builds and proves, tested on an Intel Mac | its docs: no run of `bell check` shown yet | "Intel Macs are not supported" |
@@ -116,9 +117,11 @@ that we searched them and found nothing; their servers may do more.
 rattlebell is ahead on the final verdict: `bell check` runs Rattle's whole verified build. `rat prove` stops at the theorems, and leaves the verdict to Bazel. rattlery works with Bazel too, through a
 registry of Bazel modules.
 
-rattlery's log is the stronger answer to a dishonest registry: witnesses can catch one that shows different people
-different lists. rat catches it only for what one machine has already seen. That is the first thing to add if the den gets
-a second keeper.
+rattlery's witnesses look at each new entry of its log before anybody uses it. rat's look afterwards: each signed list names the
+hash of a log of all lists before it, and each rat.lock keeps the number and the hash of the list that its versions came from. A
+den that shows two people two lists has to keep the two histories apart for ever, and the first person to use the other's lock
+file finds out. That costs no server and nobody has to volunteer, but it catches a lie later than a witness who signs first.
+`rat den history` reads every list again, and sees that nothing ever went.
 
 ## What it can't do
 
@@ -130,7 +133,7 @@ a second keeper.
 - The comparison of contracts reads text. It doesn't prove that one contract implies another, so it calls some harmless
   changes breaking, such as a renamed parameter.
 - Of the crates in Rattle's own repository, it can't read 11 of 1813, `core` among them. It refuses such a package.
-- A stale mirror looks like a quiet den. Only its date tells.
+- A stale mirror looks like a quiet den, unless this machine or rat.lock has seen a later list.
 - A proof is trusted to whoever is named: the publisher, the den, or you. Rattle isn't hardened against hostile source.
 - `rat test` proves nothing by itself, and a test in a package with unproved parts can pass with undefined behavior.
 - A workspace's packages can't use two versions of one package, even if they are never built together.

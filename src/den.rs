@@ -32,9 +32,68 @@ pub struct Root {
     /// Roxified crates: each file of the /rox shelf that isn't an archive, by its hash.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rox: BTreeMap<String, String>,
+    /// The hash of the log: a line with the number and the hash of each list before this one. So one list stands for
+    /// all of them, and a den that shows two histories has to keep them apart for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+}
+
+/// The lists before one, as its log has them.
+pub fn read_log(text: &[u8]) -> Result<Vec<(u64, String)>> {
+    let text = std::str::from_utf8(text).context("the den's log isn't text")?;
+    let mut lists: Vec<(u64, String)> = vec![];
+    for line in text.lines() {
+        let (serial, hash) = line.split_once(' ').filter(|(_, h)| util::is_sha256(h)).context("the den's log has a line that isn't one")?;
+        let serial = serial.parse().context("the den's log has a line that isn't one")?;
+        if lists.last().is_some_and(|(last, _)| *last >= serial) {
+            bail!("the den's log isn't in order");
+        }
+        lists.push((serial, hash.to_string()));
+    }
+    Ok(lists)
+}
+
+/// A list that somebody saw, as rat.lock keeps it. Whoever has the lock file can hold the den to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    /// The start of the den's public key.
+    pub key: String,
+    pub serial: u64,
+    pub sha256: String,
+}
+
+impl std::fmt::Display for Seen {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} {} {}", self.key, self.serial, self.sha256)
+    }
+}
+
+impl std::str::FromStr for Seen {
+    type Err = anyhow::Error;
+    fn from_str(text: &str) -> Result<Seen> {
+        let [key, serial, sha256] = text.split(' ').collect::<Vec<_>>()[..] else { bail!("`{text}` doesn't name a den's list") };
+        if !util::is_sha256(sha256) {
+            bail!("`{text}` doesn't name a den's list");
+        }
+        Ok(Seen { key: key.into(), serial: serial.parse()?, sha256: sha256.into() })
+    }
 }
 
 impl Root {
+    /// A later list still has all that this one has.
+    pub fn kept_by(&self, later: &Root) -> Result<()> {
+        if let Some(gone) = self.packages.keys().find(|name| !later.packages.contains_key(*name)) {
+            bail!("the den no longer has `{gone}`, and a den never forgets a package");
+        }
+        if let Some(gone) = self.rox.keys().find(|path| rox::record_path(path).is_some() && !later.rox.contains_key(*path)) {
+            bail!("the den no longer has rox/{gone}, and a den never forgets a crate");
+        }
+        if self.log.is_some() && later.log.is_none() {
+            bail!("the den no longer has its log");
+        }
+        Ok(())
+    }
+
     /// The files that can change, and that rat reads, each with its hash.
     pub fn files(&self) -> Vec<(String, &str)> {
         let indexes = self.packages.iter().map(|(name, p)| (format!("index/{name}.json"), p.index.as_str()));
@@ -121,6 +180,8 @@ pub struct Client {
     state: PathBuf,
     offline: bool,
     root: Option<Root>,
+    /// The hash of the list that `root` is.
+    list: String,
     pub taste: Taste,
 }
 
@@ -166,7 +227,7 @@ impl Client {
         }
         let key = parse_key(&key)?;
         let state = util::cache()?.join("dens").join(&util::sha256(key.as_bytes())[..16]);
-        Ok(Client { url: url.trim_end_matches('/').to_string(), key, state, offline, root: None, taste: Taste::default() })
+        Ok(Client { url: url.trim_end_matches('/').to_string(), key, state, offline, root: None, list: String::new(), taste: Taste::default() })
     }
 
     pub fn url(&self) -> &str {
@@ -183,14 +244,94 @@ impl Client {
         util::download(&format!("{}/{path}", self.url), MOST_BYTES)
     }
 
-    fn known(&self) -> Option<Root> {
-        serde_json::from_slice(&std::fs::read(self.state.join("den.json")).ok()?).ok()
+    /// The last list that this machine saw, and its hash.
+    fn known(&self) -> Option<(Root, String)> {
+        let bytes = std::fs::read(self.state.join("den.json")).ok()?;
+        Some((serde_json::from_slice(&bytes).ok()?, util::sha256(&bytes)))
+    }
+
+    fn key_start(&self) -> String {
+        util::hex(self.key.as_bytes())[..16].to_string()
+    }
+
+    /// The list that the den shows now.
+    pub fn seen(&mut self) -> Result<Seen> {
+        let serial = self.root()?.serial;
+        Ok(Seen { key: self.key_start(), serial, sha256: self.list.clone() })
+    }
+
+    /// Hold the den to a list that somebody saw. `who` has it.
+    pub fn agree(&mut self, seen: &Seen, who: &str) -> Result<()> {
+        if seen.key != self.key_start() || self.offline {
+            return Ok(());
+        }
+        let root = self.root()?.clone();
+        let list = self.list.clone();
+        self.fits(&root, &list, seen, who)
+    }
+
+    /// Whether a list is the one that somebody saw, or comes after it.
+    fn fits(&self, root: &Root, list: &str, seen: &Seen, who: &str) -> Result<()> {
+        if root.serial < seen.serial {
+            bail!(
+                "the den went back in time: {who} has its list {}, and it now shows {}. A mirror is stale, or someone is hiding a release.",
+                seen.serial,
+                root.serial
+            );
+        }
+        if root.serial == seen.serial {
+            if list != seen.sha256 {
+                bail!("the den signed two different lists as number {}: {who} has another one", seen.serial);
+            }
+            return Ok(());
+        }
+        // Dens before there were logs have none, and a log starts with the list that was there.
+        let Some(log) = &root.log else { return Ok(()) };
+        let lists = read_log(&self.blob(&by_hash(log), log)?)?;
+        if lists.last().is_some_and(|(last, _)| *last >= root.serial) {
+            bail!("the den's log has lists that come after its newest");
+        }
+        if lists.first().is_some_and(|(first, _)| *first <= seen.serial) && !lists.contains(&(seen.serial, seen.sha256.clone())) {
+            bail!(
+                "the den has two histories: {who} has its list {} with the hash {}, and its log says otherwise. Someone was shown another den. Keep both, and tell people.",
+                seen.serial,
+                seen.sha256
+            );
+        }
+        Ok(())
+    }
+
+    /// The den's log, with the list that it shows now as the last line. Every list is read again: its hash has to be
+    /// right, and nothing may ever have gone.
+    pub fn history(&mut self) -> Result<Vec<(u64, String, Root)>> {
+        let now = self.root()?.clone();
+        let mut lists = match &now.log {
+            Some(log) => read_log(&self.blob(&by_hash(log), log)?)?,
+            None => vec![],
+        };
+        lists.push((now.serial, self.list.clone()));
+        let mut all: Vec<(u64, String, Root)> = vec![];
+        for (serial, hash) in lists {
+            let root = if hash == self.list {
+                now.clone()
+            } else {
+                serde_json::from_slice(&self.blob(&by_hash(&hash), &hash).with_context(|| format!("can't get list {serial}"))?)?
+            };
+            if root.serial != serial {
+                bail!("the den's log calls a list {serial} that says it is {}", root.serial);
+            }
+            if let Some((before, _, old)) = all.last() {
+                old.kept_by(&root).with_context(|| format!("between the lists {before} and {serial}"))?;
+            }
+            all.push((serial, hash, root));
+        }
+        Ok(all)
     }
 
     pub fn root(&mut self) -> Result<&Root> {
         if self.root.is_none() {
             let known = self.known();
-            let root = if self.offline {
+            let (root, list) = if self.offline {
                 known.context("rat is offline, and has never seen this den")?
             } else {
                 let signed = self.get(SIGNED)?;
@@ -202,25 +343,16 @@ impl Client {
                 if root.format != FORMAT {
                     bail!("this den has format {}, which this rat can't read", root.format);
                 }
-                if let Some(known) = &known {
-                    if root.serial < known.serial {
-                        bail!(
-                            "the den went back in time, from {} to {}: a mirror is stale, or someone is hiding a release",
-                            known.serial,
-                            root.serial
-                        );
-                    }
-                    if root.serial == known.serial && root != *known {
-                        bail!("the den signed two different lists as number {}", root.serial);
-                    }
-                    if let Some(gone) = known.packages.keys().find(|name| !root.packages.contains_key(*name)) {
-                        bail!("the den no longer has `{gone}`, and a den never forgets a package");
-                    }
+                let list = util::sha256(bytes);
+                if let Some((known, hash)) = known {
+                    let seen = Seen { key: self.key_start(), serial: known.serial, sha256: hash };
+                    self.fits(&root, &list, &seen, "this machine")?;
+                    known.kept_by(&root)?;
                 }
                 util::write(&self.state.join("den.json"), bytes)?;
-                root
+                (root, list)
             };
-            self.root = Some(root);
+            (self.root, self.list) = (Some(root), list);
         }
         self.root.as_ref().context("no den")
     }
@@ -420,6 +552,16 @@ impl Folder {
         Ok(Some(serde_json::from_slice(&util::read(&path)?)?))
     }
 
+    /// The lists before this one.
+    pub fn log(&self, root: &Root) -> Result<Vec<(u64, String)>> {
+        let Some(hash) = &root.log else { return Ok(vec![]) };
+        let bytes = util::read(&self.0.join(by_hash(hash)))?;
+        if util::sha256(&bytes) != *hash {
+            bail!("the den's log isn't the one that was signed");
+        }
+        read_log(&bytes)
+    }
+
     /// What den.json has to say now, at this serial.
     pub fn summary(&self, serial: u64, time: u64) -> Result<Root> {
         let mut packages = BTreeMap::new();
@@ -436,13 +578,14 @@ impl Folder {
                 },
             );
         }
-        Ok(Root { format: FORMAT, serial, time, packages, rox: crate::rox::shelf(&self.0)? })
+        Ok(Root { format: FORMAT, serial, time, packages, rox: crate::rox::shelf(&self.0)?, log: None })
     }
 
     pub fn sign(&self, key: &SigningKey) -> Result<Option<Root>> {
         let old = self.root()?;
         let (serial, time) = old.as_ref().map_or((0, 0), |r| (r.serial, r.time));
         let mut root = self.summary(serial, time)?;
+        root.log = old.as_ref().and_then(|r| r.log.clone());
         if old.as_ref() == Some(&root) {
             return Ok(None);
         }
@@ -453,6 +596,17 @@ impl Folder {
             if !place.exists() {
                 util::write(&place, &util::read(&self.0.join(path))?)?;
             }
+        }
+        // The list before this one stays, and the log gets a line for it.
+        if old.is_some() {
+            let before = util::read(&self.0.join("den.json"))?;
+            let mut log = root.log.as_ref().map_or(Ok(vec![]), |hash| util::read(&self.0.join(by_hash(hash))))?;
+            log.extend(format!("{serial} {}\n", util::sha256(&before)).bytes());
+            read_log(&log)?;
+            for bytes in [&before, &log] {
+                util::write(&self.0.join(by_hash(&util::sha256(bytes))), bytes)?;
+            }
+            root.log = Some(util::sha256(&log));
         }
         let bytes = pretty(&root)?;
         let signed = [format!("{}\n", util::hex(&key.sign(&bytes).to_bytes())).as_bytes(), &bytes].concat();

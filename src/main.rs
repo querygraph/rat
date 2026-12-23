@@ -232,6 +232,11 @@ enum DenCmd {
         #[arg(long)]
         base: Option<PathBuf>,
     },
+    /// Read every list that a den ever signed, and see that nothing in them went or changed places
+    History {
+        #[arg(long)]
+        json: bool,
+    },
     /// Keep new projects off a release
     Yank {
         den: PathBuf,
@@ -479,6 +484,22 @@ fn den_command(command: DenCmd) -> Result<()> {
         DenCmd::Check { den, base } => {
             let releases = release::check_den(&den::Folder(den), base.map(den::Folder).as_ref())?;
             println!("The den is sound, with {}", count(releases, "release"));
+        }
+        DenCmd::History { json } => {
+            let mut client = some_client(false, &[])?;
+            let lists = client.history()?;
+            if json {
+                let list: Vec<_> = lists.iter().map(|(n, hash, r)| json!({"serial": n, "sha256": hash, "time": r.time, "packages": r.packages.len(), "crates": r.rox.keys().filter(|p| rox::record_path(p).is_some()).count()})).collect();
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
+            for (serial, hash, root) in &lists {
+                let crates = root.rox.keys().filter(|p| rox::record_path(p).is_some()).count();
+                println!("{serial}  {}  {hash}  {}, {}", util::date(root.time), count(root.packages.len(), "package"), count(crates, "Rust crate"));
+            }
+            println!(
+                "\nEach list keeps all that the one before it had. If somebody sees another hash for one of these numbers, the den lied to one of you."
+            );
         }
         DenCmd::Yank { den, name, version, why, revision } => {
             let folder = den::Folder(den);
