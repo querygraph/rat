@@ -676,7 +676,10 @@ pub fn prove(units: &[&Unit], seconds: u32) -> Result<Vec<Verdict>> {
     }
     // The recipe's paths start at /rattle, and rat's own work is beside them.
     let mut steps = format!(
-        "export d; mkdir -p /rat/work /rat/view /rat/locks; exec 9> /rat/locks/view; flock 9
+        "export d
+free=$(df -Pk /rat | tail -1 | awk '{{print $4}}')
+[ \"$free\" -gt 2000000 ] || {{ echo \"its disk is nearly full, with $((free / 1024)) MB free. Docker holds it: \\`docker system df\\` shows what is there\" >&2; exit 1; }}
+mkdir -p /rat/work /rat/view /rat/locks; exec 9> /rat/locks/view; flock 9
 for p in /rattle/bazel-out /rattle/external /rat/work; do [ -e /rat/view/${{p##*/}} ] || ln -s $p /rat/view/${{p##*/}}; done; exec 9>&-
 cd \"$d\"; $unpack
 cat > one <<'END'

@@ -189,7 +189,7 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
             "<h2>{}</h2>\n<p class=\"lead\">{}</p>\n<p>{}{} with the features {}.</p>\n",
             e(&copy.shown()),
             e(&copy.description),
-            proof(&copy.proof),
+            proof(&copy.best_proof().cloned()),
             if copy.as_published() { ",".into() } else { format!(", for {}", e(&o.target)) },
             {
                 let mut sets: Vec<&Vec<String>> = copy.proved_with().collect();
@@ -200,13 +200,18 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
                 words.collect::<Vec<String>>().join("; or with ")
             }
         );
-        if copy.proof.as_ref().is_some_and(|p| p.covers_code == Some(false)) {
+        if copy.best_proof().is_some_and(|p| p.covers_code == Some(false)) {
             body += "<p>Rattle accepts it, but with these features it has no code of its own on x86-64 Linux: it is only for other systems, or it only passes on other crates’ code or macros. So this says nothing about the rest of its code.</p>\n";
-        } else if copy.proof.is_some() {
+        } else if copy.best_proof().is_some() {
             body += "<p>The proof is about this code on x86-64 Linux with those features, as Rattle compiles it: it has no undefined behavior, for callers that keep to its types and to what its unsafe functions ask. It doesn’t say that the code does what its author meant. Code that is only for other systems isn’t covered, and what its macros write is checked where they are used.</p>\n";
         }
-        if copy.proof.is_some() || !copy.records.is_empty() {
-            let what = if copy.proof.is_some() { "proof" } else { "report" };
+        if copy.proved_apart.is_some() {
+            let own = if o.features.is_empty() { "off".into() } else { e(&o.features.join(", ")) };
+            let what = if copy.proof.is_some() { "there is nothing to prove about it" } else { "it isn’t proved" };
+            body += &format!("<p class=\"no\">A Rattle project compiles it with the features {own}, and with those {what}.</p>\n");
+        }
+        if copy.best_proof().is_some() || !copy.records.is_empty() {
+            let what = if copy.best_proof().is_some() { "proof" } else { "report" };
             body += &match copy.unsafe_code {
                 Some(false) => format!(
                     "<p>In a Cargo build it can behave otherwise where an overflow or a panic happens. It has no <code>unsafe</code> code of its own, so rustc itself keeps it from undefined behavior in any build, whatever the {what} covers. The crates that it uses have pages of their own.</p>\n"
@@ -354,7 +359,7 @@ pub fn write(folder: &Folder) -> Result<usize> {
         let as_is = list[0].as_published();
         let changes = if as_is { "as published".into() } else { count(list[0].origin.changes.len(), "change") };
         let top = list[0];
-        let (at, known) = match &top.proof {
+        let (at, known) = match top.best_proof() {
             Some(p) if p.covers_code == Some(false) => (2, String::new()),
             Some(_) => (0, String::new()),
             None => (1, top.records.last().map(checked).unwrap_or_default()),

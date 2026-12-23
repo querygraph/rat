@@ -55,6 +55,17 @@ pub fn set(req: &VersionReq) -> Set {
     req.comparators.iter().fold(Set::full(), |all, c| all.intersection(&part(c)))
 }
 
+/// Why no set of versions fits. Every other error is about getting to know them.
+#[derive(Debug)]
+pub struct NoFit(String);
+
+impl std::fmt::Display for NoFit {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for NoFit {}
+
 /// A package that isn't from the den: this machine's folder, or a commit.
 #[derive(Clone, Debug)]
 pub struct Fixed {
@@ -209,7 +220,7 @@ pub fn resolve(inputs: &Inputs, client: &mut Client) -> Result<Picked> {
             for held in provider.held.borrow().iter() {
                 unknown += &format!("\n{held}. To take it now, add its name to `no-cooldown` under [policy].");
             }
-            Err(anyhow!("no set of versions fits.\n{said}{unknown}"))
+            Err(NoFit(format!("no set of versions fits.\n{said}{unknown}")).into())
         }
         Err(PubGrubError::ErrorRetrievingDependencies { source, .. }) => Err(anyhow!(source.0)),
         Err(PubGrubError::ErrorChoosingVersion { source, .. }) => Err(anyhow!(source.0)),

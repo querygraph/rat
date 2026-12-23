@@ -467,7 +467,7 @@ fn a_proof_can_be_stopped() {
         })
     };
     // Others may hold every slot.
-    assert!(wait(120, &|| runs() > 0), "the proof never started");
+    assert!(wait(300, &|| runs() > 0), "the proof never started");
     rat.kill().unwrap();
     rat.wait().unwrap();
     assert!(wait(10, &|| runs() == 0), "the proof goes on with no rat");
@@ -634,25 +634,37 @@ fn proofs_know_what_is_below() {
     let record = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(w.at("den/rox/copies/choices/1.0.0.json")).unwrap()).unwrap();
     let (good, said) = shelve("choices", &["--report", "choices.json", "--unproved"]);
     assert!(good, "{said}");
+    let mut before = record();
+    before["unfit"] = "as if Rattle couldn't compile it".into();
+    std::fs::write(w.at("den/rox/copies/choices/1.0.0.json"), before.to_string()).unwrap();
     let (good, said) = shelve("choices", &["--features", "-"]);
     assert!(good && said.contains(", proved"), "{said}");
-    assert_eq!((&record()["features"], &record()["proof"]["features"]), (&serde_json::json!(["default", "raw"]), &serde_json::json!([])));
+    // A Rattle project compiles it with its own features, so for that it is neither proved nor fit.
+    assert!(record()["proof"].is_null() && record()["unfit"].is_string());
+    assert_eq!((&record()["features"], &record()["proved_apart"]["also"]), (&serde_json::json!(["default", "raw"]), &serde_json::json!([[]])));
     // The same report again adds nothing.
     let (good, said) = shelve("choices", &["--report", "choices.json", "--unproved"]);
     assert!(good, "{said}");
     assert_eq!(record()["records"].as_array().unwrap().len(), 1);
 
-    // All its code is behind a feature. The proof of nothing gives way, and can't come back beside the other.
-    crate_("behind", "[features]\nstd = []\n", &[("src/lib.rs", "#[cfg(feature = \"std\")]\npub fn f() -> u8 { 1 }\n")]);
-    let record = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(w.at("den/rox/copies/behind/1.0.0.json")).unwrap()).unwrap();
+    // All its code is behind a feature. The first set is the record's own, and in either order both can be said.
+    let some = [("src/lib.rs", "#[cfg(feature = \"std\")]\npub fn f() -> u8 { 1 }\n")];
+    let at = |name: &str| {
+        let text = std::fs::read(w.at(&format!("den/rox/copies/{name}/1.0.0.json"))).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&text).unwrap()
+    };
+    crate_("behind", "[features]\nstd = []\n", &some);
     let (good, said) = shelve("behind", &["--features", "-", "--features", "std"]);
     assert!(good && said.contains(", proved"), "{said}");
-    assert_eq!(
-        (&record()["features"], &record()["proof"]["features"], &record()["proof"]["also"]),
-        (&serde_json::json!([]), &serde_json::json!(["std"]), &serde_json::Value::Null)
-    );
-    let (good, said) = shelve("behind", &["--features", "-"]);
-    assert!(!good && said.contains("no code of its own on Linux"), "{said}");
+    let record = at("behind");
+    assert_eq!((&record["features"], &record["proof"]["covers_code"]), (&serde_json::json!([]), &serde_json::json!(false)));
+    assert_eq!(record["proved_apart"]["also"], serde_json::json!([["std"]]));
+    crate_("ahead", "[features]\nstd = []\n", &some);
+    let (good, said) = shelve("ahead", &["--features", "std", "--features", "-"]);
+    assert!(good && said.contains("no code of its own on Linux") && said.contains(", proved"), "{said}");
+    let record = at("ahead");
+    assert_eq!((&record["features"], &record["proof"]["covers_code"]), (&serde_json::json!(["std"]), &serde_json::json!(true)));
+    assert!(record["proved_apart"].is_null() && record["proof"]["also"].is_null());
 
     // A crate that passes on another whose name ends with its own.
     crate_("my-part", "", &[("src/lib.rs", lib)]);

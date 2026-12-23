@@ -4,7 +4,7 @@ use crate::den::Release;
 use crate::manifest::ROX;
 use crate::project::{Locked, Mode, Project};
 use crate::{count, util};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use semver::Version;
 use serde_json::json;
 
@@ -34,7 +34,7 @@ pub fn run(project: &Project, as_json: bool) -> Result<()> {
         client.taste.had = packages.iter().map(|p| p.sha256.clone()).collect();
         let (picked, mut asks) = project.newest(&mut client)?;
         let picked = picked.unwrap_or_else(|error| {
-            trouble = Some(format!("{error:#}"));
+            trouble = Some(error.to_string());
             Default::default()
         });
         let mut all: Vec<Vec<Release>> = vec![];
@@ -90,7 +90,7 @@ pub fn run(project: &Project, as_json: bool) -> Result<()> {
             .map(|r| json!({"name": r.name, "version": r.has, "yanked": r.yanked, "fits": r.fits, "newest": r.newest, "held": r.held, "revision": r.revision}))
             .collect();
         println!("{}", serde_json::to_string_pretty(&list)?);
-        return Ok(());
+        return trouble.map_or(Ok(()), |why| bail!("`rat update` can't move: {why}"));
     }
     for r in &found {
         println!("{} {}{}", r.name, r.has, if r.yanked { ", which was yanked" } else { "" });
@@ -105,8 +105,7 @@ pub fn run(project: &Project, as_json: bool) -> Result<()> {
         }
     }
     if let Some(why) = &trouble {
-        println!("\nNo set of versions fits together now, so `rat update` can't move:\n{why}");
-        return Ok(());
+        bail!("`rat update` can't move: {why}");
     }
     let ready = found.iter().filter(|r| r.fits.is_some() || r.revision.is_some()).count();
     match (found.len(), ready) {

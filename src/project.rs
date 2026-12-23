@@ -513,8 +513,8 @@ impl Project {
         resolve::resolve(&Inputs { name, root, fixed, locked, asked, policy: &self.policy }, client)
     }
 
-    /// What `rat update` would choose now, if anything fits, and who asks for what. It writes nothing.
-    pub fn newest(&self, client: &mut Client) -> Result<(Result<Versions>, Vec<Ask>)> {
+    /// What `rat update` would choose now, or why nothing fits, and who asks for what. It writes nothing.
+    pub fn newest(&self, client: &mut Client) -> Result<(Result<Versions, resolve::NoFit>, Vec<Ask>)> {
         let near = self.near()?;
         let mut asks = vec![];
         for member in &self.members {
@@ -524,9 +524,11 @@ impl Project {
         for (who, n) in near.iter().filter(|(who, _)| !self.members.iter().any(|m| m.name() == *who)) {
             asks.extend(n.unit.manifest.dependencies.iter().map(|(name, dep)| (who.clone(), dep.key(name), dep.req())));
         }
-        // What the den says has to be right, whatever fits.
-        client.root()?;
-        Ok((self.pick(&near, BTreeMap::new(), client).map(|p| p.versions), asks))
+        let picked = match self.pick(&near, BTreeMap::new(), client) {
+            Ok(picked) => Ok(picked.versions),
+            Err(error) => Err(error.downcast::<resolve::NoFit>()?),
+        };
+        Ok((picked, asks))
     }
 
     /// Settle every version, bring the lock file up to date, and check the project's grants.
@@ -633,9 +635,11 @@ impl Project {
                 && let Some(client) = &mut client
             {
                 let now = client.seen()?;
-                // Offline, rat only has the list that this machine saw last, which can be older.
+                // Offline, rat only has the list that this machine saw last. It can be older, or not follow this one at all,
+                // and then the lock file is what shows that.
                 let then: Option<crate::den::Seen> = lock.den.as_deref().map(str::parse).transpose()?;
-                if !(self.offline && then.is_some_and(|t| t.key == now.key && t.serial >= now.serial)) {
+                let same_den = then.is_some_and(|t| t.key == now.key);
+                if !(self.offline && same_den && !client.follows_lock()) {
                     lock.den = Some(now.to_string());
                 }
             }

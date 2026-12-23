@@ -207,17 +207,17 @@ fn assumes(texts: &[String], given: impl Fn(&str) -> Option<String>) -> Result<b
 
 /// Whether the proof is about the features that this project has.
 fn fits(copy: &Copy, used: &Used) -> bool {
-    copy.status() == "proved" && about(copy, used)
+    copy.proof_with(&used.features).is_some_and(|p| p.covers_code != Some(false))
 }
 
 /// Whether Rattle saw it with the features that this project has.
 fn about(copy: &Copy, used: &Used) -> bool {
-    copy.proved_with().any(|set| set.iter().collect::<BTreeSet<_>>() == used.features.iter().collect())
+    copy.proof_with(&used.features).is_some()
 }
 
 /// What a proof took for granted about the crates below, and this project doesn't have.
-fn others(copy: &Copy, chosen: &[(&Used, &Copy)]) -> Vec<String> {
-    let Some(proof) = &copy.proof else { return vec![] };
+fn others(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)]) -> Vec<String> {
+    let Some(proof) = copy.proof_with(&used.features).or(copy.best_proof()) else { return vec![] };
     let missing = proof.with.iter().filter(|(key, version)| {
         let revision = proof.revisions.get(*key).copied().unwrap_or(1);
         let same = |u: &Used, c: &Copy| {
@@ -233,7 +233,7 @@ fn others(copy: &Copy, chosen: &[(&Used, &Copy)]) -> Vec<String> {
 
 /// Whether the den's proof is about what this project compiles.
 fn holds(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)]) -> bool {
-    fits(copy, used) && others(copy, chosen).is_empty()
+    fits(copy, used) && others(copy, used, chosen).is_empty()
 }
 
 /// Do the den's proofs again on this machine, a few at a time.
@@ -251,13 +251,13 @@ fn prove_again(client: &mut Client, chosen: &[(&Used, &Copy)], seconds: u32) -> 
         let work = || -> Result<()> {
             loop {
                 // One reads from the den at a time, and the proofs themselves run side by side.
-                let (made, copy) = {
+                let (made, copy, features) = {
                     let mut held = next.lock().map_err(|_| anyhow::anyhow!("another proof stopped rat"))?;
                     let Some((used, copy)) = held.0.next() else { return Ok(()) };
                     let features: Vec<String> = used.features.iter().cloned().collect();
-                    (rox::units_again(held.1, copy, &features)?, copy)
+                    (rox::units_again(held.1, copy, &features)?, copy, features)
                 };
-                match rox::prove_again(copy, &made, seconds)? {
+                match rox::prove_again(copy, &features, &made, seconds)? {
                     Again::Holds => println!("  ✓ {} {}", copy.name, copy.shown()),
                     Again::Wrong(why) => {
                         bad.fetch_add(1, Relaxed);
@@ -296,13 +296,13 @@ fn remarks(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)]) -> Vec<String> {
     if copy.removed() > 0 {
         all.push(format!("{} of its API removed", count(copy.removed(), "item")));
     }
-    if copy.status() == "proved" && !fits(copy, used) {
+    if copy.status() == "proved" && !about(copy, used) {
         let sets: Vec<String> = copy.proved_with().map(|s| format!("[{}]", s.join(", "))).collect();
         let theirs: Vec<&str> = used.features.iter().map(String::as_str).collect();
         all.push(format!("proved with the features {}, and not with this project's [{}]", sets.join(" or "), theirs.join(", ")));
     }
-    let below = others(copy, chosen);
-    if copy.status() == "proved" && !below.is_empty() {
+    let below = others(copy, used, chosen);
+    if fits(copy, used) && !below.is_empty() {
         all.push(format!("proved on top of {}, which this project doesn't have as it was then", below.join(" and ")));
     }
     if copy.status() != "proved" && !about(copy, used) {
@@ -326,11 +326,14 @@ fn remarks(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)]) -> Vec<String> {
 
 /// The same for programs. "proved" is only for what this project compiles.
 fn told(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)], like: bool) -> Value {
-    let status = match (copy.status(), about(copy, used)) {
-        ("proved", _) if holds(copy, used, chosen) => "proved",
-        ("proved", _) => "proved otherwise",
-        (_, true) if copy.proof.is_some() => "nothing to prove",
-        _ => "not proved",
+    let status = if holds(copy, used, chosen) {
+        "proved"
+    } else if about(copy, used) && !fits(copy, used) {
+        "nothing to prove"
+    } else if copy.status() == "proved" {
+        "proved otherwise"
+    } else {
+        "not proved"
     };
     let read = copy.records.last().map(
         |r| json!({"functions": r.functions, "safe": r.safe, "safe_if": r.safe_if, "for_callers": r.for_callers, "never_panics": r.never_panics}),
@@ -360,7 +363,7 @@ fn show(chosen: &[(&Used, &Copy)]) {
             println!("{title}\n  {}\n", these.iter().map(|(_, c)| named(c)).collect::<Vec<_>>().join(", "));
         }
     };
-    let (empty, rest): (Vec<_>, Vec<_>) = chosen.iter().partition(|(u, c)| c.proof.is_some() && c.status() != "proved" && about(c, u));
+    let (empty, rest): (Vec<_>, Vec<_>) = chosen.iter().partition(|(u, c)| about(c, u) && !fits(c, u));
     let (proved, unproved): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(_, c)| c.status() == "proved");
     let (plain, special): (Vec<_>, Vec<_>) = proved.into_iter().partition(|(u, c)| remarks(c, u, chosen).is_empty());
     list("Proved as published, with this project's features:", plain);
@@ -509,7 +512,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         println!();
     }
     let proved = chosen.iter().filter(|(used, copy)| holds(copy, used, &chosen)).count();
-    let others_proved = chosen.iter().filter(|c| c.1.status() == "proved").count() - proved;
+    let others_proved = chosen.iter().filter(|(u, c)| c.status() == "proved" && !holds(c, u, &chosen) && (fits(c, u) || !about(c, u))).count();
     println!(
         "{} from the den: {} as published and {}. {proved} proved. {} not in it, or left alone.",
         count(chosen.len(), "crate"),

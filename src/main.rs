@@ -428,8 +428,8 @@ fn go(cli: Cli) -> Result<()> {
         }
         Cmd::Outdated { json } => outdated::run(&open()?, json),
         Cmd::Audit { json } => audit(&open()?, json),
-        Cmd::Search { words, json } => search(some_client(offline, &only)?, &words, json),
-        Cmd::Info { name, json } => info(some_client(offline, &only)?, &name, json),
+        Cmd::Search { words, json } => search(any_client(offline, &only)?, &words, json),
+        Cmd::Info { name, json } => info(any_client(offline, &only)?, &name, json),
         Cmd::Diff { name, old, new, json } => diff(offline, &only, name, old, new, json),
         Cmd::Bump => {
             let project = open()?;
@@ -1075,7 +1075,16 @@ fn audit(project: &Project, as_json: bool) -> Result<()> {
     Ok(())
 }
 
+/// The den, held to what this project's rat.lock saw if there is a project.
 fn some_client(offline: bool, only: &[String]) -> Result<den::Client> {
+    match Project::open(offline, only) {
+        Ok(project) => project.client(),
+        Err(_) => den::Client::new(None, offline),
+    }
+}
+
+/// The same to look something up, which a damaged rat.lock doesn't stop.
+fn any_client(offline: bool, only: &[String]) -> Result<den::Client> {
     match Project::open(offline, only) {
         Ok(project) => match project.lock() {
             Ok(_) => project.client(),

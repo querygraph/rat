@@ -149,9 +149,6 @@ pub struct Proof {
     /// Which copies of the roxified ones, where that isn't the first.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub revisions: BTreeMap<String, u32>,
-    /// The features that a crate was proved with, if they aren't those that its record has.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub features: Option<Vec<String>>,
     /// Other sets of features that a crate was proved with too. A proof covers its own set and no other: code can be
     /// there because a feature is off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -320,6 +317,12 @@ impl Client {
         if seen.key == self.key_start() {
             self.witness = Some(seen);
         }
+    }
+
+    /// Whether the list that this machine has follows the one in rat.lock, as far as it can tell. Offline nobody asked yet.
+    pub fn follows_lock(&mut self) -> bool {
+        let Ok(root) = self.root().cloned() else { return false };
+        self.witness.as_ref().is_none_or(|seen| self.fits(&root, &self.list, seen, "rat.lock", false).is_ok())
     }
 
     /// Whether a list is the one that somebody saw, or comes after it. `who` saw it. Only this machine can know that the

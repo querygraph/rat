@@ -980,18 +980,36 @@ fn outdated_with_nothing_that_fits() {
     w.ok("app", &["lock"]);
     w.ok(".", &["den", "yank", "den", "base", "1.0.0", "wrong"]);
     w.sign();
-    let said = w.ok("app", &["outdated"]);
-    assert!(
-        said.contains("base 1.0.0, which was yanked\n  1.1.0 is out, but app wants =1.0.0") && said.contains("No set of versions fits"),
-        "{said}"
-    );
-    assert!(w.ok("app", &["outdated", "--json"]).contains("\"yanked\": true"));
+    let said = w.fails("app", &["outdated"], "`rat update` can't move: no set of versions fits");
+    assert!(said.contains("base 1.0.0, which was yanked\n  1.1.0 is out, but app wants =1.0.0"), "{said}");
+    let said = w.fails("app", &["outdated", "--json"], "`rat update` can't move");
+    assert!(said.contains("\"yanked\": true"));
+
+    // A download that went wrong isn't a conflict.
+    w.publish("under", "1.0.0", F, "", 60);
+    w.publish("base", "1.1.1", F, "under = \"1\"\n\n[grants]\nunder = [\"unproved\"]", 50);
+    w.package("app", "0.1.0", F, "base = \"1\"\n\n[grants]\nbase = [\"unproved\"]\nunder = [\"unproved\"]");
+    w.ok("app", &["lock"]);
+    w.publish("more", "1.0.0", F, "", 45);
+    w.publish("base", "1.1.2", F, "more = \"1\"\n\n[grants]\nmore = [\"unproved\"]", 40);
+    let more = std::fs::read_to_string(w.at("den/index/more.json")).unwrap();
+    for entry in std::fs::read_dir(w.at("den/by-hash")).unwrap().flatten() {
+        let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+        if text == more {
+            std::fs::write(entry.path(), text + " ").unwrap();
+        }
+    }
+    std::fs::remove_dir_all(w.at("cache")).unwrap();
+    let said = w.fails("app", &["outdated"], "the index of `more` isn't the one that the den signed");
+    assert!(!said.contains("no set of versions"), "{said}");
 
     // A damaged lock file stops only what needs it.
     std::fs::write(w.at("app/rat.lock"), "<<<<<<< mine\n").unwrap();
     let said = w.ok("app", &["info", "base"]);
     assert!(said.contains("1.1.0"), "{said}");
     w.fails("app", &["outdated"], "rat.lock has a mistake");
+    // What holds the den to its word needs it too.
+    w.fails("app", &["den", "history"], "rat.lock has a mistake");
 }
 
 /// Offline, a lock file names the list that its versions came from, even if another project fetched that.
@@ -1010,4 +1028,24 @@ fn offline_locks_name_the_list_they_used() {
     w.package("app", "0.1.0", F, &format!("base = \"1\"\nmore = \"1\"\n\n{grants}"));
     w.ok("app", &["lock", "--offline"]);
     assert!(serial(&w.lock("app")) > first && serial(&w.lock("app")) == serial(&w.lock("other")));
+
+    // This machine was shown another den with the same key, and the lock file is from the true one. That is the only sign of it.
+    let mut other = World::new();
+    std::fs::copy(w.at("den.key"), other.at("den.key")).unwrap();
+    other.key = w.key.clone();
+    for (name, age) in [("base", 90), ("odd", 80), ("more", 70), ("late", 60)] {
+        other.publish(name, "1.0.0", F, "", age);
+    }
+    let lock = w.lock("app");
+    std::fs::remove_dir_all(w.at("cache")).unwrap();
+    std::fs::remove_dir_all(w.at("den")).unwrap();
+    copy(&other.at("den"), &w.at("den"));
+    w.package("other", "0.1.0", F, &format!("base = \"1\"\nmore = \"1\"\n\n{grants}"));
+    std::fs::remove_file(w.at("other/rat.lock")).unwrap();
+    w.ok("other", &["lock"]);
+    assert!(serial(&w.lock("other")) > serial(&lock));
+    w.package("app", "0.1.0", F, &format!("base = \"1\"\n\n{grants}").replace("\nmore = [\"unproved\"]", ""));
+    w.ok("app", &["lock", "--offline"]);
+    let line = |text: &str| text.lines().find(|l| l.starts_with("den = ")).unwrap().to_string();
+    assert_eq!(line(&w.lock("app")), line(&lock));
 }

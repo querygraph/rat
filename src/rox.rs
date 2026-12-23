@@ -109,6 +109,10 @@ pub struct Copy {
     pub origin: Origin,
     /// Whether rat proved it, as it stands, to have no undefined behavior.
     pub proof: Option<Proof>,
+    /// A proof with only other features than this record's, all of them in `also`. A Rattle project compiles it with the
+    /// record's, so for one the crate isn't proved. A rat that doesn't know this field thinks the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proved_apart: Option<Proof>,
     pub records: Vec<Record>,
     /// Why Rattle can't compile it, if so. Rustc can, so it is still good for Cargo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,20 +201,40 @@ impl Copy {
     pub fn check(&self) -> Result<()> {
         let o = &self.origin;
         let same = self.sha256 == o.original.checksum;
-        if self.as_published() != same || same != o.changes.is_empty() || (same && self.records.is_empty() && self.proof.is_none()) {
+        if self.as_published() != same || same != o.changes.is_empty() || (same && self.records.is_empty() && self.best_proof().is_none()) {
             bail!("{} {} doesn't say rightly whether it was changed", self.name, self.version);
+        }
+        if self.proved_apart.as_ref().is_some_and(|p| p.covers_code != Some(true) || p.also.is_empty() || p.also.contains(&o.features)) {
+            bail!("{} {} doesn't say rightly which features it was proved with", self.name, self.version);
         }
         Ok(())
     }
 
-    /// The sets of features that its proof is about.
+    /// Each set of features that Rattle accepted, with the proof that says so.
+    fn sets(&self) -> impl Iterator<Item = (&Vec<String>, &Proof)> {
+        let own = self.proof.iter().flat_map(|p| std::iter::once(&self.origin.features).chain(&p.also).map(move |s| (s, p)));
+        own.chain(self.proved_apart.iter().flat_map(|p| p.also.iter().map(move |s| (s, p))))
+    }
+
+    /// The sets of features with which it is proved, and has code.
     pub fn proved_with(&self) -> impl Iterator<Item = &Vec<String>> {
-        self.proof.iter().flat_map(|p| std::iter::once(p.features.as_ref().unwrap_or(&self.origin.features)).chain(&p.also))
+        self.sets().filter(|(_, p)| p.covers_code != Some(false)).map(|(s, _)| s)
+    }
+
+    /// What Rattle said about it with these features.
+    pub fn proof_with<'a>(&self, features: impl IntoIterator<Item = &'a String>) -> Option<&Proof> {
+        let want: BTreeSet<&String> = features.into_iter().collect();
+        self.sets().find(|(s, _)| s.iter().collect::<BTreeSet<_>>() == want).map(|(_, p)| p)
+    }
+
+    /// The proof that says the most.
+    pub fn best_proof(&self) -> Option<&Proof> {
+        self.proof.iter().chain(&self.proved_apart).find(|p| p.covers_code != Some(false)).or(self.proof.as_ref())
     }
 
     /// In a word. Rattle also accepts a crate that has no code of its own on Linux, and that proves nothing.
     pub fn status(&self) -> &'static str {
-        match &self.proof {
+        match self.best_proof() {
             None => "not proved",
             Some(p) if p.covers_code == Some(false) => "with nothing to prove on Linux",
             Some(_) => "proved",
@@ -708,6 +732,7 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     lines.push(line.to_string());
     let mut copy = Copy {
         proof: None,
+        proved_apart: None,
         published: util::now(),
         description: word("description").trim().to_string(),
         license: word("license"),
@@ -741,18 +766,15 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         }
     } else {
         // Proofs from before anybody counted.
-        let first = copy.proved_with().next().cloned();
-        if let Some(first) = first.filter(|_| copy.proof.as_ref().is_some_and(|p| p.covers_code.is_none())) {
-            let mut same = copy.clone();
-            same.origin.features = first;
-            let made = prove(folder, &same, files.clone(), given.seconds)?;
+        if copy.proof.as_ref().is_some_and(|p| p.covers_code.is_none()) {
+            let made = prove(folder, &copy, files.clone(), given.seconds)?;
             copy.proof.as_mut().context("it has no proof")?.covers_code = made.covers_code;
         }
         if sets.is_empty() && copy.proof.is_none() {
             sets.push(copy.origin.features.clone());
         }
         for set in sets {
-            if copy.proved_with().any(|known| *known == set) {
+            if copy.proof_with(&set).is_some() {
                 continue;
             }
             if optional(&set) != optional(&copy.origin.features) {
@@ -761,25 +783,24 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
             let mut other = copy.clone();
             other.origin.features = set.clone();
             let made = prove(folder, &other, files.clone(), given.seconds)?;
-            let own = (set != copy.origin.features).then(|| set.clone());
-            match copy.proof.as_mut() {
-                // A proof of nothing gives way to one of something.
-                Some(old) if old.covers_code == Some(false) && made.covers_code == Some(true) => *old = Proof { features: own, ..made },
-                None => {
-                    copy.proof = Some(Proof { features: own, ..made });
-                    copy.origin.target = TARGET.into();
-                    copy.unfit = None;
-                }
-                Some(old) => {
-                    if (&made.rattle, &made.with, &made.revisions) != (&old.rattle, &old.with, &old.revisions) {
-                        bail!("its first proof was made with other versions, so this one can't go beside it");
-                    }
-                    if made.covers_code != old.covers_code {
-                        bail!("with the features [{}] it has no code of its own on Linux, so there is nothing to say about them", set.join(", "));
-                    }
-                    old.also.push(set);
+            let same = |old: &Proof| (&made.rattle, &made.with, &made.revisions) == (&old.rattle, &old.with, &old.revisions);
+            if set == copy.origin.features {
+                copy.proof = Some(made);
+                copy.origin.target = TARGET.into();
+                copy.unfit = None;
+            } else if made.covers_code != Some(true) {
+                eprintln!("note: with the features [{}] it has no code of its own on Linux, so there is nothing to say about them", set.join(", "));
+            } else {
+                let beside = copy.proof.as_mut().filter(|p| p.covers_code == Some(true)).or(copy.proved_apart.as_mut());
+                match beside {
+                    Some(old) if !same(old) => bail!("its first proof was made with other versions, so this one can't go beside it"),
+                    Some(old) => old.also.push(set),
+                    None => copy.proved_apart = Some(Proof { also: vec![set], ..made }),
                 }
             }
+        }
+        if copy.best_proof().is_none() {
+            bail!("nothing was proved about it");
         }
     }
     copy.check()?;
@@ -949,7 +970,7 @@ fn unfit(folder: &Folder, copy: &Copy, files: Files) -> Result<Option<String>> {
 
 /// All that a proof of the den's was about, to do it again.
 pub fn units_again(client: &mut crate::den::Client, copy: &Copy, features: &[String]) -> Result<Vec<crate::project::Unit>> {
-    let proof = copy.proof.as_ref().context("the den has no proof of it")?;
+    let proof = copy.proof_with(features).context("the den has no proof of it")?;
     let mut this = copy.clone();
     this.origin.features = features.to_vec();
     let mut units = vec![crate::project::rox_unit(&this, client.copy_files(copy)?)];
@@ -976,6 +997,8 @@ pub enum Again {
 fn failed(theirs: &str, ours: &str, name: &str, log: &str) -> Again {
     if theirs != ours {
         Again::Unclear(format!("the den's proof is by Rattle {theirs}, and this is {ours}. {name}: {log}"))
+    } else if log.contains("No space left on device") {
+        Again::Unclear(format!("{name}: the prover's disk is full"))
     } else if log.contains(crate::prover::STOPPED) {
         Again::Unclear(format!("{name}: {log}\n--timeout gives it more"))
     } else {
@@ -984,14 +1007,14 @@ fn failed(theirs: &str, ours: &str, name: &str, log: &str) -> Again {
 }
 
 /// Do that proof on this machine.
-pub fn prove_again(copy: &Copy, units: &[crate::project::Unit], seconds: u32) -> Result<Again> {
-    let theirs = &copy.proof.as_ref().context("the den has no proof of it")?.rattle;
+pub fn prove_again(copy: &Copy, features: &[String], units: &[crate::project::Unit], seconds: u32) -> Result<Again> {
+    let (theirs, ours) = (&copy.proof_with(features).context("the den has no proof of it")?.rattle, crate::prover::rattle());
     let verdicts = crate::prover::prove(&crate::project::sort(units)?, seconds)?;
     if let Some(bad) = verdicts.iter().find(|v| !v.proved) {
-        return Ok(failed(theirs, crate::prover::rattle(), &bad.name, bad.log.trim()));
+        return Ok(failed(theirs, ours, &bad.name, bad.log.trim()));
     }
     let own = verdicts.iter().find(|v| v.name == format!("{ROX}{}", copy.name));
-    Ok(if own.is_some_and(|v| v.covers_code) { Again::Holds } else { Again::Wrong("Rattle found no code in it to prove".into()) })
+    Ok(if own.is_some_and(|v| v.covers_code) { Again::Holds } else { failed(theirs, ours, &copy.name, "Rattle found no code in it to prove") })
 }
 
 /// Prove a copy here, on top of the copies that it uses.
@@ -1009,7 +1032,7 @@ fn prove(folder: &Folder, copy: &Copy, files: Files, seconds: u32) -> Result<Pro
     if let Some(bad) = verdicts.into_iter().find(|v| !v.proved) {
         bail!("rat can't prove `{}` as it stands. --unproved shelves it anyway, and says so.\n{}", bad.name, bad.log.trim());
     }
-    Ok(Proof { by: Prover::Publisher, rattle: crate::prover::rattle().to_string(), with, revisions, features: None, also: vec![], covers_code })
+    Ok(Proof { by: Prover::Publisher, rattle: crate::prover::rattle().to_string(), with, revisions, also: vec![], covers_code })
 }
 
 /// Rox's report has to be about these very files.
@@ -1071,6 +1094,7 @@ mod tests {
     fn not_every_failure_is_the_dens() {
         assert!(matches!(failed("a", "a", "x", "error: no rule proves this"), Again::Wrong(_)));
         assert!(matches!(failed("a", "b", "x", "error: no rule proves this"), Again::Unclear(_)));
+        assert!(matches!(failed("a", "a", "x", "error: x.o: No space left on device (os error 28)"), Again::Unclear(_)));
         let log = format!("error: a step took more than 60 s, {}", crate::prover::STOPPED);
         assert!(matches!(failed("a", "a", "x", &log), Again::Unclear(_)));
     }
