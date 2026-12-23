@@ -453,7 +453,7 @@ fn files_for_bazel() {
 #[test]
 fn a_den_says_how_it_is() {
     let w = World::new();
-    let status = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(w.at("den/status.json")).unwrap()).unwrap();
+    let status = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(w.at("den/assets/status.json")).unwrap()).unwrap();
     w.publish("part", "1.0.0", F, "", 30);
     w.publish("whole", "1.0.0", F, "part = \"1\"\n[grants]\npart = [\"unproved\"]", 30);
     w.publish("old", "1.0.0", F, "", 900);

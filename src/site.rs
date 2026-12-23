@@ -361,7 +361,7 @@ pub fn status(folder: &Folder) -> Result<()> {
         "latest": latest.iter().take(6).map(shown).collect::<Vec<_>>(),
         "most_used": most.iter().take(6).map(shown).collect::<Vec<_>>(),
     });
-    util::write(&folder.0.join("status.json"), &crate::den::pretty(&said)?)
+    util::write(&folder.0.join("assets/status.json"), &crate::den::pretty(&said)?)
 }
 
 pub fn write(folder: &Folder) -> Result<usize> {

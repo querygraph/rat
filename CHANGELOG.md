@@ -1,6 +1,6 @@
 # Changes
 
-## 0.1.0 (not released yet)
+## 0.1.0 (2026-12-23)
 
 An early preview. The format of `rat.toml`, `rat.lock` and a den may still change.
 
@@ -17,7 +17,7 @@ An early preview. The format of `rat.toml`, `rat.lock` and a den may still chang
 
 **The den**
 - A Rox report that turns out wrong can be withdrawn, with the reason. It stays on record, and its counts are no longer used.
-- `search`, `info`, `publish`, `audit`, and `den` to look after one. `status.json` says in short how it is, for other sites. A den is a folder of files that any web server can hold.
+- `search`, `info`, `publish`, `audit`, and `den` to look after one. `assets/status.json` says in short how it is, for other sites. A den is a folder of files that any web server can hold.
 - Each list is signed, numbered and names the one before. `rat.lock` remembers the last one seen, so a den can't quietly go back or show two people two histories.
 
 **Rust crates**
