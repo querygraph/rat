@@ -272,6 +272,35 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
     Ok(body)
 }
 
+/// What Rox could say about the functions of a crate that isn't proved.
+fn checked(record: &rox::Record) -> String {
+    let callers = if record.for_callers > 0 { ", some only for careful callers" } else { "" };
+    format!(" · {}: {} safe, {} safe if{callers}", count(record.functions, "function"), record.safe, record.safe_if)
+}
+
+/// The crates by what is known about them, with links to each group.
+fn groups(shelves: &[(usize, String); 3]) -> String {
+    let about = [
+        (
+            "proved",
+            "Proved",
+            "Rattle proved all the code that they have on Linux with the features on their page. If a crate has unsafe code, that counts for a Cargo build only with the settings that its page names.",
+        ),
+        (
+            "unproved",
+            "Not proved",
+            "Rattle can’t prove these yet. Rox checked their functions one by one. “Safe if” means only if the parts that Rox set aside are safe too, and nobody checked those. The settings for unsafe code count here as well.",
+        ),
+        ("nothing", "Nothing to prove", "These have no code of their own on Linux: only macros, or code for other systems."),
+    ];
+    let (mut links, mut lists) = (vec![], String::new());
+    for ((id, title, text), (many, rows)) in about.into_iter().zip(shelves).filter(|(_, (many, _))| *many > 0) {
+        links.push(format!("<a href=\"#{id}\">{title}</a> <small>{many}</small>"));
+        lists += &format!("<section id=\"{id}\"><h3>{title} <small>{many}</small></h3>\n<p>{text}</p>\n<ul class=\"list\">\n{rows}</ul></section>\n");
+    }
+    format!("<p class=\"jump\">{}</p>\n{lists}", links.join(" "))
+}
+
 pub fn write(folder: &Folder) -> Result<usize> {
     let mut indexes = vec![];
     for name in folder.names()? {
@@ -290,7 +319,9 @@ pub fn write(folder: &Folder) -> Result<usize> {
         by_name.entry(&copy.name).or_default().push(copy);
     }
     let mut pages = 1;
-    let (mut scutes, mut shelf) = (String::new(), String::new());
+    let mut scutes = String::new();
+    // Proved, not proved, and with nothing to prove.
+    let mut shelves: [(usize, String); 3] = Default::default();
     for index in &indexes {
         if let Some(top) = best(index).or(index.versions.last()) {
             scutes += &row(
@@ -315,14 +346,15 @@ pub fn write(folder: &Folder) -> Result<usize> {
         list.sort_by(|a, b| (&b.version, b.revision).cmp(&(&a.version, a.revision)));
         let as_is = list[0].as_published();
         let changes = if as_is { "as published".into() } else { count(list[0].origin.changes.len(), "change") };
-        shelf += &row(
-            &format!("/c/{}.html", e(name)),
-            &mark("crate", 44),
-            name,
-            &list[0].shown(),
-            &list[0].description,
-            &format!("{changes} · {}", proof(&list[0].proof)),
-        );
+        let top = list[0];
+        let (at, known) = match &top.proof {
+            Some(p) if p.covers_code == Some(false) => (2, String::new()),
+            Some(_) => (0, String::new()),
+            None => (1, top.records.last().map(checked).unwrap_or_default()),
+        };
+        shelves[at].0 += 1;
+        shelves[at].1 +=
+            &row(&format!("/c/{}.html", e(name)), &mark("crate", 44), name, &list[0].shown(), &list[0].description, &format!("{changes}{known}"));
         let html = if as_is {
             page(
                 &format!("{name} · den.rattle.fast"),
@@ -342,7 +374,7 @@ pub fn write(folder: &Folder) -> Result<usize> {
     let empty = "<li><p>Nothing yet.</p></li>";
     let body = format!(
         r#"<h1>The den</h1>
-<p class="lead">Packages for Rattle, and Rust crates changed so that Rattle can check them. A release here can’t change, and its number has to fit what its contracts say.</p>
+<p class="lead">Packages for Rattle, and Rust crates that Rattle proved or Rox checked, some of them changed for that. A release here can’t change, and its number has to fit what its contracts say.</p>
 <pre>cargo install --git https://github.com/querygraph/rat
 rat new hello --bin && cd hello && rat run</pre>
 <section id="scutes"><h2>{}Scutes</h2>
@@ -351,12 +383,11 @@ rat new hello --bin && cd hello && rat run</pre>
 {}</ul></section>
 <section id="rox"><h2>{}Roxified crates</h2>
 <p>One marked “as published” is the author’s own archive, byte for byte, which rat proved or Rox checked. Each other one is a copy that <a href="https://github.com/querygraph/rox">Rox</a> changed. It keeps its name and version, so that Cargo can put it in place of the original.</p>
-<ul class="list">
-{}</ul></section>"#,
+{}</section>"#,
         mark("scutes", 44),
         if scutes.is_empty() { empty } else { &scutes },
         mark("crate", 44),
-        if shelf.is_empty() { empty } else { &shelf }
+        if by_name.is_empty() { format!("<ul class=\"list\">\n{empty}</ul>") } else { groups(&shelves) }
     );
     util::write(&folder.0.join("index.html"), page("den.rattle.fast", "The package registry for Rattle", &body).as_bytes())?;
     let assets: [(&str, &[u8]); 14] = [
@@ -379,4 +410,20 @@ rat new hello --bin && cd hello && rat run</pre>
         util::write(&folder.0.join("assets").join(name), bytes)?;
     }
     Ok(pages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn crates_are_grouped_by_what_is_known() {
+        let shelves = [(2, "<li>a</li><li>b</li>".to_string()), (0, String::new()), (1, "<li>c</li>".to_string())];
+        let html = groups(&shelves);
+        assert!(html.contains("<a href=\"#proved\">Proved</a> <small>2</small>") && html.contains("id=\"nothing\""));
+        assert!(!html.contains("Not proved"));
+        let record: rox::Record =
+            serde_json::from_value(serde_json::json!({"report": "", "functions": 9, "safe": 1, "safe_if": 5, "for_callers": 2, "never_panics": 0}))
+                .unwrap();
+        assert_eq!(checked(&record), " · 9 functions: 1 safe, 5 safe if, some only for careful callers");
+    }
 }
