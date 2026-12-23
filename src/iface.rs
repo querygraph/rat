@@ -19,6 +19,8 @@ enum Kind {
 struct Tok {
     kind: Kind,
     text: String,
+    /// Whether it follows the one before with nothing between. `> =` isn't `>=`.
+    joined: bool,
 }
 
 impl Tok {
@@ -30,7 +32,7 @@ impl Tok {
 fn lex(source: &str) -> Result<Vec<Tok>> {
     let s: Vec<char> = source.chars().collect();
     let at = |i: usize| s.get(i).copied().unwrap_or('\0');
-    let (mut out, mut i) = (Vec::new(), 0);
+    let (mut out, mut i, mut end) = (Vec::new(), 0, 0);
     let word = |c: char| c.is_alphanumeric() || c == '_';
     while i < s.len() {
         let (c, start) = (s[i], i);
@@ -121,7 +123,8 @@ fn lex(source: &str) -> Result<Vec<Tok>> {
         } else {
             i += 1;
         }
-        out.push(Tok { kind, text: s[start..i.min(s.len())].iter().collect() });
+        out.push(Tok { kind, text: s[start..i.min(s.len())].iter().collect(), joined: start > 0 && start == end });
+        end = i;
     }
     Ok(out)
 }
@@ -153,10 +156,11 @@ fn close(t: &[Tok], i: usize) -> Result<usize> {
 
 /// Whether a generic list opens or closes here. `->`, `=>`, `>=` and `<=` do neither.
 fn turn(t: &[Tok], i: usize) -> i32 {
-    let is = |n: usize, w: &str| t.get(n).is_some_and(|t| t.is(w));
+    let before_equals = t.get(i + 1).is_some_and(|t| t.joined && t.is("="));
+    let ends_arrow = i > 0 && t[i].joined && (t[i - 1].is("-") || t[i - 1].is("="));
     match t[i].text.as_str() {
-        "<" if t[i].kind == Kind::Mark && !is(i + 1, "=") => 1,
-        ">" if t[i].kind == Kind::Mark && !is(i + 1, "=") && !(i > 0 && (is(i - 1, "-") || is(i - 1, "="))) => -1,
+        "<" if t[i].kind == Kind::Mark && !before_equals => 1,
+        ">" if t[i].kind == Kind::Mark && !before_equals && !ends_arrow => -1,
         _ => 0,
     }
 }
@@ -900,6 +904,13 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_default_after_a_generic_bound() {
+        let a =
+            api("pub struct Scan<M: Model, K: Key<M> = Column<M, Id>> { query: M }\npub fn f<T: Into<u8>>(t: T) -> bool { 1 >= 2 }\npub fn g() {}");
+        assert_eq!(a.items.keys().collect::<Vec<_>>(), ["Scan", "f", "g"]);
     }
 
     #[test]

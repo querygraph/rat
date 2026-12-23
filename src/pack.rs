@@ -50,8 +50,8 @@ pub fn collect(dir: &Path) -> Result<Files> {
                 continue;
             }
             if !belongs(&path) {
-                // Editors read AnTT's settings from there. rat makes its own, so a package goes without.
-                if !inside.is_empty() && name != "antt-project.json" {
+                // An editor's settings, notes and Bazel's files can be there too, and a package goes without them.
+                if !inside.is_empty() && !name.ends_with(".md") && !["antt-project.json", "BUILD.bazel", "BUILD"].contains(&name.as_str()) {
                     bail!("{path} isn't a .antt file, and specs/, lemmas/ and proofs/ hold nothing else");
                 }
                 continue;
@@ -183,14 +183,14 @@ mod tests {
     }
 
     #[test]
-    fn settings_of_an_editor_stay_out() {
+    fn notes_and_settings_stay_out() {
         let dir = tempfile::tempdir().unwrap();
         write_to(&files(), dir.path()).unwrap();
-        for at in ["proofs/Lib.antt", "specs/antt-project.json"] {
+        for at in ["proofs/Lib.antt", "specs/antt-project.json", "specs/AGENTS.md", "lemmas/BUILD.bazel"] {
             util::write(&dir.path().join(at), b"{}").unwrap();
         }
         let all = collect(dir.path()).unwrap();
-        assert!(all.contains_key("proofs/Lib.antt") && !all.contains_key("specs/antt-project.json"));
+        assert_eq!(all.keys().collect::<Vec<_>>(), ["proofs/Lib.antt", "rat.toml", "src/lib.rt"]);
         util::write(&dir.path().join("specs/notes.json"), b"{}").unwrap();
         assert!(collect(dir.path()).unwrap_err().to_string().contains("specs/notes.json isn't a .antt file"));
     }
