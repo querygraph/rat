@@ -168,11 +168,12 @@ fn copies(name: &str, list: &[&Copy]) -> String {
         }
         for r in &copy.records {
             body += &format!(
-                "<p>Rox read {} functions: {} are safe, {} are safe if the parts that it set aside are, and {} never panic. Nobody checked the parts that it set aside, and Rattle may not even compile them. <a href=\"/rox/reports/{}.json\">Its report</a></p>\n",
+                "<p>Rox read {} functions: {} are safe, {} are safe if the parts that it set aside are, and {} never panic.{} Nobody checked the parts that it set aside, and Rattle may not even compile them. <a href=\"/rox/reports/{}.json\">Its report</a></p>\n",
                 r.functions,
                 r.safe,
                 r.safe_if,
                 r.never_panics,
+                r.on_callers(),
                 e(&r.report)
             );
         }

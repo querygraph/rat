@@ -148,7 +148,13 @@ fn describe(copy: &Copy, used: &Used) {
     let changes = if copy.as_published() { "as published".into() } else { format!("the den's copy, {}", count(copy.origin.changes.len(), "change")) };
     println!("{} {}: {changes}, {}", copy.name, copy.version, if copy.proof.is_some() { "proved safe" } else { "not proved" });
     for r in copy.records.iter().filter(|_| copy.proof.is_none()) {
-        println!("  Rox: {} of {} functions are safe, and {} more are if the parts that it set aside are", r.safe, r.functions, r.safe_if);
+        println!(
+            "  Rox: {} of {} functions are safe, and {} more are if the parts that it set aside are.{}",
+            r.safe,
+            r.functions,
+            r.safe_if,
+            r.on_callers()
+        );
     }
     if copy.removed() > 0 {
         println!("  its API is smaller than the original's: {} removed", count(copy.removed(), "item"));

@@ -115,7 +115,24 @@ pub struct Record {
     pub safe: usize,
     /// Safe if the parts that Rox set aside are.
     pub safe_if: usize,
+    /// Safe, or safe if, but only for callers that meet what an `unsafe fn` requires.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub for_callers: usize,
     pub never_panics: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+impl Record {
+    /// What to add for functions that ask something of their callers.
+    pub fn on_callers(&self) -> String {
+        match self.for_callers {
+            0 => String::new(),
+            n => format!(" Another {n} can be safe only for callers that meet what the function requires."),
+        }
+    }
 }
 
 impl Copy {
@@ -650,12 +667,14 @@ fn record(report: &Value, files: &Files, root: &str, bytes: &[u8]) -> Result<Rec
         }
     }
     let functions = report["functions"].as_array().context("it has no `functions`")?;
-    let count = |key: &str, word: &str| functions.iter().filter(|f| f[key] == word).count();
+    let asks = |f: &Value| f["rules"].as_array().is_some_and(|rules| rules.iter().any(|r| r["proved"] == "callers"));
+    let count = |key: &str, word: &str| functions.iter().filter(|f| f[key] == word && !asks(f)).count();
     Ok(Record {
         report: util::sha256(bytes),
         functions: functions.len(),
         safe: count("safe", "yes"),
         safe_if: count("safe", "yes, if"),
+        for_callers: functions.iter().filter(|f| asks(f) && (f["safe"] == "yes" || f["safe"] == "yes, if")).count(),
         never_panics: count("panics", "never"),
     })
 }
@@ -697,6 +716,20 @@ mod tests {
         for bad in ["gone/x", "dep:gone", "gone?/x", "gone", "always", "dep:always", "always?/x", "bumpalo", "serde"] {
             assert!(entry(json!([bad])).is_err(), "{bad}");
         }
+    }
+
+    /// A function that asks something of its callers isn't plainly safe.
+    #[test]
+    fn reports_with_rules_for_callers() {
+        let files = Files::from([("src/lib.rs".to_string(), b"x".to_vec())]);
+        let of = |safe: &str, proved: &str| json!({"safe": safe, "panics": "never", "rules": [{"proved": proved}]});
+        let all = [of("yes", "yes"), of("yes", "callers"), of("yes, if", "callers"), of("yes, if", "yes"), of("no", "callers")];
+        let report = json!({"format": "rox-check-1", "sources": {"lib.rs": util::sha256(b"x")}, "functions": all});
+        let r = record(&report, &files, "src/lib.rs", b"").unwrap();
+        assert_eq!((r.functions, r.safe, r.safe_if, r.for_callers, r.never_panics), (5, 1, 1, 2, 2));
+        // What was published before the count was there stays word for word.
+        let old = json!({"report": "", "functions": 1, "safe": 1, "safe_if": 0, "never_panics": 1});
+        assert_eq!(serde_json::to_value(serde_json::from_value::<Record>(old.clone()).unwrap()).unwrap(), old);
     }
 
     #[test]

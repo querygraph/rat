@@ -829,8 +829,12 @@ fn info(offline: bool, name: &str, as_json: bool) -> Result<()> {
             }
             for record in &copy.records {
                 println!(
-                    "  Rox read {} functions: {} safe, {} safe if the parts set aside are, {} never panic",
-                    record.functions, record.safe, record.safe_if, record.never_panics
+                    "  Rox read {} functions: {} safe, {} safe if the parts set aside are, {} never panic.{}",
+                    record.functions,
+                    record.safe,
+                    record.safe_if,
+                    record.never_panics,
+                    record.on_callers()
                 );
             }
         }
