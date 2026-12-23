@@ -529,6 +529,26 @@ fn a_proof_is_for_its_features() {
     let said = w.ok("app", &["cargo"]);
     assert!(!said.contains("proved with the features") && said.contains("1 proved"), "{said}");
     assert!(!said.contains("have unsafe code"), "{said}");
+    let said = w.ok("app", &["cargo", "--prove"]);
+    assert!(said.contains("Doing 1 proof again") && said.contains("✓ fnv 1.0.7"), "{said}");
+
+    // A den that calls a crate proved, and is wrong. This one has no code of its own.
+    let folder = w.2.take();
+    w.ok(".", &["den", "rox", "den", "static_assertions@1.1.0", "--url", folder.as_deref().unwrap()]);
+    let record = w.at("den/rox/copies/static_assertions/1.1.0.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    assert!(text.contains("\"covers_code\": false"));
+    std::fs::write(&record, text.replace("\"covers_code\": false", "\"covers_code\": true")).unwrap();
+    w.sign();
+    w.2 = folder;
+    let manifest = std::fs::read_to_string(w.at("app/Cargo.toml")).unwrap();
+    w.write("app/Cargo.toml", &format!("{manifest}static_assertions = \"=1.1.0\"\n"));
+    assert!(w.ok("app", &["cargo"]).contains("2 proved"));
+    let (good, said) = w.rat("app", &["cargo", "--check", "--prove"]);
+    assert!(
+        !good && said.contains("✓ fnv") && said.contains("✗ static_assertions") && said.contains("1 crate that the den calls proved is not"),
+        "{said}"
+    );
 }
 
 /// A build script below a crate changes what the crate is proved against, and a first proof can choose its features.

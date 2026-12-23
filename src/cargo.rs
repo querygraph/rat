@@ -4,6 +4,7 @@
 //! signed list, and then holds the checksums in Cargo.lock against it.
 use crate::count;
 use crate::den::Client;
+use crate::manifest::ROX;
 use crate::rox::{self, Copy};
 use crate::util;
 use anyhow::{Context, Result, bail};
@@ -20,6 +21,8 @@ const CRATES_IO: &[&str] = &["registry+https://github.com/rust-lang/crates.io-in
 pub struct Asked<'a> {
     pub check: bool,
     pub remove: bool,
+    /// Do the den's proofs again here, with this many seconds for a step.
+    pub prove: Option<u32>,
     pub except: &'a [String],
     pub offline: bool,
 }
@@ -185,8 +188,74 @@ fn fits(copy: &Copy, used: &Used) -> bool {
     copy.status() == "proved" && copy.proved_with().any(|set| set.iter().collect::<BTreeSet<_>>() == used.features.iter().collect())
 }
 
+/// What a proof took for granted about the crates below, and this project doesn't have.
+fn others(copy: &Copy, chosen: &[(&Used, &Copy)]) -> Vec<String> {
+    let Some(proof) = &copy.proof else { return vec![] };
+    let missing = proof.with.iter().filter(|(key, version)| {
+        let revision = proof.revisions.get(*key).copied().unwrap_or(1);
+        let same = |u: &Used, c: &Copy| {
+            key.strip_prefix(ROX) == Some(c.name.as_str())
+                && c.version == **version
+                && c.revision == revision
+                && c.origin.features.iter().collect::<BTreeSet<_>>() == u.features.iter().collect()
+        };
+        !chosen.iter().any(|(u, c)| same(u, c))
+    });
+    missing.map(|(key, version)| format!("{} {version}", key.trim_start_matches(ROX))).collect()
+}
+
+/// Whether the den's proof is about what this project compiles.
+fn holds(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)]) -> bool {
+    fits(copy, used) && others(copy, chosen).is_empty()
+}
+
+/// Do the den's proofs again on this machine, a few at a time.
+fn prove_again(client: &mut Client, chosen: &[(&Used, &Copy)], seconds: u32) -> Result<()> {
+    let todo: Vec<_> = chosen.iter().filter(|(u, c)| holds(c, u, chosen)).collect();
+    if todo.is_empty() {
+        println!("The den has no proof that fits this project, so there is nothing to do again.");
+        return Ok(());
+    }
+    println!("Doing {} again on this machine:", count(todo.len(), "proof"));
+    crate::prover::start()?;
+    let (next, bad) = (std::sync::Mutex::new((todo.iter(), client)), std::sync::atomic::AtomicUsize::new(0));
+    std::thread::scope(|all| -> Result<()> {
+        let work = || -> Result<()> {
+            loop {
+                // One reads from the den at a time, and the proofs themselves run side by side.
+                let (made, copy) = {
+                    let mut held = next.lock().map_err(|_| anyhow::anyhow!("another proof stopped rat"))?;
+                    let Some((used, copy)) = held.0.next() else { return Ok(()) };
+                    let features: Vec<String> = used.features.iter().cloned().collect();
+                    (rox::units_again(held.1, copy, &features)?, copy)
+                };
+                match rox::prove_again(copy, &made, seconds)? {
+                    None => println!("  ✓ {} {}", copy.name, copy.shown()),
+                    Some(why) => {
+                        bad.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        println!("  ✗ {} {}\n{why}", copy.name, copy.shown());
+                    }
+                }
+            }
+        };
+        let workers: Vec<_> = (0..4).map(|_| all.spawn(work)).collect();
+        for worker in workers {
+            worker.join().map_err(|_| anyhow::anyhow!("a proof stopped rat"))??;
+        }
+        Ok(())
+    })?;
+    match bad.into_inner() {
+        0 => Ok(()),
+        n => bail!(
+            "{} that the den calls proved {} not proved here. Please tell whoever keeps the den.",
+            count(n, "crate"),
+            if n == 1 { "is" } else { "are" }
+        ),
+    }
+}
+
 /// What somebody should know about a crate beyond its name.
-fn remarks(copy: &Copy, used: &Used) -> Vec<String> {
+fn remarks(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)]) -> Vec<String> {
     let mut all = vec![];
     if !copy.as_published() {
         all.push(format!("the den's copy, {}", count(copy.origin.changes.len(), "change")));
@@ -198,6 +267,10 @@ fn remarks(copy: &Copy, used: &Used) -> Vec<String> {
         let sets: Vec<String> = copy.proved_with().map(|s| format!("[{}]", s.join(", "))).collect();
         let theirs: Vec<&str> = used.features.iter().map(String::as_str).collect();
         all.push(format!("proved with the features {}, and not with this project's [{}]", sets.join(" or "), theirs.join(", ")));
+    }
+    let below = others(copy, chosen);
+    if copy.status() == "proved" && !below.is_empty() {
+        all.push(format!("proved on top of {}, which this project doesn't have as it was then", below.join(" and ")));
     }
     let more: Vec<&str> = used.features.iter().filter(|f| !copy.origin.features.contains(f)).map(String::as_str).collect();
     if copy.proof.is_none() && !more.is_empty() {
@@ -220,12 +293,12 @@ fn show(chosen: &[(&Used, &Copy)]) {
     };
     let (empty, rest): (Vec<_>, Vec<_>) = chosen.iter().partition(|(_, c)| c.proof.is_some() && c.status() != "proved");
     let (proved, unproved): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(_, c)| c.proof.is_some());
-    let (plain, special): (Vec<_>, Vec<_>) = proved.into_iter().partition(|(u, c)| remarks(c, u).is_empty());
+    let (plain, special): (Vec<_>, Vec<_>) = proved.into_iter().partition(|(u, c)| remarks(c, u, chosen).is_empty());
     list("Proved as published, with this project's features:", plain);
     if !special.is_empty() {
         println!("Proved, with something to know:");
         for (used, copy) in special {
-            println!("  {:wide$}  {}", named(copy), remarks(copy, used).join("; "));
+            println!("  {:wide$}  {}", named(copy), remarks(copy, used, chosen).join("; "));
         }
         println!();
     }
@@ -233,7 +306,7 @@ fn show(chosen: &[(&Used, &Copy)]) {
     if !unproved.is_empty() {
         println!("Not proved. Rox found this many of their functions safe (* if the parts that it set aside are, which nobody checked):");
         for (used, copy) in unproved {
-            let mut all = remarks(copy, used);
+            let mut all = remarks(copy, used, chosen);
             let asks: usize = copy.records.iter().map(|r| r.for_callers).max().unwrap_or(0);
             if asks > 0 {
                 all.insert(0, format!("{asks} more if callers do what they ask"));
@@ -349,14 +422,15 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         println!("{}", if same { "This project has nothing from the den" } else { "Took the den's copies out. Cargo uses the originals again." });
         return Ok(());
     }
-    show(&chosen.iter().map(|(used, copy)| (used, copy)).collect::<Vec<_>>());
+    let chosen: Vec<(&Used, &Copy)> = chosen.iter().map(|(used, copy)| (used, copy)).collect();
+    show(&chosen);
     for line in newer.iter() {
         println!("{line}");
     }
     if !newer.is_empty() {
         println!();
     }
-    let proved = chosen.iter().filter(|(used, copy)| fits(copy, used)).count();
+    let proved = chosen.iter().filter(|(used, copy)| holds(copy, used, &chosen)).count();
     let others_proved = chosen.iter().filter(|c| c.1.status() == "proved").count() - proved;
     println!(
         "{} from the den: {} as published and {}. {proved} proved. {} not in it, or left alone.",
@@ -366,7 +440,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         count(others + newer.len(), "crate"),
     );
     if others_proved > 0 {
-        println!("{others_proved} more proved with other features than this project has.");
+        println!("{others_proved} more proved with other features or crates below than this project has.");
     }
     let exposed: Vec<&str> = chosen.iter().filter(|(_, c)| c.unsafe_code != Some(false)).map(|(_, c)| c.name.as_str()).collect();
     if !exposed.is_empty() && !like_rattle(&root)? {
@@ -383,7 +457,10 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     if !changed.is_empty() {
         println!("Cargo.lock has the checksums that the den signed. Build with cargo, as always.");
     }
-    Ok(())
+    match asked.prove {
+        Some(seconds) => prove_again(&mut client, &chosen, seconds),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -398,6 +475,27 @@ mod tests {
             "original": {"name": name, "version": version, "source": "", "checksum": ""},
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_proof_needs_the_same_crates_below() {
+        let used = |c: &Copy, features: &[&str]| Used {
+            name: c.name.clone(),
+            version: c.version.clone(),
+            ours: None,
+            features: features.iter().map(|f| f.to_string()).collect(),
+        };
+        let (mut top, old, new) = (copy("top", "1.0.0"), copy("low", "1.0.0"), copy("low", "1.0.1"));
+        let proof =
+            |revision: u32| serde_json::json!({"by": "publisher", "rattle": "", "with": {"rox:low": "1.0.0"}, "revisions": {"rox:low": revision}});
+        top.proof = serde_json::from_value(proof(1)).unwrap();
+        let own = used(&top, &[]);
+        let ok = |low: &Copy, features: &[&str], top: &Copy| holds(top, &own, &[(&own, top), (&used(low, features), low)]);
+        assert!(ok(&old, &[], &top));
+        assert!(!ok(&new, &[], &top) && !ok(&old, &["std"], &top) && !holds(&top, &own, &[(&own, &top)]));
+        assert!(remarks(&top, &own, &[(&own, &top)])[1].contains("on top of low 1.0.0"));
+        top.proof = serde_json::from_value(proof(2)).unwrap();
+        assert!(!ok(&old, &[], &top));
     }
 
     #[test]

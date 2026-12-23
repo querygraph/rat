@@ -867,6 +867,32 @@ fn unfit(folder: &Folder, copy: &Copy, files: Files) -> Result<Option<String>> {
     Ok(Some(first.with_context(|| said.clone())?.to_string()))
 }
 
+/// All that a proof of the den's was about, to do it again.
+pub fn units_again(client: &mut crate::den::Client, copy: &Copy, features: &[String]) -> Result<Vec<crate::project::Unit>> {
+    let proof = copy.proof.as_ref().context("the den has no proof of it")?;
+    let mut this = copy.clone();
+    this.origin.features = features.to_vec();
+    let mut units = vec![crate::project::rox_unit(&this, client.copy_files(copy)?)];
+    for (key, version) in &proof.with {
+        let name = key.strip_prefix(ROX).with_context(|| format!("its proof names {key}, which is no Rust crate"))?;
+        let revision = proof.revisions.get(key).copied().unwrap_or(1);
+        let found = client.revisions(name)?.into_iter().find(|c| c.version == *version && c.revision == revision);
+        let found = found.with_context(|| format!("the den has no {name} {version} (revision {revision}), and the proof needs it"))?;
+        units.push(crate::project::rox_unit(&found, client.copy_files(&found)?));
+    }
+    Ok(units)
+}
+
+/// Do that proof on this machine. What Rattle says about it, if it fails.
+pub fn prove_again(copy: &Copy, units: &[crate::project::Unit], seconds: u32) -> Result<Option<String>> {
+    let verdicts = crate::prover::prove(&crate::project::sort(units)?, seconds)?;
+    if let Some(bad) = verdicts.iter().find(|v| !v.proved) {
+        return Ok(Some(format!("{}: {}", bad.name, bad.log.trim())));
+    }
+    let own = verdicts.iter().find(|v| v.name == format!("{ROX}{}", copy.name));
+    Ok(own.is_none_or(|v| !v.covers_code).then(|| "Rattle found no code in it to prove".into()))
+}
+
 /// Prove a copy here, on top of the copies that it uses.
 fn prove(folder: &Folder, copy: &Copy, files: Files, seconds: u32) -> Result<Proof> {
     let (units, (with, revisions), scripts) = units(folder, copy, files)?;
@@ -878,7 +904,7 @@ fn prove(folder: &Folder, copy: &Copy, files: Files, seconds: u32) -> Result<Pro
     }
     crate::prover::start()?;
     let verdicts = crate::prover::prove(&crate::project::sort(&units)?, seconds)?;
-    let covers_code = verdicts.iter().find(|v| v.name == format!("rox:{}", copy.name)).map(|v| v.covers_code);
+    let covers_code = verdicts.iter().find(|v| v.name == format!("{ROX}{}", copy.name)).map(|v| v.covers_code);
     if let Some(bad) = verdicts.into_iter().find(|v| !v.proved) {
         bail!("rat can't prove `{}` as it stands. --unproved shelves it anyway, and says so.\n{}", bad.name, bad.log.trim());
     }

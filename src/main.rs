@@ -142,6 +142,12 @@ enum Cmd {
         /// Leave this crate as it is
         #[arg(long, value_name = "NAME")]
         except: Vec<String>,
+        /// Do each of the den's proofs that fits this project again, on this machine, rather than trust the den
+        #[arg(long, conflicts_with = "remove")]
+        prove: bool,
+        /// How many seconds one step of a proof may take
+        #[arg(long, default_value_t = prover::PATIENCE, requires = "prove", value_parser = clap::value_parser!(u32).range(1..))]
+        timeout: u32,
     },
     /// Show newer releases of what this project uses, and what holds each back
     Outdated {
@@ -412,7 +418,9 @@ fn go(cli: Cli) -> Result<()> {
             let lock = project.settle(if check { Mode::Locked } else { Mode::Usual }, &[])?;
             bazel::write(&project, &lock, rattle.as_deref(), check)
         }
-        Cmd::Cargo { check, remove, except } => cargo::run(some_client(offline, &only)?, &cargo::Asked { check, remove, except: &except, offline }),
+        Cmd::Cargo { check, remove, except, prove, timeout } => {
+            cargo::run(some_client(offline, &only)?, &cargo::Asked { check, remove, prove: prove.then_some(timeout), except: &except, offline })
+        }
         Cmd::Outdated { json } => outdated::run(&open()?, json),
         Cmd::Audit { json } => audit(&open()?, json),
         Cmd::Search { words, json } => search(some_client(offline, &only)?, &words, json),
