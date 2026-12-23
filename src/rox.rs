@@ -465,7 +465,8 @@ fn with_theirs(features: &Value, asked: &[String]) -> Vec<String> {
 /// What somebody asked for, as in `std,alloc`, with what that turns on.
 fn feature_set(features: &Value, asked: &str) -> Result<Vec<String>> {
     let asked: Vec<String> = asked.split(',').map(str::trim).filter(|f| !f.is_empty() && *f != "-").map(str::to_string).collect();
-    if let Some(unknown) = asked.iter().find(|f| features[f.as_str()].is_null()) {
+    // Every crate has `default`, even if it doesn't list it.
+    if let Some(unknown) = asked.iter().find(|f| *f != "default" && features[f.as_str()].is_null()) {
         bail!("it has no feature `{unknown}`");
     }
     Ok(with_theirs(features, &asked))
@@ -682,6 +683,11 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     if let Some(old) = known {
         // The same archive, with more records. What was said before stands.
         copy = Copy { records: copy.records, dependencies: copy.dependencies, ..old.clone() };
+    }
+    if !given.unproved && copy.has_build_script {
+        bail!(
+            "it has a build script, which can change what Cargo compiles, so a proof might be about other code. --unproved shelves it, and says so."
+        );
     }
     if !given.unproved && copy.proof.is_none() {
         copy.proof = Some(prove(folder, &copy, files.clone(), given.seconds)?);

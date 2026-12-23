@@ -473,7 +473,8 @@ fn a_proof_is_for_its_features() {
     serve(listener, w.at("io"));
     let shelve = |more: &[&str]| {
         let done = Command::new(env!("CARGO_BIN_EXE_rat"))
-            .args(["den", "rox", "den", "some-halves@1.2.0", "--original", "halves.crate"])
+            .args(["den", "rox", if more.contains(&"--original") { "other" } else { "den" }, "some-halves@1.2.0"])
+            .args(if more.contains(&"--original") { &[][..] } else { &["--original", "halves.crate"] })
             .args(more)
             .current_dir(w.at("."))
             .envs([("RAT_CACHE", w.at("cache")), ("RAT_CRATES_IO", PathBuf::from(&io))])
@@ -488,6 +489,13 @@ fn a_proof_is_for_its_features() {
     assert!(good, "{said}");
     let (good, said) = shelve(&["--features", "-"]);
     assert!(!good && said.contains("can't prove"), "{said}");
+
+    // A build script can turn code on that the prover doesn't see.
+    let files = [("Cargo.toml", toml), ("src/lib.rs", "pub fn f() {}\n"), ("LICENSE", "MIT"), ("build.rs", "fn main() {}\n")];
+    let other = original::pack(&w.at("built.crate"), "some-halves-1.2.0", &files);
+    w.write("io/so/me/some-halves", &format!("{line}\n").replace(&sum, &other));
+    let (good, said) = shelve(&["--original", "built.crate", "--features", "-"]);
+    assert!(!good && said.contains("build script"), "{said}");
 
     // The real fnv, first with one set and then with both.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
