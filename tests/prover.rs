@@ -279,6 +279,12 @@ fn cargo_projects() {
     w.sign();
     w.2 = folder;
     assert!(w.ok("app", &["cargo", "--check"]).contains("the den has revision 2"));
+    let told: serde_json::Value = serde_json::from_str(&w.ok("app", &["cargo", "--check", "--json"])).unwrap();
+    let slab = told["crates"].as_array().unwrap().iter().find(|c| c["name"] == "slab").unwrap();
+    assert_eq!((&slab["revision"], &slab["as_published"]), (&serde_json::json!(1), &serde_json::json!(false)));
+    // It is from the den, though a better one is there.
+    assert!(told["remarks"][0].as_str().unwrap().contains("the den has revision 2"));
+    assert!(!told["others"].as_array().unwrap().iter().any(|c| c.as_str().unwrap().starts_with("slab ")));
     assert_eq!(files(&w), after);
     let said = w.ok("app", &["cargo"]);
     assert!(said.contains("slab 0.4.12 (revision 2) ") && said.contains("the den's copy"), "{said}");

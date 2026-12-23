@@ -144,7 +144,7 @@ cargo build
 
 It finds the exact versions in Cargo.lock that the den has, and says for each what changed, what is proved and what isn't. It
 writes .cargo/config.toml and no Cargo.toml. Then it holds the checksums in Cargo.lock against the list that the den signed,
-which Cargo can't do. In CI, `rat cargo --check` does that again. By hand, the same is:
+which Cargo can't do. In CI, `rat cargo --check` does that again. `--json` says all this for programs. By hand, the same is:
 
 ```toml
 # .cargo/config.toml

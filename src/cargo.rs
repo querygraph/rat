@@ -9,7 +9,7 @@ use crate::rox::{self, Again, Copy};
 use crate::util;
 use anyhow::{Context, Result, bail};
 use semver::Version;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,6 +26,7 @@ pub struct Asked<'a> {
     pub prove: Option<u32>,
     pub except: &'a [String],
     pub offline: bool,
+    pub json: bool,
 }
 
 /// A crate that the project builds.
@@ -323,6 +324,33 @@ fn remarks(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)]) -> Vec<String> {
     all
 }
 
+/// The same for programs. "proved" is only for what this project compiles.
+fn told(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)], like: bool) -> Value {
+    let status = match (copy.status(), about(copy, used)) {
+        ("proved", _) if holds(copy, used, chosen) => "proved",
+        ("proved", _) => "proved otherwise",
+        (_, true) if copy.proof.is_some() => "nothing to prove",
+        _ => "not proved",
+    };
+    let read = copy.records.last().map(
+        |r| json!({"functions": r.functions, "safe": r.safe, "safe_if": r.safe_if, "for_callers": r.for_callers, "never_panics": r.never_panics}),
+    );
+    json!({
+        "name": copy.name,
+        "version": copy.version,
+        "revision": copy.revision,
+        "sha256": copy.sha256,
+        "as_published": copy.as_published(),
+        "status": status,
+        "unsafe_code": copy.unsafe_code,
+        // Rattle's word on unsafe code is about a program in which overflow and panics end it.
+        "counts_for_release": copy.unsafe_code == Some(false) || like,
+        "features": used.features,
+        "report": read,
+        "notes": remarks(copy, used, chosen),
+    })
+}
+
 /// The crates by what is known about them, a line for each that has something to say.
 fn show(chosen: &[(&Used, &Copy)]) {
     let named = |c: &Copy| format!("{} {}", c.name, c.shown());
@@ -379,7 +407,9 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     let old = String::from_utf8(was.clone().unwrap_or_default()).context(".cargo/config.toml isn't UTF-8")?;
     let lock = std::fs::read_to_string(&lock_place).context("there is no Cargo.lock")?;
 
-    let (mut chosen, mut others, mut newer) = (vec![], 0, vec![]);
+    let (mut chosen, mut others) = (vec![], vec![]);
+    // Crates left alone for a reason, and copies that have a better one.
+    let (mut newer, mut better) = (vec![], vec![]);
     let all = used(&read, &index)?;
     client.fetch(&all.iter().map(|u| u.name.as_str()).collect())?;
     for used in all {
@@ -391,7 +421,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
                 Some(version) => {
                     newer.push(format!("{} {}: the den has {version}. cargo update {0}@{1} --precise {version}", used.name, used.version))
                 }
-                None => others += 1,
+                None => others.push(format!("{} {}", used.name, used.version)),
             }
             continue;
         }
@@ -408,16 +438,16 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         let settled = if ours.is_some() { now.filter(|c| c.yanked.is_none()) } else { live().find(|c| c.as_published()) };
         let copy = settled.filter(|_| asked.check).unwrap_or(best).clone();
         if copy.revision < best.revision {
-            newer.push(format!("{} {}: the den has revision {}. `rat cargo` takes it.", used.name, used.version, best.revision));
+            better.push(format!("{} {}: the den has revision {}. `rat cargo` takes it.", used.name, used.version, best.revision));
         }
         let want = now.map_or(&copy.origin.original.checksum, |c| &c.sha256);
         if sum != *want {
             bail!("{} {} in Cargo.lock isn't the one that the den signed for: {sum}, not {want}", used.name, used.version);
         }
         if asked.except.contains(&used.name) {
-            others += 1;
+            others.push(format!("{} {}", used.name, used.version));
         } else if let Some(why) = copy.yanked.as_ref().filter(|_| used.ours.is_none()) {
-            println!("{} {}: left alone, since its copy was yanked: {why}", used.name, used.version);
+            newer.push(format!("{} {}: left alone, since its copy was yanked: {why}", used.name, used.version));
         } else {
             chosen.push((used, copy));
         }
@@ -464,11 +494,18 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         return Ok(());
     }
     let chosen: Vec<(&Used, &Copy)> = chosen.iter().map(|(used, copy)| (used, copy)).collect();
+    if asked.json {
+        let like = like_rattle(&root)?;
+        let remarks = [newer, better].concat();
+        let crates: Vec<Value> = chosen.iter().map(|(used, copy)| told(copy, used, &chosen, like)).collect();
+        println!("{:#}", json!({"den": client.url(), "crates": crates, "others": others, "remarks": remarks}));
+        return Ok(());
+    }
     show(&chosen);
-    for line in newer.iter() {
+    for line in newer.iter().chain(&better) {
         println!("{line}");
     }
-    if !newer.is_empty() {
+    if !newer.is_empty() || !better.is_empty() {
         println!();
     }
     let proved = chosen.iter().filter(|(used, copy)| holds(copy, used, &chosen)).count();
@@ -478,7 +515,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         count(chosen.len(), "crate"),
         chosen.len() - changed.len(),
         if changed.len() == 1 { "1 changed copy".into() } else { format!("{} changed copies", changed.len()) },
-        count(others + newer.len(), "crate"),
+        count(others.len() + newer.len(), "crate"),
     );
     if others_proved > 0 {
         println!("{others_proved} more proved with other features or crates below than this project has.");
@@ -566,6 +603,16 @@ mod tests {
         x.proof = serde_json::from_value(serde_json::json!({"by": "publisher", "rattle": "", "with": {}, "covers_code": false})).unwrap();
         assert!(about(&x, &used(&[])) && !about(&x, &used(&["std"])) && !fits(&x, &used(&[])));
         assert_eq!(remarks(&x, &used(&["std"]), &[]), ["nobody checked what [std] adds"]);
+        let status = |x: &Copy, u: &Used| told(x, u, &[(u, x)], false)["status"].as_str().unwrap().to_string();
+        assert_eq!((status(&x, &used(&[])).as_str(), status(&x, &used(&["std"])).as_str()), ("nothing to prove", "not proved"));
+        x.proof.as_mut().unwrap().covers_code = Some(true);
+        assert_eq!((status(&x, &used(&[])).as_str(), status(&x, &used(&["std"])).as_str()), ("proved", "proved otherwise"));
+        // With unsafe code, or nobody knows, the profile decides whether that counts.
+        x.unsafe_code = None;
+        let (u, counts) = (used(&[]), |v: Value| v["counts_for_release"].as_bool().unwrap());
+        assert!(!counts(told(&x, &u, &[(&u, &x)], false)) && counts(told(&x, &u, &[(&u, &x)], true)));
+        x.unsafe_code = Some(false);
+        assert!(counts(told(&x, &u, &[(&u, &x)], false)));
         // A report is about the features that Rox had on.
         x.proof = None;
         x.origin.features = vec!["std".into()];

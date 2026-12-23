@@ -148,6 +148,9 @@ enum Cmd {
         /// How many seconds one step of a proof may take
         #[arg(long, default_value_t = prover::PATIENCE, requires = "prove", value_parser = clap::value_parser!(u32).range(1..))]
         timeout: u32,
+        /// Say it for programs
+        #[arg(long, conflicts_with_all = ["prove", "remove"])]
+        json: bool,
     },
     /// Show newer releases of what this project uses, and what holds each back
     Outdated {
@@ -420,8 +423,8 @@ fn go(cli: Cli) -> Result<()> {
             let lock = project.settle(if check { Mode::Locked } else { Mode::Usual }, &[])?;
             bazel::write(&project, &lock, rattle.as_deref(), check)
         }
-        Cmd::Cargo { check, remove, except, prove, timeout } => {
-            cargo::run(some_client(offline, &only)?, &cargo::Asked { check, remove, prove: prove.then_some(timeout), except: &except, offline })
+        Cmd::Cargo { check, remove, except, prove, timeout, json } => {
+            cargo::run(some_client(offline, &only)?, &cargo::Asked { check, remove, prove: prove.then_some(timeout), except: &except, offline, json })
         }
         Cmd::Outdated { json } => outdated::run(&open()?, json),
         Cmd::Audit { json } => audit(&open()?, json),
