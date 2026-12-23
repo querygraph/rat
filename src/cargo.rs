@@ -225,7 +225,9 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     let lock = std::fs::read_to_string(&lock_place).context("there is no Cargo.lock")?;
 
     let (mut chosen, mut others, mut newer) = (vec![], 0, vec![]);
-    for used in used(&read, &index)? {
+    let all = used(&read, &index)?;
+    client.fetch(&all.iter().map(|u| u.name.as_str()).collect())?;
+    for used in all {
         let listed = client.root()?.rox.keys().filter_map(|p| rox::record_path(p).filter(|(_, name, _)| *name == used.name));
         let versions: Vec<Version> = listed.map(|(.., version)| version).collect();
         if !versions.contains(&used.version) {

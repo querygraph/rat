@@ -248,6 +248,29 @@ impl Client {
         Ok(Some(index))
     }
 
+    /// Get the records of many crates at once, so that asking for each is quick. One that fails here fails again, with
+    /// its reason, when somebody asks for it.
+    pub fn fetch(&mut self, names: &BTreeSet<&str>) -> Result<()> {
+        if self.offline {
+            return Ok(());
+        }
+        let ours = |path: &str| rox::record_path(path).is_some_and(|(_, n, _)| names.contains(n));
+        let hashes: Vec<String> = self.root()?.rox.iter().filter(|(p, _)| ours(p)).map(|(_, h)| h.clone()).collect();
+        let (client, next) = (&*self, std::sync::atomic::AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            for _ in 0..hashes.len().min(8) {
+                scope.spawn(|| {
+                    while let Some(hash) = hashes.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        if client.blob(&by_hash(hash), hash).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        Ok(())
+    }
+
     /// Every roxified copy of a crate, by version and then by revision.
     pub fn revisions(&mut self, name: &str) -> Result<Vec<Copy>> {
         let ours = |path: &String| rox::record_path(path).is_some_and(|(_, n, _)| n == name);
