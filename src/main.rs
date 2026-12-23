@@ -259,6 +259,9 @@ enum DenCmd {
         /// Shelve it with no proof
         #[arg(long)]
         unproved: bool,
+        /// Shelve a copy that leaves something of the original out, once you have read what
+        #[arg(long)]
+        smaller: bool,
         /// Don't see whether Rattle compiles it, which takes Docker
         #[arg(long, requires = "unproved")]
         untried: bool,
@@ -494,12 +497,13 @@ fn den_command(command: DenCmd) -> Result<()> {
             println!("Yanked {name} {version}. Sign the den to say so.");
         }
         DenCmd::Prove { den, name, version } => release::prove_again(&den::Folder(den), &name, &version)?,
-        DenCmd::Rox { den, copy, report, original, features, revise, unproved, untried, timeout, url } => {
+        DenCmd::Rox { den, copy, report, original, features, revise, unproved, smaller, untried, timeout, url } => {
             let made = rox::publish(
                 &den::Folder(den),
                 &copy,
                 &rox::Given {
                     unproved,
+                    smaller,
                     untried,
                     original: original.as_deref(),
                     reports: &report,
@@ -510,10 +514,11 @@ fn den_command(command: DenCmd) -> Result<()> {
                 },
             )?;
             println!(
-                "{} {} {}, with {} and {}\nsha256 {}",
+                "{} {} {}, {}, with {} and {}\nsha256 {}",
                 if made.as_published() { "As published:" } else { "Roxified" },
                 made.name,
                 made.shown(),
+                if made.proof.is_some() { "proved" } else { "not proved" },
                 count(made.origin.changes.len(), "change"),
                 count(made.records.len(), "record"),
                 made.sha256

@@ -405,6 +405,8 @@ fn check_license(expression: &str) -> Result<()> {
 
 pub struct Given<'a> {
     pub unproved: bool,
+    /// Somebody read what the copy leaves out, and it can go.
+    pub smaller: bool,
     /// Don't even see whether Rattle compiles it, which takes Docker.
     pub untried: bool,
     /// The original's archive, if it isn't to come from crates.io.
@@ -595,6 +597,13 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         bail!(
             "the den already has another roxified {name} {version}, and a published copy never changes. `--revise WHY` puts this one beside it, as revision {}.",
             last + 1
+        );
+    }
+    let gone: Vec<String> = origin.changes.iter().filter(|c| c.kind == "removed").map(|c| format!("{}: {}", c.place(), c.why)).collect();
+    if known.is_none() && !gone.is_empty() && !given.smaller {
+        bail!(
+            "the copy leaves these out:\n  {}\nWhat is left can look safe because the hard part is gone. Read them, and give --smaller if the crate is still good without.",
+            gone.join("\n  ")
         );
     }
     if revised.as_ref().is_some_and(String::is_empty) || (given.revise.is_some() && last == 0) {

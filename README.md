@@ -127,7 +127,7 @@ Then upload the folder, with `den.signed` last.
 
 [Rox](https://github.com/querygraph/rox) rewrites a Rust crate that Rattle can't check. `rat den rox DEN COPY --report REPORT`
 puts such a copy in the den, with the original's checksum and a list of what changed. rat gets the original and refuses a copy
-that lacks a public item, impl or macro call without saying so. If Rox finds nothing to change, `rat den rox DEN NAME@VERSION
+that lacks a public item, impl or macro call without saying so, and one that says so until you have read what is gone and give `--smaller`. If Rox finds nothing to change, `rat den rox DEN NAME@VERSION
 --report REPORT` takes the author's own archive, and the den says "as published". Some crates are for Cargo only, because Rattle
 can't compile all of Rust yet. The den says which.
 

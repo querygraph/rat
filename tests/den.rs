@@ -499,7 +499,10 @@ fn a_copy_tells_what_it_lost() {
     w.fails(".", &publish, "Two::TWO");
     write("some/src/lib.rs", &format!("{full}pub mod two {{ pub fn d() {{}} }}\n"));
     origin(&two, &["Two", "impl Two for S"]);
-    let said = w.ok(".", &["den", "rox", "other", "some", "--original", "some.crate", "--unproved", "--untried"]);
+    let other = ["den", "rox", "other", "some", "--original", "some.crate", "--unproved", "--untried"];
+    w.fails(".", &other, "leaves these out");
+    assert!(!w.at("other/rox").exists());
+    let said = w.ok(".", &[&other[..], &["--smaller"]].concat());
     assert!(said.contains("2 changes"), "{said}");
     original::pack(&w.at("some.crate"), "some-crate-1.2.0", &[("src/lib.rs", full), ("src/far/off.rs", "pub fn c() {}\n")]);
     origin(&"a".repeat(64), &["mine"]);
@@ -507,7 +510,7 @@ fn a_copy_tells_what_it_lost() {
     let less = cases.iter().fold(full.to_string(), |text, (gone, ..)| text.replace(gone, ""));
     write("some/src/lib.rs", &less);
     origin(&sum, &cases.map(|c| c.1));
-    w.ok(".", &publish);
+    w.ok(".", &[&publish[..], &["--smaller"]].concat());
 }
 
 /// Rox may find nothing to change. Then the den holds the author's own archive.
@@ -741,7 +744,7 @@ fn a_better_copy() {
     assert!(good && said.contains("1.2.0 (revision 2)"), "{said}");
     // The same files again are the same copy, and not a third.
     assert!(publish("pub fn a() { () }\n", &["--revise", "x"]).1.contains("(revision 2)"));
-    assert!(publish("pub fn a() { }\n", &[]).1.contains("1.2.0, with"));
+    assert!(publish("pub fn a() { }\n", &[]).1.contains("1.2.0, not proved, with"));
     let two = record("r2/", &|_| {});
     assert_ne!(one, two);
     w.sign();

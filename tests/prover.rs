@@ -116,7 +116,7 @@ fn roxified(w: &World) {
 fn a_roxified_crate_under_a_scute() {
     let w = World::new();
     roxified(&w);
-    w.ok(".", &["den", "rox", "den", "halves", "--original", "halves.crate"]);
+    w.ok(".", &["den", "rox", "den", "halves", "--smaller", "--original", "halves.crate"]);
     w.sign();
     w.ok(".", &["den", "check", "den"]);
     w.ok(".", &["new", "app", "--bin"]);
@@ -133,14 +133,14 @@ fn a_roxified_crate_under_a_scute() {
     // A published copy never changes, and it can't pass for another crate.
     let source = std::fs::read_to_string(w.at("halves/src/lib.rs")).unwrap();
     w.write("halves/src/lib.rs", &(source + "pub fn more() {}\n"));
-    let (good, said) = w.rat(".", &["den", "rox", "den", "halves", "--original", "halves.crate", "--unproved"]);
+    let (good, said) = w.rat(".", &["den", "rox", "den", "halves", "--smaller", "--original", "halves.crate", "--unproved"]);
     assert!(!good && said.contains("a published copy never changes"), "{said}");
     let toml = std::fs::read_to_string(w.at("halves/Cargo.toml")).unwrap();
     w.write("halves/Cargo.toml", &toml.replace("1.2.0", "1.2.1"));
-    let (good, said) = w.rat(".", &["den", "rox", "den", "halves", "--original", "halves.crate", "--unproved"]);
+    let (good, said) = w.rat(".", &["den", "rox", "den", "halves", "--smaller", "--original", "halves.crate", "--unproved"]);
     assert!(!good && said.contains("same name and version"), "{said}");
     w.write("halves/Cargo.toml", &toml.replace("MIT", "GPL-3.0"));
-    let (good, said) = w.rat(".", &["den", "rox", "den", "halves", "--original", "halves.crate", "--unproved"]);
+    let (good, said) = w.rat(".", &["den", "rox", "den", "halves", "--smaller", "--original", "halves.crate", "--unproved"]);
     assert!(!good && said.contains("licence"), "{said}");
 }
 
@@ -154,7 +154,7 @@ fn a_copy_for_cargo_only() {
         "halves/src/lib.rs",
         "#[cfg(feature = \"up\")]\npub fn up(n: u32) -> u32 { n / 2 + n % 2 }\npub fn down(n: u32) -> u32 { no_such_thing(n) }\n",
     );
-    let said = w.ok(".", &["den", "rox", "den", "halves", "--original", "halves.crate", "--unproved"]);
+    let said = w.ok(".", &["den", "rox", "den", "halves", "--smaller", "--original", "halves.crate", "--unproved"]);
     assert!(said.contains("For Cargo only") && said.contains("no_such_thing"), "{said}");
     w.sign();
     w.ok(".", &["den", "site", "den"]);
