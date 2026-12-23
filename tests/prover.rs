@@ -456,3 +456,58 @@ fn a_proof_can_be_stopped() {
     rat.wait().unwrap();
     assert!(wait(&|| runs() == 0), "the proof goes on with no rat");
 }
+
+/// A proof is for the features that it was made with. Turning one off can add code too.
+#[test]
+#[ignore = "needs Docker and crates.io"]
+fn a_proof_is_for_its_features() {
+    let mut w = World::new();
+    let lib = "#[cfg(feature = \"up\")]\npub fn up(n: u32) -> u32 { n / 2 }\n#[cfg(not(feature = \"up\"))]\npub fn read(p: *const u8) -> u8 { unsafe { *p } }\n";
+    let toml =
+        "[package]\nname = \"some-halves\"\nversion = \"1.2.0\"\nedition = \"2021\"\nlicense = \"MIT\"\n\n[features]\ndefault = [\"up\"]\nup = []\n";
+    let sum = original::pack(&w.at("halves.crate"), "some-halves-1.2.0", &[("Cargo.toml", toml), ("src/lib.rs", lib), ("LICENSE", "MIT")]);
+    let line = serde_json::json!({"name": "some-halves", "vers": "1.2.0", "deps": [], "cksum": sum, "features": {}, "yanked": false});
+    w.write("io/so/me/some-halves", &format!("{line}\n"));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let io = format!("http://{}", listener.local_addr().unwrap());
+    serve(listener, w.at("io"));
+    let shelve = |more: &[&str]| {
+        let done = Command::new(env!("CARGO_BIN_EXE_rat"))
+            .args(["den", "rox", "den", "some-halves@1.2.0", "--original", "halves.crate"])
+            .args(more)
+            .current_dir(w.at("."))
+            .envs([("RAT_CACHE", w.at("cache")), ("RAT_CRATES_IO", PathBuf::from(&io))])
+            .output()
+            .unwrap();
+        (done.status.success(), String::from_utf8_lossy(&done.stderr).into_owned())
+    };
+    let (good, said) = shelve(&["--features", "default", "--features", "-"]);
+    assert!(!good && said.contains("can't prove"), "{said}");
+    assert!(!w.at("den/rox").exists(), "a refused crate leaves nothing");
+    let (good, said) = shelve(&[]);
+    assert!(good, "{said}");
+    let (good, said) = shelve(&["--features", "-"]);
+    assert!(!good && said.contains("can't prove"), "{said}");
+
+    // The real fnv, first with one set and then with both.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    serve(listener, w.at("den"));
+    let fnv = ["den", "rox", "den", "fnv@1.0.7", "--url", &url];
+    w.ok(".", &fnv);
+    w.sign();
+    w.write("app/Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nfnv = { version = \"=1.0.7\", default-features = false }\n");
+    w.write("app/src/lib.rs", "pub fn f() -> u64 { std::hash::Hasher::finish(&fnv::FnvHasher::default()) }\n");
+    let folder = w.2.replace(url.clone());
+    let said = w.ok("app", &["cargo"]);
+    assert!(said.contains("is for the features [default, std], and this project has []") && said.contains("0 proved"), "{said}");
+    w.2 = folder;
+    w.ok(".", &[&fnv[..], &["--features", "default", "--features", "-"]].concat());
+    w.sign();
+    w.ok(".", &["den", "check", "den"]);
+    w.ok(".", &["den", "site", "den"]);
+    assert!(std::fs::read_to_string(w.at("den/c/fnv.html")).unwrap().contains("default, std; or with off"));
+    w.2 = Some(url);
+    let said = w.ok("app", &["cargo"]);
+    assert!(!said.contains("is for the features") && said.contains("1 proved"), "{said}");
+}

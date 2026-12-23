@@ -83,7 +83,9 @@ an import feature:
   can build alone and still fail its users. This compares names, not types or what a macro writes, so a test with a real
   project is still worth its time.
 - A crate that needs no change isn't a copy. The den takes the archive that crates.io has, by the hash in its index, and only
-  with Rox's report about those files or a proof that rat made. The page says which features and system the proof is for.
+  with Rox's report about those files or a proof that rat made. The page says which features and system the proof is for. A
+  proof covers exactly the features that it was made with, since code can be there because one is off. So `rat den rox` can prove
+  several sets (`--features std --features -`), and `rat cargo` says when a project has none of them.
 - Rattle compiles each crate when it is shelved. If it can't, the den gives the reason, and rat doesn't offer the crate to a
   Rattle project. rustc may still build it.
 - "Rox checked it" and "rat proved it" are separate statements, and a copy with neither says "Not proved".

@@ -169,6 +169,11 @@ impl Drop for Undo {
     }
 }
 
+/// Whether the proof is about the features that this project has.
+fn fits(copy: &Copy, used: &Used) -> bool {
+    copy.proved_with().any(|set| set.iter().collect::<BTreeSet<_>>() == used.features.iter().collect())
+}
+
 fn describe(copy: &Copy, used: &Used) {
     let changes = if copy.as_published() { "as published".into() } else { format!("the den's copy, {}", count(copy.origin.changes.len(), "change")) };
     println!("{} {}: {changes}, {}", copy.name, copy.shown(), if copy.proof.is_some() { "proved safe" } else { "not proved" });
@@ -184,8 +189,18 @@ fn describe(copy: &Copy, used: &Used) {
     if copy.removed() > 0 {
         println!("  its API is smaller than the original's: {} removed", count(copy.removed(), "item"));
     }
+    let theirs: Vec<&String> = used.features.iter().collect();
+    if copy.proof.is_some() && !fits(copy, used) {
+        let sets: Vec<String> = copy.proved_with().map(|s| format!("[{}]", s.join(", "))).collect();
+        println!(
+            "  the proof is for the features {}, and this project has [{}]",
+            sets.join(" or "),
+            theirs.iter().map(|f| f.as_str()).collect::<Vec<_>>().join(", ")
+        );
+        println!("  code that depends on the difference isn't proved");
+    }
     let more: Vec<&str> = used.features.iter().filter(|f| !copy.origin.features.contains(f)).map(String::as_str).collect();
-    if !more.is_empty() {
+    if copy.proof.is_none() && !more.is_empty() {
         println!("  this project also turns on [{}], and nobody checked what that adds", more.join(", "));
     }
     if copy.has_build_script {
@@ -297,7 +312,8 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     for line in newer.iter() {
         println!("{line}");
     }
-    let proved = chosen.iter().filter(|c| c.1.proof.is_some()).count();
+    let proved = chosen.iter().filter(|(used, copy)| fits(copy, used)).count();
+    let others_proved = chosen.iter().filter(|c| c.1.proof.is_some()).count() - proved;
     println!(
         "\n{} from the den: {} as published and {}. {proved} proved. {} not in it, or left alone.",
         count(chosen.len(), "crate"),
@@ -305,7 +321,10 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         if changed.len() == 1 { "1 changed copy".into() } else { format!("{} changed copies", changed.len()) },
         count(others + newer.len(), "crate"),
     );
-    if proved > 0 && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    if others_proved > 0 {
+        println!("{others_proved} more proved with other features than this project has.");
+    }
+    if proved + others_proved > 0 && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         println!("The proofs are for x86-64 Linux, and this machine is another.");
     }
     if !changed.is_empty() {

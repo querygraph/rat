@@ -558,6 +558,8 @@ fn a_crate_as_published() {
     report("pub fn other() {}\n");
     refused(&["--report", "report.json"], "another src/lib.rs");
     report(lib);
+    refused(&["--report", "report.json", "--features", "a,d"], "no feature `d`");
+    refused(&["--report", "report.json", "--features", "a", "--features", "-"], "only a proof");
     let (good, said) = run(&["--report", "report.json"]);
     assert!(good && said.contains("As published: some-crate 1.2.0") && said.contains(&sum), "{said}");
     w.ok(".", &["den", "check", "den"]);

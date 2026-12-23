@@ -249,6 +249,10 @@ enum DenCmd {
         /// The original's .crate file, rather than a download from crates.io
         #[arg(long)]
         original: Option<PathBuf>,
+        /// Exactly these features, for a crate as published, such as `std,alloc`, or `-` for none. Give it again to prove
+        /// another set too. Without this, the default ones
+        #[arg(long, value_name = "LIST", allow_hyphen_values = true)]
+        features: Vec<String>,
         /// Put it beside the copy of this version that the den has, and say what is better about it
         #[arg(long, value_name = "WHY")]
         revise: Option<String>,
@@ -490,7 +494,7 @@ fn den_command(command: DenCmd) -> Result<()> {
             println!("Yanked {name} {version}. Sign the den to say so.");
         }
         DenCmd::Prove { den, name, version } => release::prove_again(&den::Folder(den), &name, &version)?,
-        DenCmd::Rox { den, copy, report, original, revise, unproved, untried, timeout, url } => {
+        DenCmd::Rox { den, copy, report, original, features, revise, unproved, untried, timeout, url } => {
             let made = rox::publish(
                 &den::Folder(den),
                 &copy,
@@ -499,6 +503,7 @@ fn den_command(command: DenCmd) -> Result<()> {
                     untried,
                     original: original.as_deref(),
                     reports: &report,
+                    features: &features,
                     revise: revise.as_deref(),
                     url: &url,
                     seconds: timeout,
@@ -1082,7 +1087,10 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
             println!(
                 "  {}with features [{}], and {}",
                 if copy.as_published() { String::new() } else { format!("for {} ", copy.origin.target) },
-                copy.origin.features.join(", "),
+                {
+                    let sets: Vec<String> = copy.proved_with().map(|s| s.join(", ")).collect();
+                    if sets.is_empty() { copy.origin.features.join(", ") } else { sets.join("] or [") }
+                },
                 if copy.proof.is_some() { "proved safe" } else { "not proved" }
             );
             if copy.removed() > 0 {

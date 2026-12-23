@@ -197,6 +197,11 @@ impl Copy {
         Ok(())
     }
 
+    /// The sets of features that its proof is about.
+    pub fn proved_with(&self) -> impl Iterator<Item = &Vec<String>> {
+        self.proof.iter().flat_map(|p| std::iter::once(&self.origin.features).chain(&p.also))
+    }
+
     pub fn removed(&self) -> usize {
         self.origin.changes.iter().filter(|c| c.kind == "removed").count()
     }
@@ -405,6 +410,8 @@ pub struct Given<'a> {
     /// The original's archive, if it isn't to come from crates.io.
     pub original: Option<&'a Path>,
     pub reports: &'a [std::path::PathBuf],
+    /// Sets of features, for a crate as published: `std,alloc`, or `-` for none. If there are none, its default ones.
+    pub features: &'a [String],
     /// What is better about it than about the copy that the den has.
     pub revise: Option<&'a str>,
     pub url: &'a str,
@@ -446,11 +453,22 @@ fn with_theirs(features: &Value, asked: &[String]) -> Vec<String> {
     let (mut on, mut open) = (BTreeSet::new(), asked.to_vec());
     while let Some(name) = open.pop() {
         if let Some(uses) = features[&name].as_array().filter(|_| !on.contains(&name)) {
-            open.extend(uses.iter().filter_map(|u| u.as_str()).map(str::to_string));
+            // `name/feature` turns on the optional dependency `name`, which can be a feature too.
+            let named = |u: &str| u.split_once('/').map_or(u, |(name, _)| name).to_string();
+            open.extend(uses.iter().filter_map(|u| u.as_str()).map(named));
             on.insert(name);
         }
     }
     on.into_iter().collect()
+}
+
+/// What somebody asked for, as in `std,alloc`, with what that turns on.
+fn feature_set(features: &Value, asked: &str) -> Result<Vec<String>> {
+    let asked: Vec<String> = asked.split(',').map(str::trim).filter(|f| !f.is_empty() && *f != "-").map(str::to_string).collect();
+    if let Some(unknown) = asked.iter().find(|f| features[f.as_str()].is_null()) {
+        bail!("it has no feature `{unknown}`");
+    }
+    Ok(with_theirs(features, &asked))
 }
 
 /// What `rox roxify` says about its copy.
@@ -477,6 +495,12 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     let mut origin = if as_is { published(&dir.to_string_lossy())? } else { roxified(dir)? };
     if as_is && given.reports.is_empty() && given.unproved {
         bail!("a crate as published needs a proof or a --report. Without either, the den would say no more than crates.io does.");
+    }
+    if !as_is && !given.features.is_empty() {
+        bail!("roxified.json says which features the copy is for, so --features is only for a crate as published");
+    }
+    if given.features.len() > 1 && given.unproved {
+        bail!("only a proof can be about several sets of features");
     }
     if !util::is_sha256(&origin.original.checksum) {
         bail!("the original's checksum has to be the SHA-256 that crates.io gives");
@@ -529,8 +553,18 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     let root = source.strip_prefix(&real).or_else(|_| source.strip_prefix(&place)).context("its library is outside its folder")?;
     let root = root.to_string_lossy().into_owned();
 
+    let mut sets = vec![];
     let archive = if as_is {
-        origin.features = with_theirs(&package["features"], &["default".into()]);
+        for asked in given.features {
+            let set = feature_set(&package["features"], asked)?;
+            if !sets.contains(&set) {
+                sets.push(set);
+            }
+        }
+        if sets.is_empty() {
+            sets.push(with_theirs(&package["features"], &["default".into()]));
+        }
+        origin.features = sets[0].clone();
         original
     } else {
         cargo(&["package", "--quiet", "--no-verify", "--allow-dirty", "--exclude-lockfile", "--offline", "--target-dir", "../made"])?;
@@ -583,9 +617,13 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     }
 
     // A feature turns an optional dependency on with `dep:name` or `name/feature`, but not with `name?/feature`.
-    let on = with_theirs(&package["features"], &origin.features);
-    let uses = on.iter().flat_map(|f| package["features"][f].as_array().into_iter().flatten()).filter_map(|u| u.as_str());
-    let wanted: BTreeSet<&str> = uses.filter_map(|u| u.strip_prefix("dep:").or(u.split_once('/').map(|u| u.0))).collect();
+    let optional = |set: &[String]| -> BTreeSet<&str> {
+        let on = with_theirs(&package["features"], set);
+        let uses = on.iter().flat_map(|f| package["features"][f].as_array().into_iter().flatten()).filter_map(|u| u.as_str());
+        let named = uses.filter_map(|u| u.strip_prefix("dep:").or(u.split_once('/').map(|u| u.0).filter(|n| !n.ends_with('?'))));
+        named.collect()
+    };
+    let wanted = optional(&origin.features);
     let (mut dependencies, mut listed) = (BTreeMap::new(), vec![]);
     for dep in package["dependencies"].as_array().into_iter().flatten() {
         // Dev-dependencies are listed too, as crates.io does, since a feature can name one. Cargo takes one that has only
@@ -646,11 +684,29 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         copy = Copy { records: copy.records, dependencies: copy.dependencies, ..old.clone() };
     }
     if !given.unproved && copy.proof.is_none() {
-        copy.proof = Some(prove(folder, &copy, files, given.seconds)?);
+        copy.proof = Some(prove(folder, &copy, files.clone(), given.seconds)?);
         copy.origin.target = TARGET.into();
         copy.unfit = None;
     } else if copy.proof.is_none() && !given.untried {
-        copy.unfit = unfit(folder, &copy, files)?;
+        copy.unfit = unfit(folder, &copy, files.clone())?;
+    }
+    if !given.unproved {
+        for set in sets {
+            if copy.proved_with().any(|known| *known == set) {
+                continue;
+            }
+            if optional(&set) != optional(&copy.origin.features) {
+                bail!("the features [{}] turn on other dependencies than [{}]", set.join(", "), copy.origin.features.join(", "));
+            }
+            let mut other = copy.clone();
+            other.origin.features = set.clone();
+            let made = prove(folder, &other, files.clone(), given.seconds)?;
+            let proof = copy.proof.as_mut().context("it has no proof")?;
+            if (&made.rattle, &made.with, &made.revisions) != (&proof.rattle, &proof.with, &proof.revisions) {
+                bail!("its first proof was made with other versions, so this one can't go beside it");
+            }
+            proof.also.push(set);
+        }
     }
     copy.check()?;
     for (place, bytes) in written {
@@ -721,7 +777,7 @@ fn prove(folder: &Folder, copy: &Copy, files: Files, seconds: u32) -> Result<Pro
     if let Some(bad) = crate::prover::prove(&crate::project::sort(&units)?, seconds)?.into_iter().find(|v| !v.proved) {
         bail!("rat can't prove `{}` as it stands. --unproved shelves it anyway, and says so.\n{}", bad.name, bad.log.trim());
     }
-    Ok(Proof { by: Prover::Publisher, rattle: crate::prover::rattle().to_string(), with, revisions })
+    Ok(Proof { by: Prover::Publisher, rattle: crate::prover::rattle().to_string(), with, revisions, also: vec![] })
 }
 
 /// Rox's report has to be about these very files.

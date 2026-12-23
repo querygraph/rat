@@ -81,6 +81,10 @@ pub struct Proof {
     /// Which copies of the roxified ones, where that isn't the first.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub revisions: BTreeMap<String, u32>,
+    /// Other sets of features that a crate was proved with too. A proof covers its own set and no other: code can be
+    /// there because a feature is off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

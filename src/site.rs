@@ -158,7 +158,14 @@ fn copies(name: &str, list: &[&Copy]) -> String {
             e(&copy.description),
             proof(&copy.proof),
             if copy.as_published() { ",".into() } else { format!(", for {}", e(&o.target)) },
-            if o.features.is_empty() { "off".into() } else { e(&o.features.join(", ")) }
+            {
+                let mut sets: Vec<&Vec<String>> = copy.proved_with().collect();
+                if sets.is_empty() {
+                    sets.push(&o.features);
+                }
+                let words = sets.iter().map(|s| if s.is_empty() { "off".into() } else { e(&s.join(", ")) });
+                words.collect::<Vec<String>>().join("; or with ")
+            }
         );
         if copy.proof.is_some() {
             body += "<p>The proof says that this code has no undefined behavior on x86-64 Linux with those features, for callers that keep to its types and to what its unsafe functions ask. It doesn’t say that the code does what its author meant. Code that is only for other systems isn’t covered, and what its macros write is checked where they are used.</p>\n";
