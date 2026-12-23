@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
 ed25519-dalek = "2"
 flate2 = "1"
 getrandom = "0.3"

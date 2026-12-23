@@ -194,6 +194,8 @@ enum Cmd {
     },
     /// Get the prover ready. The first build does this too.
     Setup,
+    /// Write completions for a shell: bash, zsh, fish, elvish or powershell
+    Completions { shell: clap_complete::Shell },
     /// Look after a den
     #[command(subcommand)]
     Den(DenCmd),
@@ -458,6 +460,10 @@ fn go(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Publish { to, unproved } => release::publish(&open()?, &den::Folder(to), unproved),
+        Cmd::Completions { shell } => {
+            clap_complete::generate(shell, &mut <Cli as clap::CommandFactory>::command(), "rat", &mut std::io::stdout());
+            Ok(())
+        }
         Cmd::Setup => {
             prover::start()?;
             println!("Rattle {} is ready in the container {}", &prover::rattle()[..9], prover::container());

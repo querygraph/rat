@@ -14,6 +14,8 @@ rat add NAME --rox      # use a Rust crate that the den has proved or checked, o
 rat outdated            # what is newer, and who or what holds each release back
 ```
 
+`rat completions zsh` writes completions for zsh, and for other shells by their names.
+
 It needs Docker and Git. The first build downloads a pinned prover of 158 MB, which unpacks to 1.4 GB. Rattle compiles
 for x86-64 Linux only, so programs run in rat's container, on a Mac too.
 
@@ -31,14 +33,6 @@ A Rattle package is called a *scute*. [DESIGN.md](DESIGN.md) says why rat works 
 - **Proofs are checked against the exact versions in rat.lock**, not against the ones the author had.
 
 `rat prove` means that Rattle accepts every theorem of these packages. For a verified executable, use Bazel.
-
-`rat cargo --prove` does the den's proofs again on your own machine, for the crates that your project uses, with its features. Then you
-don't have to trust the den about them.
-
-**What a proof means for Cargo.** Rattle proves code in which an overflow panics, `debug_assert!` runs, and a panic ends the program.
-A Cargo release does none of these, and a debug build unwinds. A crate with no `unsafe` code is kept from undefined behavior by
-rustc in any build. For one that has some, the proof counts only for a profile with `overflow-checks = true`,
-`debug-assertions = true` and `panic = "abort"`. `rat cargo` and the den's pages say which crates those are.
 
 ## Tests
 
@@ -165,6 +159,14 @@ slab = { registry = "den", version = "=0.4.12" }
 A published copy never changes. `rat den rox DEN COPY --revise WHY` puts a better copy of the same version beside it, as revision 2,
 on a registry of its own at `rox/r2/`. `rat cargo` takes the newest. A Rattle project keeps the copy in its rat.lock until
 `rat update rox:NAME`.
+
+`rat cargo --prove` does the den's proofs again on your own machine, for the crates that your project uses, with its features. Then you
+don't have to trust the den about them.
+
+**What a proof means for Cargo.** Rattle proves code in which an overflow panics, `debug_assert!` runs, and a panic ends the program.
+A Cargo release does none of these, and a debug build unwinds. A crate with no `unsafe` code is kept from undefined behavior by
+rustc in any build. For one that has some, the proof counts only for a profile with `overflow-checks = true`,
+`debug-assertions = true` and `panic = "abort"`. `rat cargo` and the den's pages say which crates those are.
 
 ## Test
 
