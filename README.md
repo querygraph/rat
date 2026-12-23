@@ -173,6 +173,7 @@ rustc in any build. For one that has some, the proof counts only for a profile w
 
 ```
 cargo test
+tests/mac.sh                                                     # all of rat's own checks on a Mac, with no Docker
 tests/bazel.sh target/release/rat /tmp/try                       # needs Linux and Bazel
 cargo test --test prover -- --ignored                            # needs Docker, crates.io and ROXIFIED_SLAB
 RATTLE_HOME=../rattle/rattle cargo test upstream -- --ignored    # reads every crate in a Rattle checkout

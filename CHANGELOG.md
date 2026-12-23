@@ -1,0 +1,31 @@
+# Changes
+
+## 0.1.0 (not released yet)
+
+An early preview. The format of `rat.toml`, `rat.lock` and a den may still change.
+
+**Packages**
+- `new`, `init`, `add`, `remove`, `update`, `lock`, `tree`, `why`, `outdated`, `vendor` and workspaces.
+- One version of each package. An update waits until a release is 72 hours old, unless the project says otherwise.
+- `grant`: a package that does IO, calls foreign code, uses axioms or isn't proved has to be let in by name.
+
+**Proofs**
+- `build`, `run`, `test` and `prove`, with Rattle in a container that has no network.
+- `bump` and `diff` compare contracts, so that a version number says what changed.
+- `clean` clears old proofs from the container's disk.
+
+**The den**
+- `search`, `info`, `publish`, `audit`, and `den` to look after one. It is a folder of files that any web server can hold.
+- Each list is signed, numbered and names the one before. `rat.lock` remembers the last one seen, so a den can't quietly go back or show two people two histories.
+
+**Rust crates**
+- `cargo` uses the den's crates, as published or roxified, in an ordinary Cargo project, and says what is proved about each.
+
+**Bazel**
+- `bazel` sets a project up. Bazel then reads `rat.lock` by itself.
+
+**Limits**
+- Rattle's compiler and prover are for x86-64 Linux. Elsewhere rat runs them in Docker. That was tried on an Intel Mac, and not on Apple chips or Windows.
+- What is proved about a crate with unsafe code holds only when it is built with `overflow-checks = true`, `debug-assertions = true` and `panic = "abort"`.
+- A crate with a build script, or above one with a build script, can't be proved yet. Nor can a procedural macro.
+- The den has Rust crates and no Rattle packages yet.
