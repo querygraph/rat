@@ -1,0 +1,94 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/rat-on-dark.svg">
+  <img src="assets/logo/rat-on-light.svg" alt="A rat that holds a scute" width="140" height="140">
+</picture>
+
+# rat
+
+A package manager for [Rattle](https://github.com/anthropics/rattle), and the tools to run its registry, the den.
+
+```
+rat new hello --bin && cd hello
+rat run                 # compile and run
+rat prove               # check the proofs of this project and of all that it uses
+rat add NAME            # use a package from the den
+rat add NAME --rox      # use a Rust crate that Rox changed so that Rattle can check it
+```
+
+It needs Docker and Git. The first build downloads a pinned prover of 158 MB, which unpacks to 1.4 GB. Rattle compiles
+for x86-64 Linux only, so programs run in rat's container, on a Mac too.
+
+A Rattle package is called a *scute*. [DESIGN.md](DESIGN.md) says why rat works as it does, and what it can't do.
+
+## What is different
+
+- **Contracts decide version numbers.** `rat publish` compares what a package requires and ensures with its last release,
+  and refuses a number that is too small. `rat bump` sets the right one, and `rat diff` shows why.
+- **You grant what a package may do.** A package that can do IO, call foreign code, assume axioms or skip proofs is
+  refused until rat.toml says so, however deep in the tree it is.
+- **One signature covers the den.** It is static files, so any host or folder can hold it. A mirror can't change a
+  release, and rat notices if a den goes back in time or rewrites a release that this machine has seen.
+- **Proofs are checked against the exact versions in rat.lock**, not against the ones the author had.
+
+`rat prove` means that Rattle accepts every theorem of these packages. It doesn't make a verified executable.
+
+## rat.toml
+
+```toml
+[package]
+name = "app"
+version = "0.1.0"
+description = "What it is"
+license = "Apache-2.0"
+
+[dependencies]
+counter = "1.2"
+near = { path = "../near" }
+other = { git = "https://example.com/other", rev = "<a whole commit id>" }
+slab = { rox = "=0.4.12" }
+
+[grants]
+counter = ["io"]
+"rox:slab" = ["io", "unproved"]
+```
+
+Commit rat.lock. Use `rat lock --check` in CI.
+
+## Publish
+
+A den is a folder, usually a Git repository. `rat publish --to ../den` checks and proves a package and adds it there. Open
+a pull request with the result. The keeper runs:
+
+```
+rat den check den --base OLD    # every file is sound, and nothing published has changed
+rat den prove den NAME VERSION  # prove it again, in the den's name
+rat den site den                # the pages
+rat den sign den --key KEY      # KEY stays out of the folder
+```
+
+Then upload the folder, with `den.signed` last.
+
+## Roxified crates
+
+[Rox](https://github.com/querygraph/rox) rewrites a Rust crate that Rattle can't check. `rat den rox DEN COPY --report REPORT`
+puts such a copy in the den, with the original's checksum and a list of what changed. Cargo reads the same shelf:
+
+```toml
+# .cargo/config.toml
+[registries.den]
+index = "sparse+https://den.rattle.fast/rox/"
+
+# Cargo.toml
+[patch.crates-io]
+slab = { registry = "den", version = "=0.4.12" }
+```
+
+## Test
+
+```
+cargo test
+cargo test --test prover -- --ignored                            # needs Docker, crates.io and ROXIFIED_SLAB
+RATTLE_HOME=../rattle/rattle cargo test upstream -- --ignored    # reads every crate in a Rattle checkout
+```
+
+Apache-2.0. den.rattle.fast isn't open yet: until then, set `RAT_DEN` and `RAT_DEN_KEY`.

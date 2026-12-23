@@ -1,0 +1,534 @@
+//! Roxified crates: published Rust crates, changed so that Rattle can check them.
+//!
+//! They live on a shelf of their own, which is also a Cargo registry, so that `rustc` builds the code that was proved:
+//!   rox/config.json, rox/sl/ab/slab               what Cargo reads
+//!   rox/crates/slab/0.4.12/SHA256.crate           the archive
+//!   rox/copies/slab/0.4.12.json                   what it is a copy of, what changed, and who checked it
+//!   rox/reports/SHA256.json                       Rox's own report, word for word
+use crate::den::{Folder, Proof, Prover, Release, pretty};
+use crate::manifest::{self, Cap, ROX};
+use crate::pack::Files;
+use crate::util;
+use anyhow::{Context, Result, bail};
+use semver::{Version, VersionReq};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::Path;
+use std::process::Command;
+
+const CRATES_IO: &str = "https://github.com/rust-lang/crates.io-index";
+/// Licences that let anyone share a changed copy. Rox uses the same idea.
+const LICENSES: &[&str] = &[
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+    "0BSD",
+    "Unlicense",
+    "CC0-1.0",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "NCSA",
+];
+
+/// What `rox roxify` leaves beside ROXIFIED.md, as roxified.json. It makes no claim about proofs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Origin {
+    pub format: String,
+    pub original: Original,
+    /// The version of Rox that made it, with this Rattle commit and prover.
+    pub rox: String,
+    pub rattle: String,
+    pub prover: String,
+    /// What was removed depends on the features and target that the project had, so a copy is for these.
+    pub features: Vec<String>,
+    pub target: String,
+    pub changes: Vec<Edit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Original {
+    pub name: String,
+    pub version: Version,
+    pub source: String,
+    /// What crates.io says its archive hashes to.
+    pub checksum: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Edit {
+    pub file: String,
+    pub line: Option<u64>,
+    /// `checked`: an operation now panics where the original has undefined behavior. `default`: an override went, and
+    /// the trait's own method is used. `removed`: it is gone from the API.
+    pub kind: String,
+    pub item: Option<String>,
+    pub why: String,
+}
+
+impl Edit {
+    pub fn place(&self) -> String {
+        let line = self.line.map_or(String::new(), |l| format!(":{l}"));
+        self.item.as_ref().map_or(format!("{}{line}", self.file), |item| format!("{item}, {}{line}", self.file))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Copy {
+    pub name: String,
+    pub version: Version,
+    pub sha256: String,
+    pub published: u64,
+    pub description: String,
+    pub license: String,
+    pub edition: String,
+    pub root: String,
+    pub has_build_script: bool,
+    /// The other copies that it uses.
+    pub dependencies: BTreeMap<String, VersionReq>,
+    #[serde(flatten)]
+    pub origin: Origin,
+    /// Whether rat proved it, as it stands, to have no undefined behavior.
+    pub proof: Option<Proof>,
+    pub records: Vec<Record>,
+    pub yanked: Option<String>,
+}
+
+/// What Rox's report counts. The report itself says which functions, and on what conditions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    /// The hash of the report, which has its name.
+    pub report: String,
+    pub functions: usize,
+    pub safe: usize,
+    /// Safe if the parts that Rox set aside are.
+    pub safe_if: usize,
+    pub never_panics: usize,
+}
+
+impl Copy {
+    pub fn release(&self) -> Release {
+        Release {
+            version: self.version.clone(),
+            sha256: self.sha256.clone(),
+            published: self.published,
+            description: self.description.clone(),
+            license: self.license.clone(),
+            repository: String::new(),
+            dependencies: self.dependencies.iter().map(|(n, r)| (format!("{ROX}{n}"), r.clone())).collect(),
+            caps: BTreeSet::from([Cap::Io]),
+            proof: self.proof.clone(),
+            yanked: self.yanked.clone(),
+        }
+    }
+
+    pub fn removed(&self) -> usize {
+        self.origin.changes.iter().filter(|c| c.kind == "removed").count()
+    }
+}
+
+pub fn archive_path(name: &str, version: &Version, sha256: &str) -> String {
+    format!("crates/{name}/{version}/{sha256}.crate")
+}
+
+/// Where Cargo looks for a crate's index.
+fn index_path(name: &str) -> String {
+    let name = name.to_lowercase();
+    match name.len() {
+        1 => format!("1/{name}"),
+        2 => format!("2/{name}"),
+        3 => format!("3/{}/{name}", &name[..1]),
+        _ => format!("{}/{}/{name}", &name[..2], &name[2..4]),
+    }
+}
+
+/// Read a .crate, whose files are all in NAME-VERSION/.
+pub fn unpack(bytes: &[u8], name: &str, version: &Version) -> Result<Files> {
+    const MOST: u64 = 64 << 20;
+    let top = format!("{name}-{version}/");
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(bytes).take(MOST * 2));
+    let (mut files, mut total, mut seen) = (Files::new(), 0, BTreeSet::new());
+    for entry in tar.entries()? {
+        let mut entry = entry.context("the crate is damaged")?;
+        let path = entry.path()?.to_string_lossy().into_owned();
+        let inside = path.strip_prefix(&top).unwrap_or("").to_string();
+        let parts_ok = inside.split('/').all(|p| !p.is_empty() && p != "." && p != ".." && !p.contains(['\\', '\0', ':']));
+        if !parts_ok || entry.header().entry_type() != tar::EntryType::Regular || !seen.insert(inside.to_lowercase()) {
+            bail!("the crate has an entry that rat won't unpack: {path}");
+        }
+        total += entry.size();
+        if total > MOST {
+            bail!("the crate is too large");
+        }
+        let mut content = vec![];
+        entry.read_to_end(&mut content)?;
+        files.insert(inside, content);
+    }
+    Ok(files)
+}
+
+/// Every file of the shelf that isn't an archive, by its hash.
+pub fn shelf(den: &Path) -> Result<BTreeMap<String, String>> {
+    fn walk(dir: &Path, inside: &str, found: &mut BTreeMap<String, String>) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = if inside.is_empty() { name.clone() } else { format!("{inside}/{name}") };
+            if entry.file_type()?.is_dir() {
+                if path != "crates" {
+                    walk(&entry.path(), &path, found)?;
+                }
+            } else if !name.starts_with('.') && !name.ends_with(".html") {
+                found.insert(path, util::sha256(&util::read(&entry.path())?));
+            }
+        }
+        Ok(())
+    }
+    let mut found = BTreeMap::new();
+    if den.join("rox").is_dir() {
+        walk(&den.join("rox"), "", &mut found)?;
+    }
+    Ok(found)
+}
+
+pub fn copies(den: &Path) -> Result<Vec<Copy>> {
+    let mut found = vec![];
+    for path in shelf(den)?.keys().filter(|p| p.starts_with("copies/")) {
+        found.push(serde_json::from_slice(&util::read(&den.join("rox").join(path))?).with_context(|| format!("can't read rox/{path}"))?);
+    }
+    Ok(found)
+}
+
+/// Cargo silently ignores a version if a feature names something that its entry doesn't have.
+fn check_entry(entry: &Value) -> Result<()> {
+    let mut deps: BTreeMap<&str, bool> = BTreeMap::new();
+    for dep in entry["deps"].as_array().into_iter().flatten() {
+        *deps.entry(dep["name"].as_str().unwrap_or_default()).or_default() |= dep["optional"] == true;
+    }
+    let features = || ["features", "features2"].into_iter().filter_map(|key| entry[key].as_object()).flatten();
+    let uses = || features().flat_map(|(name, uses)| uses.as_array().into_iter().flatten().filter_map(move |u| Some((name, u.as_str()?))));
+    for (feature, used) in uses() {
+        let fits = if let Some(dep) = used.strip_prefix("dep:") {
+            deps.get(dep) == Some(&true)
+        } else if let Some((dep, _)) = used.split_once('/') {
+            dep.strip_suffix('?').map_or(deps.contains_key(dep), |dep| deps.get(dep) == Some(&true))
+        } else {
+            // An optional dependency is a feature too, unless `dep:` names it anywhere.
+            let hidden = || uses().any(|(_, u)| u.strip_prefix("dep:") == Some(used));
+            features().any(|(name, _)| name == used) || (deps.get(used) == Some(&true) && !hidden())
+        };
+        if !fits {
+            bail!("the feature `{feature}` has `{used}`, which its index entry doesn't explain");
+        }
+    }
+    Ok(())
+}
+
+/// Whether Cargo can find this copy, and would take it.
+pub fn check_listed(den: &Path, copy: &Copy) -> Result<()> {
+    let text = String::from_utf8(util::read(&den.join("rox").join(index_path(&copy.name)))?)?;
+    let mut found = None;
+    for line in text.lines() {
+        let entry: Value = serde_json::from_str(line).with_context(|| format!("can't read the index entry of {}", copy.name))?;
+        if entry["vers"] == copy.version.to_string() && found.replace(entry).is_some() {
+            bail!("the index lists it twice");
+        }
+    }
+    let entry = found.context("the index doesn't list it")?;
+    if entry["name"] != copy.name || entry["cksum"] != copy.sha256 {
+        bail!("the index lists another archive");
+    }
+    check_entry(&entry)
+}
+
+fn check_license(expression: &str) -> Result<()> {
+    // `A OR B` needs one that we know, and `A AND B` needs both.
+    let known = |word: &str| LICENSES.contains(&word.trim().trim_matches(['(', ')']).split(" WITH ").next().unwrap_or("").trim());
+    let slashes = expression.replace('/', " OR ");
+    if slashes.split(" AND ").all(|all| all.split(" OR ").any(known)) && !slashes.trim().is_empty() {
+        return Ok(());
+    }
+    bail!("the licence `{expression}` isn't one that rat knows to allow a changed copy")
+}
+
+pub struct Given<'a> {
+    pub unproved: bool,
+    pub reports: &'a [std::path::PathBuf],
+    pub url: &'a str,
+}
+
+/// Put a folder that `rox roxify` made on the shelf.
+pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
+    let origin: Origin = serde_json::from_slice(&util::read(&dir.join("roxified.json"))?).context("roxified.json has a mistake")?;
+    if origin.format != "roxified-1" {
+        bail!("roxified.json has the format {}, which this rat can't read", origin.format);
+    }
+    if origin.original.source != format!("registry+{CRATES_IO}") {
+        bail!("its original isn't from crates.io");
+    }
+    if !dir.join("ROXIFIED.md").is_file() {
+        bail!("there is no ROXIFIED.md, which tells a reader what changed");
+    }
+    if origin.changes.is_empty() {
+        bail!("roxified.json lists no change. Use the original crate.");
+    }
+    if !util::is_sha256(&origin.original.checksum) {
+        bail!("`original.checksum` has to be the SHA-256 that crates.io gives");
+    }
+    // Cargo reads the manifest, in a copy, so that nothing is written in the project.
+    let work = tempfile::tempdir()?;
+    let place = work.path().join("crate");
+    copy_dir(dir, &place)?;
+    let cargo = |args: &[&str]| -> Result<Vec<u8>> {
+        let done = Command::new("cargo").args(args).current_dir(&place).output().context("`rat den rox` needs cargo")?;
+        if !done.status.success() {
+            bail!("cargo {}: {}", args[0], String::from_utf8_lossy(&done.stderr).trim());
+        }
+        Ok(done.stdout)
+    };
+    let read: Value = serde_json::from_slice(&cargo(&["metadata", "--no-deps", "--offline", "--format-version", "1"])?)?;
+    let package = &read["packages"][0];
+    let word = |key: &str| package[key].as_str().unwrap_or_default().to_string();
+    let (name, version) = (word("name"), Version::parse(&word("version"))?);
+    manifest::check_crate(&name)?;
+    if (&name, &version) != (&origin.original.name, &origin.original.version) {
+        bail!(
+            "it is {name} {version}, but its original is {} {}. Cargo only takes a copy with the same name and version.",
+            origin.original.name,
+            origin.original.version
+        );
+    }
+    check_license(&word("license"))?;
+    let has_text = std::fs::read_dir(&place)?.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().to_uppercase();
+        ["LICENSE", "LICENCE", "COPYING", "UNLICENSE"].iter().any(|w| name.starts_with(w))
+    });
+    if !has_text {
+        bail!("the original's licence files are missing");
+    }
+    let targets = package["targets"].as_array().cloned().unwrap_or_default();
+    let of_kind = |kind: &str| targets.iter().find(|t| t["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == kind)));
+    let lib = of_kind("lib").context("it has no library, or is a procedural macro")?;
+    let real = place.canonicalize()?;
+    let source = Path::new(lib["src_path"].as_str().unwrap_or_default());
+    let root = source.strip_prefix(&real).or_else(|_| source.strip_prefix(&place)).context("its library is outside its folder")?;
+    let root = root.to_string_lossy().into_owned();
+
+    cargo(&["package", "--quiet", "--no-verify", "--allow-dirty", "--exclude-lockfile", "--offline", "--target-dir", "../made"])?;
+    let archive = util::read(&work.path().join(format!("made/package/{name}-{version}.crate")))?;
+    let files = unpack(&archive, &name, &version)?;
+    for needed in ["roxified.json", "ROXIFIED.md", root.as_str()] {
+        if !files.contains_key(needed) {
+            bail!("Cargo leaves {needed} out of the crate. See `include` and `exclude` in its Cargo.toml.");
+        }
+    }
+    let sha256 = util::sha256(&archive);
+
+    let shelf = folder.0.join("rox");
+    let copy_path = shelf.join(format!("copies/{name}/{version}.json"));
+    let mut known: Option<Copy> = if copy_path.exists() { Some(serde_json::from_slice(&util::read(&copy_path)?)?) } else { None };
+    if known.as_ref().is_some_and(|k| k.sha256 != sha256) {
+        bail!("the den already has another roxified {name} {version}, and a published copy never changes. A revision goes on a shelf of its own.");
+    }
+    let mut written = vec![];
+    let mut records = known.take().map_or(vec![], |k| k.records);
+    for path in given.reports {
+        let bytes = util::read(path)?;
+        let mut report: Value = serde_json::from_slice(&bytes).with_context(|| format!("{} isn't JSON", path.display()))?;
+        // It names a folder on the publisher's machine, which is nobody's business.
+        report["folder"] = json!("src");
+        let bytes = pretty(&report)?;
+        let record = record(&report, &files, &root, &bytes).with_context(|| format!("in {}", path.display()))?;
+        written.push((shelf.join(format!("reports/{}.json", record.report)), bytes));
+        if !records.contains(&record) {
+            records.push(record);
+        }
+    }
+
+    let (mut dependencies, mut listed) = (BTreeMap::new(), vec![]);
+    for dep in package["dependencies"].as_array().into_iter().flatten() {
+        // Dev-dependencies are listed too, as crates.io does, since a feature can name one. Cargo takes one that has only
+        // a path out of the crate.
+        if dep["kind"] == "dev" && dep["path"].is_string() && dep["req"] == "*" {
+            continue;
+        }
+        let req = VersionReq::parse(dep["req"].as_str().unwrap_or("*"))?;
+        let dep_name = dep["name"].as_str().unwrap_or_default();
+        // An optional one isn't built unless a feature asks for it.
+        if dep["optional"] != true && dep["kind"].is_null() && dep["target"].is_null() {
+            dependencies.insert(dep_name.to_string(), req.clone());
+        }
+        listed.push(json!({
+            "name": dep["rename"].as_str().unwrap_or(dep_name), "req": req.to_string(), "features": dep["features"],
+            "optional": dep["optional"], "default_features": dep["uses_default_features"], "target": dep["target"],
+            "kind": dep["kind"].as_str().unwrap_or("normal"), "registry": CRATES_IO,
+            "package": dep["rename"].as_str().map(|_| dep_name),
+        }));
+    }
+    let (plain, newer): (serde_json::Map<_, _>, serde_json::Map<_, _>) =
+        package["features"].as_object().cloned().unwrap_or_default().into_iter().partition(|(_, uses)| {
+            !uses.as_array().into_iter().flatten().filter_map(|u| u.as_str()).any(|u| u.starts_with("dep:") || u.contains("?/"))
+        });
+    let line = json!({
+        "name": name, "vers": version, "deps": listed, "cksum": sha256, "features": plain, "features2": newer, "v": 2,
+        "yanked": false, "links": package["links"], "rust_version": package["rust_version"],
+    });
+    check_entry(&line).with_context(|| format!("Cargo would ignore {name} {version}"))?;
+    let index = shelf.join(index_path(&name));
+    let old = std::fs::read_to_string(&index).unwrap_or_default();
+    let others = old.lines().filter(|l| serde_json::from_str::<Value>(l).is_ok_and(|l| l["vers"] != version.to_string()));
+    let mut lines: Vec<String> = others.map(str::to_string).collect();
+    lines.push(line.to_string());
+    let mut copy = Copy {
+        proof: None,
+        published: util::now(),
+        description: word("description").trim().to_string(),
+        license: word("license"),
+        edition: word("edition"),
+        has_build_script: of_kind("custom-build").is_some(),
+        yanked: None,
+        name: name.clone(),
+        version: version.clone(),
+        sha256: sha256.clone(),
+        root,
+        dependencies,
+        origin,
+        records,
+    };
+    if copy_path.exists() {
+        // The same archive, with more records. What was said before stands.
+        let old: Copy = serde_json::from_slice(&util::read(&copy_path)?)?;
+        copy = Copy { records: copy.records, ..old };
+    }
+    if !given.unproved && copy.proof.is_none() {
+        copy.proof = Some(prove(folder, &copy, files)?);
+    }
+    for (place, bytes) in written {
+        util::write(&place, &bytes)?;
+    }
+    util::write(&shelf.join(archive_path(&name, &version, &sha256)), &archive)?;
+    util::write(&index, format!("{}\n", lines.join("\n")).as_bytes())?;
+    util::write(&copy_path, &pretty(&copy)?)?;
+    let dl = format!("{}/rox/crates/{{crate}}/{{version}}/{{sha256-checksum}}.crate", given.url.trim_end_matches('/'));
+    util::write(&shelf.join("config.json"), &pretty(&json!({ "dl": dl }))?)?;
+    Ok(copy)
+}
+
+/// Prove a copy here, on top of the copies that it uses.
+fn prove(folder: &Folder, copy: &Copy, files: Files) -> Result<Proof> {
+    let mut units = vec![crate::project::rox_unit(copy, files)];
+    let (mut with, shelf) = (BTreeMap::new(), copies(&folder.0)?);
+    let mut open: Vec<(String, VersionReq)> = copy.dependencies.clone().into_iter().collect();
+    while let Some((used, req)) = open.pop() {
+        let key = format!("{ROX}{used}");
+        if let Some(known) = with.get(&key) {
+            if !req.matches(known) {
+                bail!("its dependencies disagree about the version of `{used}`");
+            }
+            continue;
+        }
+        let found = shelf.iter().filter(|c| c.name == used && req.matches(&c.version)).max_by_key(|c| &c.version);
+        let found =
+            found.with_context(|| format!("it uses `{used}`, and the den has no copy that fits {req}. Publish that first, or use --unproved."))?;
+        let bytes = util::read(&folder.0.join("rox").join(archive_path(&found.name, &found.version, &found.sha256)))?;
+        units.push(crate::project::rox_unit(found, unpack(&bytes, &found.name, &found.version)?));
+        with.insert(key, found.version.clone());
+        open.extend(found.dependencies.clone());
+    }
+    crate::prover::start()?;
+    if let Some(bad) = crate::prover::prove(&crate::project::sort(&units)?)?.into_iter().find(|v| !v.proved) {
+        bail!("rat can't prove `{}` as it stands. --unproved shelves it anyway, and says so.\n{}", bad.name, bad.log.trim());
+    }
+    Ok(Proof { by: Prover::Publisher, rattle: crate::prover::rattle().to_string(), with })
+}
+
+/// Rox's report has to be about these very files.
+fn record(report: &Value, files: &Files, root: &str, bytes: &[u8]) -> Result<Record> {
+    if report["format"] != "rox-check-1" {
+        bail!("its format isn't rox-check-1");
+    }
+    let hashes = report["sources"].as_object().filter(|s| !s.is_empty()).context("it has no `sources` with their hashes")?;
+    let folder = root.rsplit_once('/').map_or("", |r| r.0);
+    for (path, hash) in hashes {
+        // Paths start at the source folder. Cargo rewrites Cargo.toml, and keeps the one that Rox saw.
+        let place = match path.strip_prefix("../") {
+            Some(outside) => outside.to_string(),
+            None if folder.is_empty() => path.clone(),
+            None => format!("{folder}/{path}"),
+        };
+        let is = |p: &str| files.get(p).is_some_and(|f| Some(util::sha256(f).as_str()) == hash.as_str());
+        if !is(&place) && !(place == "Cargo.toml" && is("Cargo.toml.orig")) {
+            bail!("it is about another {place} than the one in the crate");
+        }
+    }
+    let functions = report["functions"].as_array().context("it has no `functions`")?;
+    let count = |key: &str, word: &str| functions.iter().filter(|f| f[key] == word).count();
+    Ok(Record {
+        report: util::sha256(bytes),
+        functions: functions.len(),
+        safe: count("safe", "yes"),
+        safe_if: count("safe", "yes, if"),
+        never_panics: count("panics", "never"),
+    })
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (kind, place) = (entry.file_type()?, to.join(entry.file_name()));
+        if kind.is_dir() {
+            if entry.file_name() != "target" && entry.file_name() != ".git" {
+                copy_dir(&entry.path(), &place)?;
+            }
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), place)?;
+        } else {
+            bail!("{} is a link", entry.path().display());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn features_need_what_they_name() {
+        let entry = |features: Value| {
+            let dep = |name: &str, kind: &str, optional: bool| json!({"name": name, "kind": kind, "optional": optional});
+            check_entry(&json!({
+                "deps": [dep("bumpalo", "dev", false), dep("serde", "normal", true), dep("rayon", "normal", true), dep("rayon", "dev", false), dep("always", "normal", false)],
+                "features": {"plain": []}, "features2": {"it": features, "hides": ["dep:serde"]},
+            }))
+        };
+        for ok in ["bumpalo/x", "dep:serde", "serde?/x", "serde/x", "rayon", "rayon?/x", "always/x", "plain", "hides"] {
+            entry(json!([ok])).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for bad in ["gone/x", "dep:gone", "gone?/x", "gone", "always", "dep:always", "always?/x", "bumpalo", "serde"] {
+            assert!(entry(json!([bad])).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn licences_and_paths() {
+        for ok in
+            ["MIT", "MIT OR Apache-2.0", "MIT/Apache-2.0", "GPL-3.0 OR MIT", "(MIT OR Apache-2.0) AND Unicode-3.0", "Apache-2.0 WITH LLVM-exception"]
+        {
+            check_license(ok).unwrap();
+        }
+        for bad in ["", "GPL-3.0", "MIT AND GPL-3.0", "Proprietary"] {
+            assert!(check_license(bad).is_err(), "{bad}");
+        }
+        assert_eq!(["a", "ab", "abc", "Slab"].map(index_path), ["1/a", "2/ab", "3/a/abc", "sl/ab/slab"]);
+    }
+}

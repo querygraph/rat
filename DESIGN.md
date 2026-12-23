@@ -1,0 +1,104 @@
+# The design of rat and the den
+
+## The recommendation
+
+One tool, one manifest, one lock file, one version of each package in a build, and a registry of static files under one
+signature. Then two things that only a verified language allows: contracts decide version numbers, and proofs are
+checked again for the exact versions that you use.
+
+## What others teach
+
+| From | Keep | Avoid |
+| --- | --- | --- |
+| opam | An index in Git with changes by pull request; a real solver; checks of what depends on a package | Upper bounds fixed by hand after the fact; switches with hidden state; archiving, which broke old pins |
+| cabal and Stack | Stackage's idea that versions should be known to work together | A global package store that broke projects; two tools and two manifests for one job |
+| sbt | Nothing in the package model | A build file that is a program: it is slow to load, and tools can't read or edit it |
+| Maven | A declarative manifest that any tool can read; releases that never change; names that mean one thing | "Nearest wins", which can pick an older version than a package needs; plugins with phases; verbose files |
+| Cargo | One command for everything; lock files by default; a sparse index over plain HTTP; yanking in place of deleting | Build scripts and macros that run anything on your machine; authors who guess at semver |
+| uv | Speed; PubGrub and its readable errors; a date limit on new releases | |
+| Go | Checksums that everyone can compare; few features | Major versions in import paths |
+| Elm | The tool computes the version number from the API | Types alone, since Elm has no contracts |
+| npm and pnpm | A cooldown before new releases; pnpm's strictness about undeclared packages | Install scripts; many copies of one package |
+| Nix | Builds from exact inputs, with no network | A language to learn before the first build |
+| TUF and Debian | Signed metadata with a serial number; files named by hash, so caches can't mix ages | TUF's many roles, for a registry with one keeper |
+
+Haskell's trouble wasn't the solver. It was that the project's state lived outside the project, and that two tools
+disagreed about what the project was. sbt's was that the description of a project was code. Maven lasted because a POM
+is data. So `rat.toml` is data, unknown keys are errors, everything is in the project, and there is no plugin.
+
+## The choices
+
+**One version of each package.** Rattle holds each crate name once in a build, so rat resolves to one version of each.
+PubGrub does this and explains a conflict in words.
+
+**Contracts decide the number.** For each public item, rat compares the signature, `requires`, `ensures`, marks such as
+`#[total]`, and the specs they use. A stronger `requires`, or any change to an `ensures` that rat can't show to be harmless, is
+breaking. An addition is minor. Proofs and private code are a patch. There is no way to override it: a wrong
+"breaking" costs a number, and a wrong "compatible" breaks other people's proofs.
+
+**Grants.** rat reads what a package may do from its source: `io`, `foreign`, `axioms`, and `unproved` if no proof is
+recorded. The project has to grant each, for indirect packages too. This is a report about source code. It isn't a sandbox.
+
+**The den is static.** `den.signed` holds a list and its Ed25519 signature. The list has the hash of each index, and an
+index has the hash of each archive. A client checks the signature, that the serial number never falls, that one number never
+has two lists, and that no release it knows has changed or gone. Everything that changes is read from `by-hash/`, so a
+cache with files of different ages shows an older den and never a broken one. Hosting costs a bucket.
+
+**Lock files don't name the den.** They hold hashes, so a mirror works with no change to the lock.
+
+**A cooldown.** `rat update` skips releases younger than 72 hours, because most hijacked releases are found soon. An
+exact version, or a package with nothing older, doesn't wait.
+
+**Proof in a container.** Sources stream in and results stream out. It has no network, no mounts and no capabilities. So
+it doesn't matter which folders Docker shares, or whether Docker is on this machine.
+
+**No scripts.** Rattle has none for packages, and rat adds none.
+
+## Roxified crates
+
+Rattle can't check every Rust crate. Rox rewrites one, and the den holds the copy. This is a core use of the den, and not
+an import feature:
+
+- A copy keeps the original's name and version, since Cargo's `[patch]` takes nothing else. So it is on a shelf of its own,
+  says `rox:` in every Rattle project, and its page says first that it isn't the author's crate.
+- The den keeps the original's checksum, each change with its reason, and Rox's report about these very files.
+- The shelf is a sparse Cargo registry. Rust projects use it with no rat at all.
+- "Rox checked it" and "rat proved it" are separate statements, and a copy with neither says "Not proved".
+- A copy never changes. A revision will need a shelf of its own.
+- Only copies with a permissive licence and the original's licence files are accepted.
+
+## The other two
+
+Both came first and both work. This is what their public clients and documents said on 23 December 2026. "None found" means
+that we searched them and found nothing; their servers may do more.
+
+| | rat | rattlebell (`f0d855f`) | rattlery (`5ff1a09`) |
+| --- | --- | --- | --- |
+| Contracts decide the version | enforced | none found | shown, not enforced |
+| Grants for each package | yes | none found | none found |
+| Signatures | one key for the den | its docs: "a version carries no signature" | transparency log with witnesses |
+| Theorems checked again after publishing | by the den's keeper, and by you | by the platform, on every version | yes |
+| Final verdict on a program | no | yes | not checked by us |
+| On a Mac | builds and proves, tested on an Intel Mac | its docs: no run of `bell check` shown yet | "Intel Macs are not supported" |
+| Registry | static files | a service | a service |
+| Rust crates changed for Rattle | yes | none found | none found |
+| Cargo can read it | the roxified shelf | it has an index in Cargo's form for its own packages | none found |
+| Accounts and publishing with no pull request | no | yes | yes |
+
+rattlebell is ahead on the final verdict: `bell check` runs Rattle's whole verified build. rat stops at the theorems.
+
+rattlery's log is the stronger answer to a dishonest registry: witnesses can catch one that shows different people
+different lists. rat catches it only for what one machine has already seen. That is the first thing to add if the den gets
+a second keeper.
+
+## What it can't do
+
+- `rat prove` checks theorems. It can't yet give Rattle's final verdict on an executable, because the prover image lacks
+  the theorems of `std`.
+- The comparison of contracts reads text. It doesn't prove that one contract implies another, so it calls some harmless
+  changes breaking, such as a renamed parameter.
+- Of the crates in Rattle's own repository, it can't read 11 of 1813, `core` among them. It refuses such a package.
+- A stale mirror looks like a quiet den. Only its date tells.
+- A proof is trusted to whoever is named: the publisher, the den, or you. Rattle isn't hardened against hostile source.
+- There are no workspaces, no dev dependencies and no `rat test`.
+- One Rattle version: the prover that rat was built with.

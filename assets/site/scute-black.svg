@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Scute" width="1024" height="1024">
+  <title>Scute</title>
+  <path fill="#000" fill-rule="evenodd" transform="translate(512 512) scale(4) translate(-128 -128)" d="M 30,110 Q 48,76 104,32 C 129,12 149,10 174,24 Q 201,39 229,69 Q 253,95 232,134 Q 211,175 163,221 Q 131,252 91,235 Q 57,220 30,193 C 9,172 11,146 30,110 Z M 131,62 C 128,87 111,123 86,128 C 70,131 62,118 69,104 C 78,86 103,71 131,62 Z"/>
+</svg>

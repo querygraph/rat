@@ -1,0 +1,291 @@
+//! The den's pages: plain HTML with no scripts, made from the same files that rat reads.
+use crate::count;
+use crate::den::{Folder, Index, Proof, Prover, Release, archive_path, best};
+use crate::rox::{self, Copy};
+use crate::util;
+use anyhow::Result;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn e(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// A logo in color, and in black for paper and screens without color.
+fn mark(name: &str, size: u32) -> String {
+    let img = |file: &str, class: &str| format!("<img class=\"{class}\" src=\"/assets/{file}.svg\" alt=\"\" width=\"{size}\" height=\"{size}\">");
+    img(name, "color") + &img(&format!("{name}-black"), "black")
+}
+
+/// A scute's button for its README and other pages: an image of what the den says now.
+fn button(index: &Index, top: &Release) -> String {
+    const WIDE: usize = 7;
+    let text = format!("{} {}", index.name, top.version);
+    let (word, color) = match (&top.yanked, &top.proof) {
+        (Some(_), _) => ("yanked", "#FF6933"),
+        (None, Some(_)) => ("proved", "#66cebf"),
+        (None, None) => ("not proved", "#fff0d1"),
+    };
+    let (first, second) = (text.chars().count() * WIDE, word.len() * WIDE);
+    let scute = include_str!("../assets/site/scute.svg").split_once(" d=\"").and_then(|(_, rest)| rest.split_once('"')).map_or("", |(path, _)| path);
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="32" viewBox="0 0 {width} 32" role="img" aria-label="{text}, {word}">
+  <title>{text}, {word}</title>
+  <rect width="{width}" height="32" rx="7" fill="#0b2130"/>
+  <path fill="#FFC153" fill-rule="evenodd" transform="translate(8 6) scale(.078)" d="{scute}"/>
+  <g font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12">
+    <text x="36" y="20" fill="#fff0d1" textLength="{first}">{text}</text>
+    <text x="{at}" y="20" fill="{color}" textLength="{second}">{word}</text>
+  </g>
+</svg>
+"##,
+        text = e(&text),
+        at = 36 + first + 12,
+        width = 36 + first + 12 + second + 12,
+    )
+}
+
+fn page(title: &str, about: &str, body: &str) -> String {
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+<meta name="description" content="{about}">
+<link rel="icon" href="/assets/rat.svg">
+<link rel="stylesheet" href="/assets/den.css">
+</head>
+<body>
+<header><a class="brand" href="/">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href="/#scutes">Scutes</a><a href="/#rox">Roxified</a><a href="https://rattle.fast/">{rattle}Rattle.fast</a></nav></header>
+<main>
+{body}
+</main>
+<footer>The den is static files under one signature. <a href="/den.json">den.json</a> · <a href="/den.signed">den.signed</a></footer>
+</body>
+</html>
+"#,
+        rat = mark("rat", 40),
+        rattle = mark("rattle", 24),
+        title = e(title),
+        about = e(about)
+    )
+}
+
+fn proof(proof: &Option<Proof>) -> String {
+    match proof {
+        Some(p) => {
+            let who = if p.by == Prover::Den { "the den" } else { "its publisher" };
+            format!("<span class=\"yes\">Proved by {who}</span> with Rattle <code>{}</code>", e(&p.rattle.chars().take(9).collect::<String>()))
+        }
+        None => "<span class=\"no\">Not proved</span>".to_string(),
+    }
+}
+
+fn caps(release: &Release) -> String {
+    let words: Vec<String> = release.caps.iter().map(|c| format!("<code>{c}</code>")).collect();
+    if words.is_empty() { "It asks for nothing.".into() } else { format!("Your project has to grant {}.", words.join(", ")) }
+}
+
+fn row(link: &str, icon: &str, name: &str, version: &str, about: &str, note: &str) -> String {
+    format!(
+        "<li><a href=\"{link}\">{icon}<strong>{}</strong> <small>{}</small></a><p>{}</p><p class=\"note\">{note}</p></li>\n",
+        e(name),
+        e(version),
+        e(about)
+    )
+}
+
+fn scute(index: &Index, users: &BTreeSet<String>) -> String {
+    let Some(top) = best(index).or(index.versions.last()) else { return String::new() };
+    let mut body = format!(
+        "<div class=\"top\"><div><h1>{}</h1>\n<p class=\"lead\">{}</p></div>\n<a class=\"scute\" href=\"/{}\">{}<span>Get<br>{}</span></a></div>\n<pre>rat add {}</pre>\n<p>{}. {}</p>\n",
+        e(&index.name),
+        e(&top.description),
+        archive_path(&index.name, &top.version),
+        mark("scute", 124),
+        e(&top.version.to_string()),
+        e(&index.name),
+        proof(&top.proof),
+        caps(top)
+    );
+    body += &format!("<dl><dt>Licence</dt><dd>{}</dd>", e(&top.license));
+    if top.repository.starts_with("https://") {
+        body += &format!("<dt>Source</dt><dd><a rel=\"nofollow\" href=\"{0}\">{0}</a></dd>", e(&top.repository));
+    }
+    let uses: Vec<String> = top.dependencies.iter().map(|(n, r)| format!("<code>{} {}</code>", e(n), e(&r.to_string()))).collect();
+    body += &format!("<dt>Uses</dt><dd>{}</dd>", if uses.is_empty() { "nothing".into() } else { uses.join(", ") });
+    let used: Vec<String> = users.iter().map(|n| format!("<a href=\"/p/{0}.html\">{0}</a>", e(n))).collect();
+    body += &format!(
+        "<dt>Used by</dt><dd>{}</dd></dl>\n<h2>Releases</h2>\n<ul class=\"releases\">\n",
+        if used.is_empty() { "nothing here yet".into() } else { used.join(", ") }
+    );
+    for r in index.versions.iter().rev() {
+        let yanked = r.yanked.as_ref().map_or(String::new(), |why| format!("<p class=\"no\">Yanked: {}</p>", e(why)));
+        body += &format!(
+            "<li><a href=\"/{}\"><strong>{}</strong></a> <small>{}</small><p>{}</p>{yanked}<p class=\"hash\">sha256 {}</p></li>\n",
+            archive_path(&index.name, &r.version),
+            e(&r.version.to_string()),
+            util::date(r.published),
+            proof(&r.proof),
+            e(&r.sha256)
+        );
+    }
+    let link = format!("https://den.rattle.fast/p/{}", e(&index.name));
+    body += &format!(
+        "</ul>\n<h2>Its button</h2>\n<p>For a README. It always shows what the den says now.</p>\n<p><img src=\"/p/{0}.svg\" alt=\"{0} in the den\"></p>\n<pre>[![{0}]({link}.svg)]({link}.html)</pre>",
+        e(&index.name)
+    );
+    body
+}
+
+fn copies(name: &str, list: &[&Copy]) -> String {
+    let mut body = format!("<p class=\"warn\">A changed copy. This isn’t the author’s crate.</p>\n<h1>{}</h1>\n", e(name));
+    for copy in list {
+        let o = &copy.origin;
+        let version = e(&copy.version.to_string());
+        body += &format!(
+            "<h2>{version}</h2>\n<p class=\"lead\">{}</p>\n<p>{}, for {} with the features {}.</p>\n",
+            e(&copy.description),
+            proof(&copy.proof),
+            e(&o.target),
+            if o.features.is_empty() { "off".into() } else { e(&o.features.join(", ")) }
+        );
+        if copy.removed() > 0 {
+            body += &format!("<p class=\"no\">Its API is smaller than the original’s: {} removed.</p>\n", count(copy.removed(), "item"));
+        }
+        if copy.has_build_script {
+            body += "<p class=\"no\">It has a build script, which Cargo runs and no proof covers.</p>\n";
+        }
+        if let Some(why) = &copy.yanked {
+            body += &format!("<p class=\"no\">Yanked: {}</p>\n", e(why));
+        }
+        for r in &copy.records {
+            body += &format!(
+                "<p>Rox read {} functions: {} are safe, {} are safe if the parts that it set aside are, and {} never panic. <a href=\"/rox/reports/{}.json\">Its report</a></p>\n",
+                r.functions,
+                r.safe,
+                r.safe_if,
+                r.never_panics,
+                e(&r.report)
+            );
+        }
+        body += &format!(
+            "<h3>With Cargo</h3>\n<pre># .cargo/config.toml\n[registries.den]\nindex = \"sparse+https://den.rattle.fast/rox/\"\n\n# Cargo.toml\n[patch.crates-io]\n{} = {{ registry = \"den\", version = \"={version}\" }}</pre>\n<h3>From Rattle</h3>\n<pre>rat add {} --rox</pre>\n",
+            e(name),
+            e(name)
+        );
+        body += &format!(
+            "<h3>What changed</h3>\n<p>Made by Rox {} from <a href=\"https://crates.io/crates/{}/{version}\">the original</a>.</p>\n<ul class=\"releases\">\n",
+            e(&o.rox),
+            e(name)
+        );
+        for change in &o.changes {
+            let what = match change.kind.as_str() {
+                "checked" => "Panics where the original has undefined behavior",
+                "default" => "Uses the trait’s own method",
+                "removed" => "Removed from the API",
+                _ => "Changed",
+            };
+            body += &format!("<li><strong>{what}</strong><p><code>{}</code></p><p class=\"note\">{}</p></li>\n", e(&change.place()), e(&change.why));
+        }
+        body += &format!("</ul>\n<p class=\"hash\">sha256 {}<br>original {}</p>\n", e(&copy.sha256), e(&o.original.checksum));
+    }
+    body
+}
+
+pub fn write(folder: &Folder) -> Result<usize> {
+    let mut indexes = vec![];
+    for name in folder.names()? {
+        indexes.extend(folder.index(&name)?);
+    }
+    let mut users: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for index in &indexes {
+        for name in best(index).into_iter().flat_map(|r| r.dependencies.keys()) {
+            users.entry(name.clone()).or_default().insert(index.name.clone());
+        }
+    }
+    let all = rox::copies(&folder.0)?;
+    let mut by_name: BTreeMap<&str, Vec<&Copy>> = BTreeMap::new();
+    for copy in &all {
+        by_name.entry(&copy.name).or_default().push(copy);
+    }
+    let mut pages = 1;
+    let (mut scutes, mut shelf) = (String::new(), String::new());
+    for index in &indexes {
+        if let Some(top) = best(index).or(index.versions.last()) {
+            scutes += &row(
+                &format!("/p/{}.html", e(&index.name)),
+                &mark("scute", 44),
+                &index.name,
+                &top.version.to_string(),
+                &top.description,
+                &proof(&top.proof),
+            );
+            let html = page(
+                &format!("{} · den.rattle.fast", index.name),
+                &top.description,
+                &scute(index, users.get(&index.name).unwrap_or(&BTreeSet::new())),
+            );
+            util::write(&folder.0.join(format!("p/{}.html", index.name)), html.as_bytes())?;
+            util::write(&folder.0.join(format!("p/{}.svg", index.name)), button(index, top).as_bytes())?;
+            pages += 1;
+        }
+    }
+    for (name, list) in &mut by_name {
+        list.sort_by(|a, b| b.version.cmp(&a.version));
+        let changes = count(list[0].origin.changes.len(), "change");
+        shelf += &row(
+            &format!("/c/{}.html", e(name)),
+            &mark("crate", 44),
+            name,
+            &list[0].version.to_string(),
+            &list[0].description,
+            &format!("{changes} · {}", proof(&list[0].proof)),
+        );
+        let html =
+            page(&format!("Roxified {name} · den.rattle.fast"), &format!("A changed copy of {name} that Rattle can check"), &copies(name, list));
+        util::write(&folder.0.join(format!("c/{name}.html")), html.as_bytes())?;
+        pages += 1;
+    }
+    let empty = "<li><p>Nothing yet.</p></li>";
+    let body = format!(
+        r#"<h1>The den</h1>
+<p class="lead">Packages for Rattle, and Rust crates changed so that Rattle can check them. A release here can’t change, and its number has to fit what its contracts say.</p>
+<pre>cargo install --git https://github.com/querygraph/rat
+rat new hello --bin && cd hello && rat run</pre>
+<section id="scutes"><h2>{}Scutes</h2>
+<p>A scute is a Rattle package, named for the plates of a snake’s armor.</p>
+<ul class="list">
+{}</ul></section>
+<section id="rox"><h2>{}Roxified crates</h2>
+<p>Each is a copy of a published Rust crate that <a href="https://github.com/querygraph/rox">Rox</a> changed. It keeps its name and version, so that Cargo can put it in place of the original.</p>
+<ul class="list">
+{}</ul></section>"#,
+        mark("scutes", 44),
+        if scutes.is_empty() { empty } else { &scutes },
+        mark("crate", 44),
+        if shelf.is_empty() { empty } else { &shelf }
+    );
+    util::write(&folder.0.join("index.html"), page("den.rattle.fast", "The package registry for Rattle", &body).as_bytes())?;
+    let assets: [(&str, &[u8]); 14] = [
+        ("den.css", include_bytes!("../assets/den.css")),
+        ("crate.svg", include_bytes!("../assets/site/crate.svg")),
+        ("crate-black.svg", include_bytes!("../assets/site/crate-black.svg")),
+        ("rat.svg", include_bytes!("../assets/site/rat.svg")),
+        ("rat-black.svg", include_bytes!("../assets/site/rat-black.svg")),
+        ("rattle.svg", include_bytes!("../assets/site/rattle.svg")),
+        ("rattle-black.svg", include_bytes!("../assets/site/rattle-black.svg")),
+        ("scute.svg", include_bytes!("../assets/site/scute.svg")),
+        ("scute-black.svg", include_bytes!("../assets/site/scute-black.svg")),
+        ("scutes.svg", include_bytes!("../assets/site/scutes.svg")),
+        ("scutes-black.svg", include_bytes!("../assets/site/scutes-black.svg")),
+        ("fraunces.woff2", include_bytes!("../assets/site/fraunces.woff2")),
+        ("dm-sans.woff2", include_bytes!("../assets/site/dm-sans.woff2")),
+        ("plex-mono.woff2", include_bytes!("../assets/site/plex-mono.woff2")),
+    ];
+    for (name, bytes) in assets {
+        util::write(&folder.0.join("assets").join(name), bytes)?;
+    }
+    Ok(pages)
+}

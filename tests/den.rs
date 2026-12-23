@@ -1,0 +1,421 @@
+//! Whole runs of `rat` against a den in a folder or behind HTTP. None of these needs Docker.
+use serde_json::Value;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct World {
+    dir: tempfile::TempDir,
+    key: String,
+}
+
+const DAY: u64 = 86400;
+
+impl World {
+    fn new() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("den/index")).unwrap();
+        let mut world = World { dir, key: String::new() };
+        world.key = world.ok(".", &["den", "keygen", "den.key"]).lines().next().unwrap().to_string();
+        world
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.dir.path().join(path)
+    }
+
+    fn rat_at(&self, den: &str, dir: &str, args: &[&str]) -> (bool, String) {
+        let done = Command::new(env!("CARGO_BIN_EXE_rat"))
+            .args(args)
+            .current_dir(self.at(dir))
+            .env("RAT_DEN", den)
+            .env("RAT_DEN_KEY", &self.key)
+            .env("RAT_CACHE", self.at("cache"))
+            .env_remove("CI")
+            .output()
+            .unwrap();
+        (done.status.success(), String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr))
+    }
+
+    fn rat(&self, dir: &str, args: &[&str]) -> (bool, String) {
+        self.rat_at(self.at("den").to_str().unwrap(), dir, args)
+    }
+
+    #[track_caller]
+    fn ok(&self, dir: &str, args: &[&str]) -> String {
+        let (good, said) = self.rat(dir, args);
+        assert!(good, "rat {args:?}\n{said}");
+        said
+    }
+
+    #[track_caller]
+    fn fails(&self, dir: &str, args: &[&str], why: &str) -> String {
+        let (good, said) = self.rat(dir, args);
+        assert!(!good && said.contains(why), "rat {args:?} should say `{why}`\n{said}");
+        said
+    }
+
+    fn package(&self, name: &str, version: &str, source: &str, dependencies: &str) {
+        let text = format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"About {name}\"\nlicense = \"MIT\"\n\n[dependencies]\n{dependencies}\n"
+        );
+        for (path, text) in [("rat.toml", text.as_str()), ("src/lib.rt", source), ("LICENSE", "MIT")] {
+            let path = self.at(name).join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+    }
+
+    /// Publish with no proof, as if so many days ago, and sign.
+    #[track_caller]
+    fn publish(&self, name: &str, version: &str, source: &str, dependencies: &str, days: u64) {
+        self.package(name, version, source, dependencies);
+        self.ok(name, &["publish", "--to", "../den", "--unproved"]);
+        self.edit(name, |index| {
+            let last = index["versions"].as_array_mut().unwrap().iter_mut().find(|r| r["version"] == version).unwrap();
+            last["published"] = (last["published"].as_u64().unwrap() - days * DAY).into();
+        });
+        self.sign();
+    }
+
+    fn sign(&self) {
+        self.ok(".", &["den", "sign", "den", "--key", "den.key"]);
+    }
+
+    fn edit(&self, name: &str, change: impl FnOnce(&mut Value)) {
+        let path = self.at(&format!("den/index/{name}.json"));
+        let mut index: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        change(&mut index);
+        std::fs::write(path, serde_json::to_vec_pretty(&index).unwrap()).unwrap();
+    }
+
+    fn lock(&self, name: &str) -> String {
+        std::fs::read_to_string(self.at(name).join("rat.lock")).unwrap()
+    }
+}
+
+const F: &str = "pub fn f(n: u8) -> u8 { n }";
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        if entry.path().is_dir() {
+            copy(&entry.path(), &to.join(entry.file_name()))
+        } else {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).map(|_| ()).unwrap()
+        }
+    }
+}
+
+#[test]
+fn a_number_has_to_fit_its_contracts() {
+    let w = World::new();
+    w.publish("json", "1.0.0", F, "", 30);
+    let stricter = "pub fn f(n: u8) -> u8 requires { n < 9 } { n }";
+    w.package("json", "1.0.1", stricter, "");
+    w.fails("json", &["publish", "--to", "../den", "--unproved"], "at least 2.0.0");
+    let said = w.ok("json", &["bump"]);
+    assert!(said.contains("callers now have to show") && said.contains("1.0.0 → 2.0.0"), "{said}");
+    w.ok("json", &["publish", "--to", "../den", "--unproved"]);
+    w.fails("json", &["publish", "--to", "../den", "--unproved"], "a release never changes");
+    // A fix to an old line is held to that line.
+    w.package("json", "1.0.1", &format!("{F} fn helper() {{}}"), "");
+    w.ok("json", &["publish", "--to", "../den", "--unproved"]);
+    w.sign();
+    let said = w.ok("json", &["diff", "json", "1.0.0", "2.0.0"]);
+    assert!(said.contains("breaks  f"), "{said}");
+}
+
+#[test]
+fn one_version_of_each_and_a_clear_reason() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    w.publish("base", "1.1.0", &format!("{F} pub fn g() {{}}"), "", 20);
+    w.publish("base", "2.0.0", "pub fn g() {}", "", 10);
+    w.publish("left", "1.0.0", F, "base = \"1\"\n[grants]\nbase = [\"io\", \"unproved\"]", 9);
+    w.publish("right", "1.0.0", F, "base = \"2\"\n[grants]\nbase = [\"io\", \"unproved\"]", 9);
+    // Both together leave no choice for `base`, though each alone would do.
+    granted(&w, &["base", "left"], "left = \"1\"\nbase = \"*\"");
+    w.ok("app", &["lock"]);
+    assert!(w.lock("app").contains("version = \"1.1.0\""));
+    granted(&w, &["base", "right"], "right = \"1\"\nbase = \"*\"");
+    w.ok("app", &["lock"]);
+    assert!(w.lock("app").contains("version = \"2.0.0\""));
+}
+
+#[test]
+fn grants_reach_all_the_way_down() {
+    let w = World::new();
+    w.publish("base", "1.0.0", "#[unconfined] pub fn f() {}", "", 30);
+    w.publish("left", "1.0.0", F, "base = \"1\"\n[grants]\nbase = [\"io\", \"unproved\"]", 9);
+    w.publish("right", "1.0.0", F, "base = \">=1, <3\"\n[grants]\nbase = [\"io\", \"unproved\"]", 9);
+    w.package("app", "0.1.0", F, "");
+    let said = w.fails("app", &["add", "left", "--grant", "unproved"], "which left uses");
+    assert!(said.contains("rat grant base io unproved") && said.contains("rat.toml is unchanged"), "{said}");
+    assert!(!w.at("app/rat.lock").exists());
+    let path = w.at("app/rat.toml");
+    let text = std::fs::read_to_string(&path).unwrap() + "\n[grants]\nbase = [\"io\", \"unproved\"]\n";
+    std::fs::write(&path, text).unwrap();
+    w.ok("app", &["add", "left", "right", "--grant", "unproved"]);
+    let said = w.ok("app", &["tree"]);
+    assert!(said.contains("base 1.0.0  [io, unproved]"), "{said}");
+    assert_eq!(w.ok("app", &["why", "base"]).lines().count(), 2);
+    w.ok("app", &["vendor"]);
+    assert!(w.at("app/vendor/base/src/lib.rt").exists());
+}
+
+fn granted(w: &World, names: &[&str], dependencies: &str) {
+    w.package("app", "0.1.0", F, dependencies);
+    let grants: String = names.iter().map(|n| format!("{n} = [\"unproved\"]\n")).collect();
+    let path = w.at("app/rat.toml");
+    let text = std::fs::read_to_string(&path).unwrap() + "\n[grants]\n" + &grants;
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn conflicts_are_explained() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    w.publish("base", "2.0.0", "pub fn g() {}", "", 20);
+    w.publish("left", "1.0.0", F, "base = \"1\"\n[grants]\nbase = [\"io\", \"unproved\"]", 9);
+    w.publish("right", "1.0.0", F, "base = \"2\"\n[grants]\nbase = [\"io\", \"unproved\"]", 9);
+    granted(&w, &["base", "left", "right"], "left = \"1\"\nright = \"1\"");
+    let said = w.fails("app", &["lock"], "no set of versions fits");
+    assert!(said.contains("left") && said.contains("right") && said.contains("base") && !said.contains("-0"), "{said}");
+    granted(&w, &["base", "left"], "left = \"1\"\nnowhere = \"1\"");
+    w.fails("app", &["lock"], "The den has no package `nowhere`");
+}
+
+#[test]
+fn updates_wait_and_locks_hold() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    granted(&w, &["base"], "base = \"1\"");
+    w.ok("app", &["lock"]);
+    let locked = w.lock("app");
+    w.publish("base", "1.0.1", &format!("{F} fn g() {{}}"), "", 10);
+    w.ok("app", &["lock", "--check"]);
+    assert_eq!(w.lock("app"), locked, "a new release alone moves nothing");
+    w.publish("base", "1.0.2", &format!("{F} fn h() {{}}"), "", 1);
+    let said = w.ok("app", &["update"]);
+    assert!(said.contains("base 1.0.0 → 1.0.1") && said.contains("1.0.2 is 24 h old"), "{said}");
+    // Yanked: nobody new gets it, and those who have it keep it, and are told.
+    w.ok(".", &["den", "yank", "den", "base", "1.0.1", "it panics"]);
+    w.sign();
+    w.fails("app", &["audit"], "1 release yanked");
+    w.ok("app", &["lock", "--check"]);
+    w.ok("app", &["update", "base"]);
+    assert!(w.lock("app").contains("version = \"1.0.0\""));
+    // A change to rat.toml needs a new lock, which --check won't write.
+    let text = std::fs::read_to_string(w.at("app/rat.toml")).unwrap().replace("base = \"1\"", "base = \"=1.0.2\"");
+    std::fs::write(w.at("app/rat.toml"), text).unwrap();
+    w.fails("app", &["lock", "--check"], "doesn't fit");
+    w.ok("app", &["lock"]);
+    assert!(w.lock("app").contains("version = \"1.0.2\""), "an exact version is a choice, so it doesn't wait");
+    w.ok("app", &["--offline", "lock"]);
+}
+
+#[test]
+fn a_new_package_does_not_wait() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 0);
+    w.package("app", "0.1.0", F, "");
+    w.ok("app", &["add", "base", "--grant", "unproved"]);
+}
+
+#[test]
+fn a_den_that_lies_is_refused() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    w.publish("other", "1.0.0", F, "", 30);
+    granted(&w, &["base", "other"], "base = \"1\"");
+    w.ok("app", &["lock"]);
+    copy(&w.at("den"), &w.at("before"));
+
+    // An index that nobody signed.
+    let root: Value = serde_json::from_slice(&std::fs::read(w.at("den/den.json")).unwrap()).unwrap();
+    let signed = format!("den/by-hash/{}", root["packages"]["other"]["index"].as_str().unwrap());
+    let good = std::fs::read_to_string(w.at(&signed)).unwrap();
+    std::fs::write(w.at(&signed), good.replace("MIT", "evil")).unwrap();
+    w.fails(".", &["den", "check", "den"], "was changed");
+    let add = ["add", "other@1", "--grant", "unproved"];
+    w.fails("app", &add, "isn't the one that the den signed");
+    std::fs::write(w.at(&signed), good).unwrap();
+
+    // Another archive under the same name.
+    std::fs::copy(w.at("den/pkg/base/1.0.0.tar.gz"), w.at("den/pkg/other/1.0.0.tar.gz")).unwrap();
+    w.fails("app", &add, "isn't what was signed or locked");
+    w.fails(".", &["den", "check", "den"], "isn't the one that its index names");
+    std::fs::copy(w.at("before/pkg/other/1.0.0.tar.gz"), w.at("den/pkg/other/1.0.0.tar.gz")).unwrap();
+    w.ok("app", &add);
+
+    // An old list in place of a new one.
+    w.publish("third", "1.0.0", F, "", 1);
+    w.ok("app", &["search", "third"]);
+    for file in ["den.json", "den.signed"] {
+        std::fs::copy(w.at("den").join(file), w.at(&format!("new-{file}"))).unwrap();
+        std::fs::copy(w.at("before").join(file), w.at("den").join(file)).unwrap();
+    }
+    w.fails("app", &["search", "base"], "went back in time");
+
+    // A key that isn't the den's.
+    w.ok(".", &["den", "keygen", "evil.key"]);
+    std::fs::remove_file(w.at("den/den.json")).unwrap();
+    w.ok(".", &["den", "sign", "den", "--key", "evil.key"]);
+    w.fails("app", &["search", "base"], "isn't signed with this den's key");
+    for file in ["den.json", "den.signed"] {
+        std::fs::copy(w.at(&format!("new-{file}")), w.at("den").join(file)).unwrap();
+    }
+    w.ok("app", &["search", "base"]);
+}
+
+#[test]
+fn even_the_keeper_cannot_rewrite_history() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    granted(&w, &["base"], "base = \"1\"");
+    w.ok("app", &["lock"]);
+    copy(&w.at("den"), &w.at("before"));
+    // The same number with other content, properly signed.
+    let mut other = World::new();
+    std::fs::copy(w.at("den.key"), other.at("den.key")).unwrap();
+    other.key = w.key.clone();
+    other.publish("base", "1.0.0", "pub fn f(n: u8) -> u8 { 0 }", "", 30);
+    std::fs::remove_dir_all(w.at("den")).unwrap();
+    copy(&other.at("den"), &w.at("den"));
+    w.fails("app", &["update"], "two different lists");
+    w.publish("later", "1.0.0", F, "", 1);
+    w.fails("app", &["update"], "changed after it was published");
+    w.fails(".", &["den", "check", "den", "--base", "before"], "changed after it was published");
+}
+
+#[test]
+fn names_and_paths() {
+    let w = World::new();
+    w.publish("file_path", "1.0.0", F, "", 30);
+    w.package("filepath", "1.0.0", F, "");
+    w.fails("filepath", &["publish", "--to", "../den", "--unproved"], "looks too much like `file_path`");
+    w.package("near", "1.0.0", F, "");
+    w.package("app", "0.1.0", F, "");
+    w.ok("app/src", &["add", "near", "--path", "../../near"]);
+    assert!(std::fs::read_to_string(w.at("app/rat.toml")).unwrap().contains("path = \"../near\""));
+    w.fails("app", &["publish", "--to", "../den", "--unproved"], "has only a path");
+    w.ok("app", &["add", "near@1", "--path", "../near"]);
+    w.fails("app", &["publish", "--to", "../den", "--unproved"], "Publish that first");
+    w.ok("near", &["publish", "--to", "../den", "--unproved"]);
+    w.ok("app", &["publish", "--to", "../den", "--unproved"]);
+    let index = std::fs::read_to_string(w.at("den/index/app.json")).unwrap();
+    assert!(index.contains("\"near\": \"^1\""), "{index}");
+}
+
+#[test]
+fn git_commits() {
+    let w = World::new();
+    w.package("near", "1.2.0", F, "");
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(w.at("near"))
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8(done.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "one"]);
+    let rev = git(&["rev-parse", "HEAD"]);
+    std::fs::write(w.at("near/src/lib.rt"), "pub fn changed() {}").unwrap();
+    w.package("app", "0.1.0", F, "");
+    let url = format!("file://{}", w.at("near").display());
+    w.fails("app", &["add", "near", "--git", &url, "--rev", "main"], "whole commit id");
+    w.ok("app", &["add", "near", "--git", &url, "--rev", &rev, "--grant", "unproved"]);
+    w.ok("app", &["vendor"]);
+    assert_eq!(std::fs::read_to_string(w.at("app/vendor/near/src/lib.rt")).unwrap(), F);
+}
+
+/// Serve a folder for as long as the test runs.
+fn serve(folder: PathBuf) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut request = [0; 4096];
+            let n = stream.read(&mut request).unwrap_or(0);
+            let line = String::from_utf8_lossy(&request[..n]).into_owned();
+            let path = line.split(' ').nth(1).unwrap_or("/").trim_start_matches('/').to_string();
+            let (status, body) = std::fs::read(folder.join(path)).map_or(("404 Not Found", vec![]), |b| ("200 OK", b));
+            let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    url
+}
+
+#[test]
+fn over_http() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    let url = serve(w.at("den"));
+    w.package("app", "0.1.0", F, "");
+    let (good, said) = w.rat_at(&url, "app", &["add", "base", "--grant", "unproved"]);
+    assert!(good, "{said}");
+    let (good, said) = w.rat_at("http://den.example.com", "app", &["search"]);
+    assert!(!good && said.contains("isn't https"), "{said}");
+}
+
+/// A cache may hold an old root beside new files. Readers then see the old den, whole.
+#[test]
+fn an_old_root_beside_new_files() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    let old = std::fs::read(w.at("den/den.signed")).unwrap();
+    w.publish("base", "1.1.0", &format!("{F} pub fn g() {{}}"), "", 20);
+    std::fs::write(w.at("den/den.signed"), old).unwrap();
+    granted(&w, &["base"], "base = \"1\"");
+    w.ok("app", &["lock"]);
+    assert!(w.lock("app").contains("version = \"1.0.0\""));
+}
+
+/// Cargo ignores a version whose features name a dependency that the index leaves out, even one for tests only.
+#[test]
+fn cargo_takes_a_feature_of_a_dev_dependency() {
+    let w = World::new();
+    let write = |path: &str, text: &str| {
+        std::fs::create_dir_all(w.at(path).parent().unwrap()).unwrap();
+        std::fs::write(w.at(path), text).unwrap();
+    };
+    write(
+        "some/Cargo.toml",
+        "[package]\nname = \"some-crate\"\nversion = \"1.2.0\"\nedition = \"2021\"\nlicense = \"MIT\"\n\n[dev-dependencies]\nbumpalo = \"3\"\n\n[features]\nnightly = [\"bumpalo/allocator_api\"]\n",
+    );
+    write("some/src/lib.rs", "");
+    write("some/LICENSE", "MIT");
+    write("some/ROXIFIED.md", "# A changed copy\n");
+    let origin = serde_json::json!({
+        "format": "roxified-1", "rox": "0.1.0", "rattle": "0", "prover": "0", "features": [], "target": "x86_64-unknown-linux-gnu",
+        "original": {"name": "some-crate", "version": "1.2.0", "source": "registry+https://github.com/rust-lang/crates.io-index", "checksum": "a".repeat(64)},
+        "changes": [{"file": "src/lib.rs", "line": 1, "kind": "checked", "item": null, "why": "x"}],
+    });
+    write("some/roxified.json", &origin.to_string());
+    let url = serve(w.at("den"));
+    w.ok(".", &["den", "rox", "den", "some", "--unproved", "--url", &url]);
+    w.ok(".", &["den", "check", "den"]);
+    write(
+        "user/Cargo.toml",
+        "[package]\nname = \"user\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nsome-crate = { version = \"1\", registry = \"den\" }\n",
+    );
+    write("user/src/lib.rs", "");
+    write("user/.cargo/config.toml", &format!("[registries.den]\nindex = \"sparse+{url}/rox/\"\n"));
+    let done = Command::new("cargo").arg("check").current_dir(w.at("user")).env("CARGO_HOME", w.at("cargo")).output().unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+
+    // The check sees an entry that Cargo would ignore.
+    let entry = w.at("den/rox/so/me/some-crate");
+    let mut line: Value = serde_json::from_slice(&std::fs::read(&entry).unwrap()).unwrap();
+    line["deps"] = serde_json::json!([]);
+    std::fs::write(&entry, format!("{line}\n")).unwrap();
+    w.fails(".", &["den", "check", "den"], "which its index entry doesn't explain");
+}
