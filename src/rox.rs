@@ -718,7 +718,7 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         license: word("license"),
         edition: word("edition"),
         has_build_script: of_kind("custom-build").is_some(),
-        unsafe_code: Some(has_unsafe(&files)),
+        unsafe_code: Some(has_unsafe(&files, &root)),
         unfit: None,
         yanked: None,
         name: name.clone(),
@@ -830,29 +830,29 @@ pub const LIKE_RATTLE: &str = "overflow-checks = true\ndebug-assertions = true\n
 /// Whether a word that lets code go wrong is anywhere but in a comment of its own line. It also sees them in strings.
 /// Exported names can clash with another function's, so they count too. A source can read any other file with `include!`
 /// or `#[path]`, and then every file counts.
-fn has_unsafe(files: &Files) -> bool {
+fn has_unsafe(files: &Files, root: &str) -> bool {
     let aside = |p: &str| ["tests/", "benches/", "examples/"].iter().any(|d| p.starts_with(d)) || p.ends_with(".md") || p == "build.rs";
-    let has = |bytes: &[u8], words: &[&str]| {
+    let has = |bytes: &[u8]| {
         let text = String::from_utf8_lossy(bytes);
         let code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
-        code.flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_')).any(|w| words.contains(&w))
+        let mut words = code.flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_'));
+        words.any(|w| ["unsafe", "no_mangle", "export_name", "link_section"].contains(&w))
     };
-    let far = files.iter().any(|(p, b)| !aside(p) && has(b, &["include", "path"]) && reads_aside(b));
-    files.iter().any(|(p, b)| (far || !aside(p)) && has(b, &["unsafe", "no_mangle", "export_name", "link_section"]))
-}
-
-/// Whether this source names a file of a folder that isn't part of the library, or one that isn't Rust.
-fn reads_aside(source: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(source);
-    let squeezed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    squeezed.contains("include!") || squeezed.contains("path=")
+    let reads_more = |bytes: &[u8]| {
+        let squeezed: String = String::from_utf8_lossy(bytes).chars().filter(|c| !c.is_whitespace()).collect();
+        squeezed.contains("include!") || squeezed.contains("path=\"") || squeezed.contains("path=r")
+    };
+    // Cargo's own files have such words too, and aren't sources.
+    let source = |p: &str| !aside(p) && !p.starts_with("Cargo.");
+    let far = aside(root) || files.iter().any(|(p, b)| source(p) && reads_more(b));
+    files.iter().any(|(p, b)| (far || !aside(p)) && has(b))
 }
 
 /// Look at each copy on a shelf. Some were put there before anybody looked, or when rat saw less.
 pub fn look_for_unsafe(folder: &Folder) -> Result<()> {
     for mut copy in copies(&folder.0)?.into_iter().filter(|c| c.unsafe_code != Some(true)) {
         let bytes = util::read(&folder.0.join("rox").join(archive_path(&copy.name, &copy.version, &copy.sha256)))?;
-        let now = Some(has_unsafe(&unpack(&bytes, &copy.name, &copy.version)?));
+        let now = Some(has_unsafe(&unpack(&bytes, &copy.name, &copy.version)?, &copy.root));
         if copy.unsafe_code != now {
             copy.unsafe_code = now;
             util::write(&folder.0.join("rox").join(copy.path()), &pretty(&copy)?)?;
@@ -984,7 +984,7 @@ mod tests {
 
     #[test]
     fn unsafe_code_is_never_missed() {
-        let has = |path: &str, text: &str| has_unsafe(&Files::from([(path.to_string(), text.as_bytes().to_vec())]));
+        let has = |path: &str, text: &str| has_unsafe(&Files::from([(path.to_string(), text.as_bytes().to_vec())]), "src/lib.rs");
         assert!(has("src/lib.rs", "fn f() { let s = \"//\"; unsafe { g(s) } }"));
         assert!(has("src/a.rs", "let q = '\"'; unsafe{}"));
         assert!(has("src/table.in", "unsafe fn f() {}"));
@@ -992,9 +992,17 @@ mod tests {
         assert!(!has("tests/a.rs", "unsafe {}") && !has("README.md", "unsafe"));
         assert!(has("src/lib.rs", "#[no_mangle]\npub extern \"C\" fn malloc() {}"));
         let two = |lib: &str, path: &str| {
-            has_unsafe(&Files::from([("src/lib.rs".to_string(), lib.as_bytes().to_vec()), (path.to_string(), b"unsafe {}".to_vec())]))
+            has_unsafe(
+                &Files::from([
+                    ("src/lib.rs".to_string(), lib.as_bytes().to_vec()),
+                    (path.to_string(), b"unsafe {}".to_vec()),
+                    ("Cargo.toml".into(), b"include = []\npath = \"src/lib.rs\"".to_vec()),
+                ]),
+                "src/lib.rs",
+            )
         };
         assert!(two("include! [\"../README.md\"];", "README.md") && two("#[path = \"../tests/a.rs\"]\nmod a;", "tests/a.rs"));
+        assert!(has_unsafe(&Files::from([("tests/lib.rs".to_string(), b"unsafe {}".to_vec())]), "tests/lib.rs"));
         assert!(!two("use std::path::Path;", "tests/a.rs") && !two("#![doc = include_str!(\"../README.md\")]", "README.md"));
     }
 
