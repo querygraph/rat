@@ -393,6 +393,12 @@ mod tests {
         std::fs::write(&at, env!("SAID")).unwrap();
         assert_eq!(std::fs::read_to_string(&at).unwrap(), "it's $HOME");
     }
+    fn file_of(size: u64) {
+        let file = std::fs::File::create(format!("{}/y", std::env::var("TEST_TMPDIR").unwrap())).unwrap();
+        file.set_len(size).unwrap();
+    }
+    #[test] fn large() { file_of(1 << 30) }
+    #[test] fn too_large() { file_of(3 << 30) }
     #[test] fn forges() { assert!(std::fs::write("/rat/work/forged", "x").is_err()); }
     #[test] #[should_panic(expected = "too big")] fn says() { panic!("it is too big"); }
     #[test] #[should_panic(expected = "too big")] fn says_else() { panic!("small"); }
@@ -410,6 +416,8 @@ mod tests {
     for line in [
         "✗ tests::forever: it took more than 2 s",
         "✓ tests::forges",
+        "✓ tests::large\n",
+        "✗ tests::too_large: it made a file larger than 2 GB\n",
         "✓ tests::has_a_folder",
         "✓ tests::says\n",
         "✗ tests::says_else: it panicked without the message `too big`",

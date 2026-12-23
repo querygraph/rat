@@ -13,7 +13,7 @@ An early preview. The format of `rat.toml`, `rat.lock` and a den may still chang
 - `build`, `run`, `test` and `prove`, with Rattle in a container that has no network.
 - `bump` and `diff` compare contracts, so that a version number says what changed.
 - `clean` clears old proofs from the container's disk.
-- Each test has an empty folder of its own, named in `TEST_TMPDIR` as with Bazel. `env` in `rat.toml` sets what `env!` finds.
+- Each test has an empty folder of its own, named in `TEST_TMPDIR` as with Bazel, for files of up to 2 GB. `env` in `rat.toml` sets what `env!` finds.
 
 **The den**
 - A Rox report that turns out wrong can be withdrawn, with the reason. It stays on record, and its counts are no longer used.

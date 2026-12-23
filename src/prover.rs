@@ -413,7 +413,7 @@ fn run_tests(container: &str, id: &str, krate: &str, list: &str, asked: &Asked, 
     }
     // As nobody, so a test can't touch the prover, its results or what is built. The output comes back in hexadecimal.
     let script = format!(
-        "t=$(mktemp -d /tmp/rat-XXXXXX); trap 'rm -rf \"$t\"' EXIT; cat > \"$t/ids\"; ulimit -c 0; ulimit -f 40960; mkdir \"$t/now\"; cd \"$t/now\"
+        "t=$(mktemp -d /tmp/rat-XXXXXX); trap 'rm -rf \"$t\"' EXIT; cat > \"$t/ids\"; ulimit -c 0; ulimit -f 4194304; mkdir \"$t/now\"; cd \"$t/now\"
 cat > \"$t/one\" <<'END'
 # BusyBox has no finer clock. This one counts hundredths of a second.
 clock() {{ read up rest < /proc/uptime; echo \"${{up%.*}}${{up#*.}}\"; }}
@@ -426,6 +426,7 @@ for h in plain with_io; do
 done
 hex() {{ head -c 100000 $1 | od -An -v -tx1 | tr -d ' \\n'; }}
 {{ echo \"$2 $s $(( ($(clock) - from) * 10 )) .$(hex $o.out) .$(hex $o.err)\"; }} > $o.said
+rm -rf \"$TEST_TMPDIR\" $o.out $o.err
 END
 xargs -r -n1 -P{jobs} sh \"$t/one\" \"$t\" < \"$t/ids\" || true
 cat \"$t\"/*.said",
@@ -450,6 +451,8 @@ cat \"$t\"/*.said",
                     format!("it took more than {} s", asked.seconds)
                 }
                 (_, "132") => "it panicked".into(),
+                // The limit above, in blocks of 512 bytes.
+                (_, "153") => "it made a file larger than 2 GB".into(),
                 (_, "133") => "it ran out of stack or memory".into(),
                 (_, other) => format!("it ended with status {other}"),
             };
@@ -457,7 +460,7 @@ cat \"$t\"/*.said",
             test.seconds = millis.parse::<f64>().unwrap_or(0.0) / 1000.0;
             test.output = String::from_utf8_lossy(&[out, err].concat()).into_owned();
             // `timeout` names the signal that ended it, and `why` says that better.
-            for signal in ["Illegal instruction", "Terminated", "Killed", "Trace/breakpoint trap"] {
+            for signal in ["Illegal instruction", "Terminated", "Killed", "Trace/breakpoint trap", "File size limit exceeded"] {
                 if let Some(rest) = test.output.trim_end().strip_suffix(signal) {
                     test.output = rest.to_string();
                 }
