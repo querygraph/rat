@@ -52,6 +52,11 @@ exact version, or a package with nothing older, doesn't wait.
 **Proof in a container.** Sources stream in and results stream out. It has no network, no mounts and no capabilities. So
 it doesn't matter which folders Docker shares, or whether Docker is on this machine.
 
+**Bazel builds what rat chose.** Rattle's build is in Bazel, so rat works with it and doesn't compete. rat picks versions, checks
+contracts and grants, and writes the lock. One generated file, `rat.bzl`, lets Bazel read that lock. The other way is
+to put each package in a Bazel registry and to list it again in MODULE.bazel. Then two resolvers choose versions, with
+different rules, and they can disagree: that was the trouble with cabal and Stack.
+
 **No scripts.** Rattle has none for packages, and rat adds none.
 
 ## Roxified crates
@@ -78,14 +83,15 @@ that we searched them and found nothing; their servers may do more.
 | Grants for each package | yes | none found | none found |
 | Signatures | one key for the den | its docs: "a version carries no signature" | transparency log with witnesses |
 | Theorems checked again after publishing | by the den's keeper, and by you | by the platform, on every version | yes |
-| Final verdict on a program | no | yes | not checked by us |
+| Final verdict on a program | with Bazel, from the same lock | yes | not checked by us |
 | On a Mac | builds and proves, tested on an Intel Mac | its docs: no run of `bell check` shown yet | "Intel Macs are not supported" |
 | Registry | static files | a service | a service |
 | Rust crates changed for Rattle | yes | none found | none found |
 | Cargo can read it | the roxified shelf | it has an index in Cargo's form for its own packages | none found |
 | Accounts and publishing with no pull request | no | yes | yes |
 
-rattlebell is ahead on the final verdict: `bell check` runs Rattle's whole verified build. rat stops at the theorems.
+rattlebell is ahead on the final verdict: `bell check` runs Rattle's whole verified build. `rat prove` stops at the theorems, and leaves the verdict to Bazel. rattlery works with Bazel too, through a
+registry of Bazel modules.
 
 rattlery's log is the stronger answer to a dishonest registry: witnesses can catch one that shows different people
 different lists. rat catches it only for what one machine has already seen. That is the first thing to add if the den gets
@@ -93,8 +99,11 @@ a second keeper.
 
 ## What it can't do
 
-- `rat prove` checks theorems. It can't yet give Rattle's final verdict on an executable, because the prover image lacks
+- `rat prove` checks theorems. Rattle's final verdict on an executable takes Bazel on Linux, because the prover image lacks
   the theorems of `std`.
+- Bazel builds what the lock says. It doesn't look at `[grants]`, so CI has to run `rat lock --check`.
+- The compiler that Bazel gets is a download, checked by its hash. Whoever wants to trust only its source can build
+  Rattle and leave out the flag in `.bazelrc`.
 - The comparison of contracts reads text. It doesn't prove that one contract implies another, so it calls some harmless
   changes breaking, such as a renamed parameter.
 - Of the crates in Rattle's own repository, it can't read 11 of 1813, `core` among them. It refuses such a package.

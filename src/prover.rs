@@ -146,6 +146,14 @@ fn import() -> Result<()> {
 /// Have the container up. Only the first time takes long.
 pub fn start() -> Result<()> {
     let name = container();
+    if has_library(&name)? {
+        return Ok(());
+    }
+    // One rat at a time sets it up. The others wait here, and then find it done.
+    let home = std::env::var("HOME").unwrap_or_default();
+    let place = std::env::temp_dir().join(format!("{name}-{}.lock", &util::sha256(home.as_bytes())[..8]));
+    let lock = std::fs::File::create(&place).with_context(|| format!("can't write {}", place.display()))?;
+    lock.lock()?;
     let asked = docker(&["container", "inspect", "--format", "{{.State.Running}}", &name], None)?;
     if asked.status.success() && String::from_utf8_lossy(&asked.stdout).trim() == "true" {
         return ready(&name);
@@ -191,9 +199,14 @@ fn processors() -> Result<usize> {
     Ok(String::from_utf8_lossy(&asked.stdout).trim().parse().unwrap_or(2))
 }
 
-fn ready(name: &str) -> Result<()> {
+/// Whether the container runs, with the library whole.
+fn has_library(name: &str) -> Result<bool> {
     let has = docker(&["exec", name, "cat", "/rat/library.sha256"], None)?;
-    if has.status.success() && util::is_sha256(LIBRARY.trim()) && String::from_utf8_lossy(&has.stdout).trim() == LIBRARY.trim() {
+    Ok(has.status.success() && util::is_sha256(LIBRARY.trim()) && String::from_utf8_lossy(&has.stdout).trim() == LIBRARY.trim())
+}
+
+fn ready(name: &str) -> Result<()> {
+    if has_library(name)? {
         return Ok(());
     }
     let files = library()?;

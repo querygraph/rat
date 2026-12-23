@@ -30,7 +30,29 @@ A Rattle package is called a *scute*. [DESIGN.md](DESIGN.md) says why rat works 
   release, and rat notices if a den goes back in time or rewrites a release that this machine has seen.
 - **Proofs are checked against the exact versions in rat.lock**, not against the ones the author had.
 
-`rat prove` means that Rattle accepts every theorem of these packages. It doesn't make a verified executable.
+`rat prove` means that Rattle accepts every theorem of these packages. For a verified executable, use Bazel.
+
+## Bazel
+
+Rattle's own rules are for Bazel. `rat bazel` sets a project up for them once:
+
+```
+rat bazel
+bazel build //:app      # x86-64 Linux with AVX2, 16 GB of memory
+```
+
+Bazel then reads `rat.lock` by itself. It downloads the archives that the lock names, checks their hashes, and builds
+every package with `rattle_library`. So `rat add` is all that a new dependency takes, there is no second list to keep, and
+a build machine doesn't need rat. In your own rules, use
+
+```starlark
+load("@scutes//:defs.bzl", "DEPS")      # all that rat.toml lists, with std
+deps = ["@scutes//:counter"]            # or one of them
+```
+
+It also gets Rattle's compiler, which takes hours to build from source: the same one that `rat prove` uses. The first build checks
+Rattle's logic and library, and that takes a while. A project that has Rattle in its MODULE.bazel keeps its own, and
+`--rattle PATH` uses a checkout. In CI, run `rat lock --check` and `rat bazel --check` too: Bazel doesn't read `[grants]`.
 
 ## rat.toml
 
@@ -87,6 +109,7 @@ slab = { registry = "den", version = "=0.4.12" }
 
 ```
 cargo test
+tests/bazel.sh target/release/rat /tmp/try                       # needs Linux and Bazel
 cargo test --test prover -- --ignored                            # needs Docker, crates.io and ROXIFIED_SLAB
 RATTLE_HOME=../rattle/rattle cargo test upstream -- --ignored    # reads every crate in a Rattle checkout
 ```
