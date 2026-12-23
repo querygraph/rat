@@ -270,8 +270,11 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
         if util::sha256(&bytes) != copy.sha256 {
             bail!("the archive of roxified {} {} isn't the one that it names", copy.name, copy.version);
         }
-        rox::unpack(&bytes, &copy.name, &copy.version)?;
+        let files = rox::unpack(&bytes, &copy.name, &copy.version)?;
         copy.check()?;
+        if rox::is_macro(&files)? != copy.is_macro {
+            bail!("{} {} doesn't say rightly whether it is a procedural macro", copy.name, copy.version);
+        }
         rox::check_listed(&folder.0, &copy).with_context(|| format!("Cargo can't use roxified {} {}", copy.name, copy.shown()))?;
         for record in &copy.records {
             if util::sha256(&util::read(&folder.0.join(format!("rox/reports/{}.json", record.report)))?) != record.report {

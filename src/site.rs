@@ -182,6 +182,7 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
         let shelf = rox::shelf_of(copy.revision);
         let registry = if copy.revision == 1 { "den".into() } else { format!("den-r{}", copy.revision) };
         let from_rattle = match &copy.unfit {
+            Some(_) if copy.is_macro => "<p class=\"no\">It is a procedural macro, so it is for Cargo only.</p>".into(),
             Some(why) => format!("<p class=\"no\">Not yet: Rattle can’t compile it, so it is for Cargo only. It says: {}</p>", e(why)),
             None => format!("<pre>rat add {} --rox</pre>", e(name)),
         };
@@ -189,7 +190,7 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
             "<h2>{}</h2>\n<p class=\"lead\">{}</p>\n<p>{}{} with the features {}.</p>\n",
             e(&copy.shown()),
             e(&copy.description),
-            proof(&copy.best_proof().cloned()),
+            if copy.is_macro { "<span class=\"no\">Runs while building, not proved</span>".into() } else { proof(&copy.best_proof().cloned()) },
             if copy.as_published() { ",".into() } else { format!(", for {}", e(&o.target)) },
             {
                 let mut sets: Vec<&Vec<String>> = copy.proved_with().collect();
@@ -200,6 +201,9 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
                 words.collect::<Vec<String>>().join("; or with ")
             }
         );
+        if copy.is_macro {
+            body += "<p class=\"no\">This is a procedural macro. The compiler runs it on your machine while it builds, with all that you may do yourself. Nothing is proved or checked about it, or about the code that it writes.</p>\n";
+        }
         if copy.best_proof().is_some_and(|p| p.covers_code == Some(false)) {
             body += "<p>Rattle accepts it, but with these features it has no code of its own on x86-64 Linux: it is only for other systems, or it only passes on other crates’ code or macros. So this says nothing about the rest of its code.</p>\n";
         } else if copy.best_proof().is_some() {
@@ -295,7 +299,7 @@ fn checked(record: &rox::Record) -> String {
 }
 
 /// The crates by what is known about them, with links to each group.
-fn groups(shelves: &[(usize, String); 3]) -> String {
+fn groups(shelves: &[(usize, String); 4]) -> String {
     let about = [
         (
             "proved",
@@ -308,6 +312,11 @@ fn groups(shelves: &[(usize, String); 3]) -> String {
             "Rattle can’t prove these yet. Rox checked their functions one by one. “Safe if” means only if the parts that Rox set aside are safe too, and nobody checked those. The settings for unsafe code count here as well.",
         ),
         ("nothing", "Nothing to prove", "These have no code of their own on Linux: only macros, or code for other systems."),
+        (
+            "macros",
+            "Runs while building, not proved",
+            "Procedural macros that Rox changed. The compiler runs them on your machine while it builds, and they write code for it. Nothing is proved or checked about them, and no count of proved crates has them. Each page lists what was changed.",
+        ),
     ];
     let (mut links, mut lists) = (vec![], String::new());
     for ((id, title, text), (many, rows)) in about.into_iter().zip(shelves).filter(|(_, (many, _))| *many > 0) {
@@ -356,7 +365,8 @@ pub fn status(folder: &Folder) -> Result<()> {
         "updated": root.as_ref().map_or(0, |r| r.time),
         "scutes": live.len(),
         "scutes_proved": live.iter().filter(|(_, r)| r.proof.as_ref().is_some_and(|p| p.covers_code != Some(false))).count(),
-        "crates": newest.len(),
+        "crates": newest.values().filter(|c| !c.is_macro).count(),
+        "macros": newest.values().filter(|c| c.is_macro).count(),
         "crates_proved": newest.values().filter(|c| c.best_proof().is_some_and(|p| p.covers_code != Some(false))).count(),
         "latest": latest.iter().take(6).map(shown).collect::<Vec<_>>(),
         "most_used": most.iter().take(6).map(shown).collect::<Vec<_>>(),
@@ -383,8 +393,8 @@ pub fn write(folder: &Folder) -> Result<usize> {
     }
     let mut pages = 1;
     let mut scutes = String::new();
-    // Proved, not proved, and with nothing to prove.
-    let mut shelves: [(usize, String); 3] = Default::default();
+    // Proved, not proved, with nothing to prove, and macros.
+    let mut shelves: [(usize, String); 4] = Default::default();
     for index in &indexes {
         if let Some(top) = best(index).or(index.versions.last()) {
             scutes += &row(
@@ -413,6 +423,7 @@ pub fn write(folder: &Folder) -> Result<usize> {
         let (at, known) = match top.best_proof() {
             Some(p) if p.covers_code == Some(false) => (2, String::new()),
             Some(_) => (0, String::new()),
+            None if top.is_macro => (3, String::new()),
             None => (1, top.standing().last().map(checked).unwrap_or_default()),
         };
         shelves[at].0 += 1;
@@ -488,7 +499,7 @@ mod tests {
 
     #[test]
     fn crates_are_grouped_by_what_is_known() {
-        let shelves = [(2, "<li>a</li><li>b</li>".to_string()), (0, String::new()), (1, "<li>c</li>".to_string())];
+        let shelves = [(2, "<li>a</li><li>b</li>".to_string()), (0, String::new()), (1, "<li>c</li>".to_string()), (0, String::new())];
         let html = groups(&shelves);
         assert!(html.contains("<a href=\"#proved\">Proved</a> <small>2</small>") && html.contains("id=\"nothing\""));
         assert!(!html.contains("Not proved"));

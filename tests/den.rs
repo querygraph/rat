@@ -769,6 +769,49 @@ fn a_workspace_has_one_lock_file() {
 }
 
 /// A published copy never changes, so a better one stands beside it, and a project moves to it when it says so.
+/// It runs while Cargo builds, and never counts as proved.
+#[test]
+fn a_procedural_macro() {
+    let w = World::new();
+    let write = |path: &str, text: &str| {
+        std::fs::create_dir_all(w.at(path).parent().unwrap()).unwrap();
+        std::fs::write(w.at(path), text).unwrap();
+    };
+    let lib = "use proc_macro::TokenStream;\n#[proc_macro]\npub fn same(it: TokenStream) -> TokenStream { it }\n";
+    let toml = "[package]\nname = \"some-macro\"\nversion = \"1.2.0\"\nedition = \"2021\"\nlicense = \"MIT\"\n\n[lib]\nproc-macro = true\n";
+    let sum = original::pack(&w.at("some.crate"), "some-macro-1.2.0", &[("src/lib.rs", lib), ("Cargo.toml", toml), ("LICENSE", "MIT")]);
+    for (path, text) in [("Cargo.toml", toml), ("src/lib.rs", lib), ("LICENSE", "MIT"), ("ROXIFIED.md", "# A changed copy\n")] {
+        write(&format!("some/{path}"), text);
+    }
+    let origin = serde_json::json!({
+        "format": "roxified-1", "rox": "0.2.0", "rattle": "0", "prover": "0", "features": [], "target": "x86_64-unknown-linux-gnu",
+        "original": {"name": "some-macro", "version": "1.2.0", "source": "registry+https://github.com/rust-lang/crates.io-index", "checksum": sum},
+        "changes": [{"file": "src/lib.rs", "line": 1, "kind": "checked", "item": null, "why": "no <unsafe> code"}],
+    });
+    write("some/roxified.json", &origin.to_string());
+    write("report.json", "{}");
+    let base = ["den", "rox", "den", "some", "--original", "some.crate"];
+    w.fails(".", &base, "can have no proof and no report");
+    w.fails(".", &[&base[..], &["--unproved", "--report", "report.json"]].concat(), "can have no proof and no report");
+    let said = w.ok(".", &[&base[..], &["--unproved"]].concat());
+    assert!(said.contains("runs while building, not proved"), "{said}");
+    w.sign();
+    w.ok(".", &["den", "check", "den"]);
+    w.ok(".", &["den", "site", "den"]);
+    let home = std::fs::read_to_string(w.at("den/index.html")).unwrap();
+    assert!(home.contains("id=\"macros\"") && !home.contains("id=\"proved\"") && !home.contains("id=\"unproved\""), "{home}");
+    let page = std::fs::read_to_string(w.at("den/c/some-macro.html")).unwrap();
+    assert!(page.contains("Runs while building, not proved") && page.contains("no &lt;unsafe&gt; code") && !page.contains("rat add"), "{page}");
+    let status: Value = serde_json::from_str(&std::fs::read_to_string(w.at("den/status.json")).unwrap()).unwrap();
+    assert_eq!((status["crates"].as_u64(), status["crates_proved"].as_u64(), status["macros"].as_u64()), (Some(0), Some(0), Some(1)));
+
+    // It can't pass for another crate.
+    let place = w.at("den/rox/copies/some-macro/1.2.0.json");
+    let text = std::fs::read_to_string(&place).unwrap();
+    std::fs::write(&place, text.replace("\"is_macro\": true,", "")).unwrap();
+    w.fails(".", &["den", "check", "den"], "whether it is a procedural macro");
+}
+
 #[test]
 fn a_better_copy() {
     let w = World::new();

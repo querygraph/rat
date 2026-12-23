@@ -100,6 +100,9 @@ pub struct Copy {
     pub edition: String,
     pub root: String,
     pub has_build_script: bool,
+    /// A procedural macro, which the compiler runs while it builds. Nothing can be proved about what that does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_macro: bool,
     /// Whether it has `unsafe` code. Then a proof counts only for builds like Rattle's: see `LIKE_RATTLE`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsafe_code: Option<bool>,
@@ -210,6 +213,9 @@ impl Copy {
         if self.as_published() != same || same != o.changes.is_empty() || (same && self.records.is_empty() && self.best_proof().is_none()) {
             bail!("{} {} doesn't say rightly whether it was changed", self.name, self.version);
         }
+        if self.is_macro && (same || self.best_proof().is_some() || !self.records.is_empty()) {
+            bail!("{} {} is a procedural macro, so it can only be a changed copy, with no proof and no report", self.name, self.version);
+        }
         if self.proved_apart.as_ref().is_some_and(|p| p.covers_code != Some(true) || p.also.is_empty() || p.also.contains(&o.features)) {
             bail!("{} {} doesn't say rightly which features it was proved with", self.name, self.version);
         }
@@ -241,6 +247,7 @@ impl Copy {
     /// In a word. Rattle also accepts a crate that has no code of its own on Linux, and that proves nothing.
     pub fn status(&self) -> &'static str {
         match self.best_proof() {
+            None if self.is_macro => "runs while building, not proved",
             None => "not proved",
             Some(p) if p.covers_code == Some(false) => "with nothing to prove on Linux",
             Some(_) => "proved",
@@ -257,6 +264,7 @@ impl Copy {
         };
         if later.path() != self.path()
             || later.sha256 != self.sha256
+            || later.is_macro != self.is_macro
             || later.origin.features != self.origin.features
             || later.dependencies != self.dependencies
             || !self.records.iter().all(|r| later.records.iter().any(|l| same(r, l)))
@@ -304,6 +312,14 @@ fn index_path(name: &str) -> String {
         3 => format!("3/{}/{name}", &name[..1]),
         _ => format!("{}/{}/{name}", &name[..2], &name[2..4]),
     }
+}
+
+/// Whether the crate's own manifest makes it a procedural macro. That is what Cargo goes by.
+pub fn is_macro(files: &Files) -> Result<bool> {
+    let text = files.get("Cargo.toml").context("the crate has no Cargo.toml")?;
+    let manifest: toml::Table = toml::from_str(std::str::from_utf8(text)?)?;
+    let lib = manifest.get("lib").and_then(|l| l.as_table());
+    Ok(lib.is_some_and(|l| ["proc-macro", "proc_macro"].iter().any(|k| l.get(*k).and_then(|v| v.as_bool()) == Some(true))))
 }
 
 /// Read a .crate, whose files are all in NAME-VERSION/.
@@ -621,7 +637,14 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     }
     let targets = package["targets"].as_array().cloned().unwrap_or_default();
     let of_kind = |kind: &str| targets.iter().find(|t| t["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == kind)));
-    let lib = of_kind("lib").context("it has no library, or is a procedural macro")?;
+    let is_macro = of_kind("proc-macro").is_some();
+    let lib = of_kind("lib").or(of_kind("proc-macro")).context("it has no library")?;
+    if is_macro && as_is {
+        bail!("it is a procedural macro. Nothing is proved or checked about those, so the den has only the ones that were changed.");
+    }
+    if is_macro && (!given.unproved || !given.reports.is_empty()) {
+        bail!("it is a procedural macro, which runs while Cargo builds, so it can have no proof and no report. --unproved shelves it, and says so.");
+    }
     let real = place.canonicalize()?;
     let source = Path::new(lib["src_path"].as_str().unwrap_or_default());
     let root = source.strip_prefix(&real).or_else(|_| source.strip_prefix(&place)).context("its library is outside its folder")?;
@@ -765,6 +788,7 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         license: word("license"),
         edition: word("edition"),
         has_build_script: of_kind("custom-build").is_some(),
+        is_macro,
         unsafe_code: Some(has_unsafe(&files, &root)),
         unfit: None,
         yanked: None,
@@ -787,7 +811,9 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
             "it has a build script, which can change what Cargo compiles, so a proof might be about other code. --unproved shelves it, and says so."
         );
     }
-    if given.unproved {
+    if is_macro {
+        copy.unfit = Some("it is a procedural macro".into());
+    } else if given.unproved {
         if copy.proof.is_none() && !given.untried {
             copy.unfit = unfit(folder, &copy, files.clone())?;
         }

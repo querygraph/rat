@@ -305,7 +305,7 @@ fn remarks(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)]) -> Vec<String> {
     if fits(copy, used) && !below.is_empty() {
         all.push(format!("proved on top of {}, which this project doesn't have as it was then", below.join(" and ")));
     }
-    if copy.status() != "proved" && !about(copy, used) {
+    if !copy.is_macro && copy.status() != "proved" && !about(copy, used) {
         // The newest report says the most, and an old one is about the features that the copy has.
         let read = copy.standing().last().map(|r| r.features.as_ref().unwrap_or(&copy.origin.features));
         let read = read.or(copy.proved_with().next()).unwrap_or(&copy.origin.features);
@@ -332,6 +332,8 @@ fn told(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)], like: bool) -> Valu
         "nothing to prove"
     } else if copy.status() == "proved" {
         "proved otherwise"
+    } else if copy.is_macro {
+        copy.status()
     } else {
         "not proved"
     };
@@ -363,7 +365,8 @@ fn show(chosen: &[(&Used, &Copy)]) {
             println!("{title}\n  {}\n", these.iter().map(|(_, c)| named(c)).collect::<Vec<_>>().join(", "));
         }
     };
-    let (empty, rest): (Vec<_>, Vec<_>) = chosen.iter().partition(|(u, c)| about(c, u) && !fits(c, u));
+    let (macros, others): (Vec<_>, Vec<_>) = chosen.iter().partition(|(_, c)| c.is_macro);
+    let (empty, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(|(u, c)| about(c, u) && !fits(c, u));
     let (proved, unproved): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(_, c)| c.status() == "proved");
     let (plain, special): (Vec<_>, Vec<_>) = proved.into_iter().partition(|(u, c)| remarks(c, u, chosen).is_empty());
     list("Proved as published, with this project's features:", plain);
@@ -375,6 +378,13 @@ fn show(chosen: &[(&Used, &Copy)]) {
         println!();
     }
     list("With nothing to prove on Linux:", empty);
+    if !macros.is_empty() {
+        println!("Procedural macros that were changed. They run while Cargo builds, and nothing is proved about them:");
+        for (used, copy) in macros {
+            println!("  {:wide$}  {}", named(copy), remarks(copy, used, chosen).join("; "));
+        }
+        println!();
+    }
     if !unproved.is_empty() {
         println!("Not proved. Rox found this many of their functions safe (* if the parts that it set aside are, which nobody checked):");
         for (used, copy) in unproved {
