@@ -786,3 +786,27 @@ fn a_better_copy() {
     std::fs::copy(w.at("den/rox/r2/copies/some-crate/1.2.0.json"), w.at("den/rox/copies/some-crate/1.2.0.json")).unwrap();
     w.fails(".", &["den", "check", "den"], "is about some-crate 1.2.0 (revision 2)");
 }
+
+#[test]
+fn circles_and_empty_workspaces() {
+    let w = World::new();
+    w.ok(".", &["new", "work", "--workspace"]);
+    for words in [&["test"][..], &["build"], &["prove"], &["run"], &["publish", "--to", "../den"]] {
+        w.fails("work", words, "this workspace has no packages");
+    }
+    w.fails("work", &["new", "more", "--workspace"], "one can't hold another");
+    w.ok("work", &["new", "x"]);
+    std::fs::create_dir_all(w.at("work/deep/y")).unwrap();
+    w.ok("work/deep/y", &["init"]);
+    assert!(std::fs::read_to_string(w.at("work/rat.toml")).unwrap().contains("members = [\"x\", \"deep/y\"]"));
+    std::fs::create_dir_all(w.at("work/deep/y/src")).unwrap();
+    std::fs::write(w.at("work/deep/y/src/lib.rt"), F).unwrap();
+    w.ok("work", &["add", "-p", "y", "x"]);
+    w.fails("work", &["add", "-p", "x", "--dev", "y"], "x's tests → y → x. Move those tests");
+    w.fails("work", &["add", "-p", "x", "y"], "depend on each other");
+    assert!(!std::fs::read_to_string(w.at("work/x/rat.toml")).unwrap().contains("y ="));
+    // The same with no workspace, where the way back is a path.
+    w.package("one", "0.1.0", F, "");
+    w.package("two", "0.1.0", F, "one = { path = \"../one\" }");
+    w.fails("one", &["add", "--dev", "two", "--path", "../two"], "one's tests → two → one");
+}

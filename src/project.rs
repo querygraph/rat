@@ -301,6 +301,14 @@ impl Project {
         self.chosen.iter().map(|&i| &self.members[i]).collect()
     }
 
+    /// Those that a command is about, for a command that would do nothing without any.
+    pub fn some(&self) -> Result<Vec<&Member>> {
+        if self.chosen.is_empty() {
+            self.one()?;
+        }
+        Ok(self.chosen())
+    }
+
     /// The one package that a command is about.
     pub fn one(&self) -> Result<&Member> {
         match self.chosen[..] {
@@ -558,12 +566,40 @@ impl Project {
                 lock.dev_dependencies = keys(&member.manifest.dev_dependencies);
             }
         }
+        self.check_circles(&lock)?;
         self.check_grants(&lock)?;
         if old.as_ref() != Some(&lock) {
             let text = format!("# rat writes this file. Commit it, and don't edit it.\n{}", toml::to_string(&lock)?);
             util::write(&self.home.join(LOCK), text.as_bytes())?;
         }
         Ok(lock)
+    }
+
+    /// Nothing that a member or its tests use may use that member.
+    fn check_circles(&self, lock: &Lock) -> Result<()> {
+        for member in &self.members {
+            let name = member.name().to_string();
+            for (tests, first) in [(false, keys(&member.manifest.dependencies)), (true, keys(&member.manifest.dev_dependencies))] {
+                // Each package that is reached, with the way to it.
+                let mut ways: Vec<Vec<String>> = first.into_iter().map(|n| vec![n]).collect();
+                let mut next = 0;
+                while let Some(way) = ways.get(next).cloned() {
+                    next += 1;
+                    let at = &way[way.len() - 1];
+                    if *at == name {
+                        let whose = if tests { format!("{name}{TESTS}") } else { name };
+                        let more = if tests { " Move those tests into a package of their own." } else { "" };
+                        bail!("these packages depend on each other: {whose} → {}.{more}", way.join(" → "));
+                    }
+                    for used in lock.packages.iter().filter(|p| p.name == *at).flat_map(|p| &p.dependencies) {
+                        if !ways.iter().any(|w| w.last() == Some(used)) {
+                            ways.push([&way[..], std::slice::from_ref(used)].concat());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A package from elsewhere does only what this project lets it.

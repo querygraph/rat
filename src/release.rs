@@ -110,8 +110,11 @@ fn lookalike(a: &str, b: &str) -> bool {
 }
 
 pub fn publish(project: &Project, folder: &Folder, unproved: bool) -> Result<()> {
+    if !folder.0.join("index").is_dir() {
+        bail!("{} isn't a den: it has no index folder. `mkdir -p {}/index` starts one.", folder.0.display(), folder.0.display());
+    }
+    let chosen = project.some()?;
     let lock = project.settle(Mode::Usual, &[])?;
-    let chosen = project.chosen();
     if let [member] = chosen[..] {
         return publish_one(project, &lock, member, folder, unproved);
     }
@@ -135,9 +138,6 @@ pub fn publish(project: &Project, folder: &Folder, unproved: bool) -> Result<()>
 }
 
 fn publish_one(project: &Project, lock: &Lock, member: &Member, folder: &Folder, unproved: bool) -> Result<()> {
-    if !folder.0.join("index").is_dir() {
-        bail!("{} isn't a den: it has no index folder. `mkdir -p {}/index` starts one.", folder.0.display(), folder.0.display());
-    }
     let own = member.own()?;
     let package = &own.manifest.package;
     if package.description.trim().is_empty() || package.license.trim().is_empty() {

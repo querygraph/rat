@@ -324,7 +324,7 @@ fn go(cli: Cli) -> Result<()> {
         Cmd::Why { name } => why(&open()?, &name),
         Cmd::Build { locked } => {
             let project = open()?;
-            for member in project.chosen() {
+            for member in project.some()? {
                 let (bytes, is_program) = compile(&project, member, mode(locked))?;
                 if is_program {
                     let place = member.dir.join(".rat").join(member.name());
@@ -343,7 +343,7 @@ fn go(cli: Cli) -> Result<()> {
         Cmd::Run { locked, args } => {
             let project = open()?;
             let mut programs = vec![];
-            for member in project.chosen() {
+            for member in project.some()? {
                 if member.own()?.is_program() {
                     programs.push(member);
                 }
@@ -377,6 +377,9 @@ fn go(cli: Cli) -> Result<()> {
             for unit in &units {
                 pack::write_to(&unit.files, &vendor.join(unit.krate()))?;
                 println!("vendor/{}  {}", unit.krate(), unit.manifest.package.version);
+            }
+            if units.is_empty() {
+                println!("This project uses no other package");
             }
             Ok(())
         }
@@ -519,18 +522,15 @@ fn new(name: &str, bin: bool, workspace: bool) -> Result<()> {
     }
     let here = std::env::current_dir()?;
     if workspace {
+        if let Some((home, ..)) = project::workspace_above(&here)? {
+            bail!("{} is a workspace, and one can't hold another", home.display());
+        }
         util::write(&dir.join(manifest::FILE), b"[workspace]\nmembers = []\n")?;
         util::write(&dir.join(".gitignore"), b".rat/\n")?;
         println!("Made the workspace {name}. Try: cd {name} && rat new NAME");
         return Ok(());
     }
-    let around = project::workspace_above(&here)?;
-    if let Some((home, ..)) = &around {
-        let taken = Project::open(true, &[]).is_ok_and(|p| p.members.iter().any(|m| m.name() == name));
-        if taken {
-            bail!("the workspace in {} has a package called `{name}`", home.display());
-        }
-    }
+    let around = free_name(&here, name)?;
     util::write(&dir.join(manifest::FILE), start(name).as_bytes())?;
     util::write(&dir.join("proofs/Lib.antt"), project::TACTIC.as_bytes())?;
     util::write(&dir.join(".gitignore"), b"/.rat/\n")?;
@@ -540,18 +540,39 @@ fn new(name: &str, bin: bool, workspace: bool) -> Result<()> {
         let source = "/// The next number, if there is one.\n#[total]\npub fn next(n: u8) -> u8\n    requires { n < 255 }\n    ensures { result ≡ n + 1 }\n{\n    n + 1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn after_one() {\n        assert!(super::next(1) == 2);\n    }\n}\n";
         util::write(&dir.join("src/lib.rt"), source.as_bytes())?;
     }
-    if let Some((home, folders, _)) = around {
-        // The workspace lists it, unless a `FOLDER/*` does already.
-        let inside = here.strip_prefix(&home).unwrap_or(Path::new("")).join(name).to_string_lossy().into_owned();
-        if !folders.contains(&inside) && !project::workspace_above(&here.join(name))?.is_some_and(|w| w.1.contains(&inside)) {
-            edit_file(&home, |doc| {
-                let members = doc["workspace"]["members"].as_array_mut().context("`members` isn't a list")?;
-                members.push(inside.as_str());
-                Ok(())
-            })?;
+    join(around, &here.join(name))?;
+    println!("Made {name}. Try: cd {name} && rat {}", if bin { "run" } else { "prove" });
+    Ok(())
+}
+
+type Workspace = (PathBuf, BTreeSet<String>, manifest::Shared);
+
+/// The workspace that a new package here would be in, if it has no package of this name.
+fn free_name(here: &Path, name: &str) -> Result<Option<Workspace>> {
+    let around = project::workspace_above(here)?;
+    if let Some((home, folders, _)) = &around {
+        for folder in folders {
+            if manifest::load(&home.join(folder))?.package.name == name {
+                bail!("the workspace in {} has a package called `{name}`, in {folder}", home.display());
+            }
         }
     }
-    println!("Made {name}. Try: cd {name} && rat {}", if bin { "run" } else { "prove" });
+    Ok(around)
+}
+
+/// Have the workspace list a new package, unless a `FOLDER/*` does already.
+fn join(around: Option<Workspace>, dir: &Path) -> Result<()> {
+    let Some((home, ..)) = around else { return Ok(()) };
+    let inside = dir.strip_prefix(&home)?.to_string_lossy().into_owned();
+    if project::workspace_above(dir)?.is_some_and(|w| w.1.contains(&inside)) {
+        return Ok(());
+    }
+    edit_file(&home, |doc| {
+        let members = doc["workspace"]["members"].as_array_mut().context("`members` isn't a list")?;
+        members.push(inside.as_str());
+        Ok(())
+    })?;
+    println!("Listed {inside} in {}", home.join(manifest::FILE).display());
     Ok(())
 }
 
@@ -567,7 +588,9 @@ fn init(name: Option<String>) -> Result<()> {
     let folder = here.file_name().map(|n| n.to_string_lossy().to_lowercase().replace('-', "_")).unwrap_or_default();
     let name = name.unwrap_or(folder);
     manifest::check_name(&name).context("give a name: rat init NAME")?;
+    let around = free_name(&here, &name)?;
     util::write(&here.join(manifest::FILE), start(&name).as_bytes())?;
+    join(around, &here)?;
     println!("Made rat.toml for `{name}`");
     Ok(())
 }
@@ -766,7 +789,7 @@ fn write_program(place: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn prove(project: &Project, mode: Mode, as_json: bool) -> Result<()> {
-    let units = project.units(&project.settle(mode, &[])?, &project.chosen(), false)?;
+    let units = project.units(&project.settle(mode, &[])?, &project.some()?, false)?;
     prover::start()?;
     let started = std::time::Instant::now();
     let verdicts = prover::prove(&units.iter().collect::<Vec<_>>())?;
@@ -801,11 +824,12 @@ fn show_verdicts(verdicts: &[prover::Verdict], units: &[project::Unit]) {
 }
 
 fn test(project: &Project, mode: Mode, asked: &prover::Asked, prove: bool, as_json: bool) -> Result<()> {
+    let members = project.some()?;
     let lock = project.settle(mode, &[])?;
     prover::start()?;
     let started = std::time::Instant::now();
     let (mut passed, mut failed, mut ignored, mut unproved, mut list) = (0, 0, 0, 0, vec![]);
-    for member in project.chosen() {
+    for member in members {
         let mut units = project.units(&lock, &[member], true)?;
         let version = &member.manifest.package.version;
         let tests = prover::test(&units.iter().collect::<Vec<_>>(), asked)?;
