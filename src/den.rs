@@ -38,7 +38,7 @@ impl Root {
     /// The files that can change, and that rat reads, each with its hash.
     pub fn files(&self) -> Vec<(String, &str)> {
         let indexes = self.packages.iter().map(|(name, p)| (format!("index/{name}.json"), p.index.as_str()));
-        let copies = self.rox.iter().filter(|(p, _)| p.starts_with("copies/")).map(|(p, h)| (format!("rox/{p}"), h.as_str()));
+        let copies = self.rox.iter().filter(|(p, _)| rox::record_path(p).is_some()).map(|(p, h)| (format!("rox/{p}"), h.as_str()));
         indexes.chain(copies).collect()
     }
 }
@@ -78,6 +78,9 @@ pub struct Proof {
     pub by: Prover,
     pub rattle: String,
     pub with: BTreeMap<String, Version>,
+    /// Which copies of the roxified ones, where that isn't the first.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub revisions: BTreeMap<String, u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -114,6 +117,31 @@ pub struct Client {
     state: PathBuf,
     offline: bool,
     root: Option<Root>,
+    pub taste: Taste,
+}
+
+/// Which copy to take if the den has more than one of the same version.
+#[derive(Default)]
+pub struct Taste {
+    /// The hashes of those that a project has already.
+    pub keep: BTreeSet<String>,
+    /// How old one has to be, unless there is nothing older, and the crates for which that doesn't count.
+    pub seconds: u64,
+    pub at_once: BTreeSet<String>,
+}
+
+impl Taste {
+    /// `copies` are of one version. A yanked one, or one that Rattle can't compile, is only taken if there is no other.
+    fn pick<'a>(&self, copies: &'a [Copy]) -> Option<&'a Copy> {
+        let good: Vec<&Copy> = copies.iter().filter(|c| c.yanked.is_none() && c.unfit.is_none()).collect();
+        let good = if good.is_empty() { copies.iter().filter(|c| c.yanked.is_none()).collect() } else { good };
+        let good = if good.is_empty() { copies.iter().collect() } else { good };
+        let waits = |c: &Copy| !self.at_once.contains(&format!("{ROX}{}", c.name));
+        let old = |c: &&&Copy| !waits(c) || util::now().saturating_sub(c.published) >= self.seconds;
+        let newest = || good.iter().max_by_key(|c| c.revision);
+        let kept = copies.iter().find(|c| self.keep.contains(&c.sha256));
+        kept.or_else(|| good.iter().filter(old).max_by_key(|c| c.revision).or_else(newest).copied())
+    }
 }
 
 impl Client {
@@ -134,7 +162,7 @@ impl Client {
         }
         let key = parse_key(&key)?;
         let state = util::cache()?.join("dens").join(&util::sha256(key.as_bytes())[..16]);
-        Ok(Client { url: url.trim_end_matches('/').to_string(), key, state, offline, root: None })
+        Ok(Client { url: url.trim_end_matches('/').to_string(), key, state, offline, root: None, taste: Taste::default() })
     }
 
     pub fn url(&self) -> &str {
@@ -216,15 +244,23 @@ impl Client {
         Ok(Some(index))
     }
 
-    /// The roxified copies of a crate, as if each were a release.
-    pub fn copies(&mut self, name: &str) -> Result<Option<Index>> {
-        let start = format!("copies/{name}/");
-        let listed: Vec<(String, String)> =
-            self.root()?.rox.iter().filter(|(path, _)| path.starts_with(&start)).map(|(p, h)| (p.clone(), h.clone())).collect();
-        let mut versions = vec![];
+    /// Every roxified copy of a crate, by version and then by revision.
+    pub fn revisions(&mut self, name: &str) -> Result<Vec<Copy>> {
+        let ours = |path: &String| rox::record_path(path).is_some_and(|(_, n, _)| n == name);
+        let listed: Vec<(String, String)> = self.root()?.rox.iter().filter(|(p, _)| ours(p)).map(|(p, h)| (p.clone(), h.clone())).collect();
+        let mut found = vec![];
         for (path, sha256) in listed {
-            versions.push(self.copy_at(&path, &sha256)?.release());
+            found.push(self.copy_at(&path, &sha256)?);
         }
+        found.sort_by(|a, b| (&a.version, a.revision).cmp(&(&b.version, b.revision)));
+        Ok(found)
+    }
+
+    /// The roxified copies of a crate, one for each version, as if each were a release.
+    pub fn copies(&mut self, name: &str) -> Result<Option<Index>> {
+        let all = self.revisions(name)?;
+        let versions: Vec<Release> =
+            all.chunk_by(|a, b| a.version == b.version).filter_map(|same| self.taste.pick(same)).map(Copy::release).collect();
         Ok((!versions.is_empty()).then(|| Index { name: name.to_string(), versions }))
     }
 
@@ -247,13 +283,23 @@ impl Client {
     }
 
     pub fn copy(&mut self, name: &str, version: &Version) -> Result<Copy> {
-        let path = format!("copies/{name}/{version}.json");
-        let sha256 = self.root()?.rox.get(&path).cloned().with_context(|| format!("the den has no roxified {name} {version}"))?;
-        self.copy_at(&path, &sha256)
+        let mut all = self.revisions(name)?;
+        all.retain(|c| c.version == *version);
+        self.taste.pick(&all).cloned().with_context(|| format!("the den has no roxified {name} {version}"))
+    }
+
+    /// The very copy that a lock file has.
+    pub fn locked_copy(&mut self, name: &str, version: &Version, sha256: &str) -> Result<Copy> {
+        let found = self.revisions(name)?.into_iter().find(|c| c.version == *version && c.sha256 == sha256);
+        found.with_context(|| format!("roxified {name} {version} isn't what was locked"))
     }
 
     fn copy_at(&self, path: &str, sha256: &str) -> Result<Copy> {
-        Ok(serde_json::from_slice(&self.blob(&by_hash(sha256), sha256).with_context(|| format!("can't get rox/{path}"))?)?)
+        let copy: Copy = serde_json::from_slice(&self.blob(&by_hash(sha256), sha256).with_context(|| format!("can't get rox/{path}"))?)?;
+        if copy.path() != path {
+            bail!("rox/{path} is about {} {}", copy.name, copy.shown());
+        }
+        Ok(copy)
     }
 
     /// The files of a roxified copy, without the folder that Cargo puts them in.

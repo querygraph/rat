@@ -1,7 +1,7 @@
 //! One version of each package, found with PubGrub. A Rattle build holds each crate name once, so there is no other way,
 //! and there is never a second copy to wonder about.
 use crate::den::{Client, Index, Release};
-use crate::manifest::{Manifest, Policy, ROX};
+use crate::manifest::{Policy, ROX};
 use crate::util;
 use anyhow::{Result, anyhow};
 use pubgrub::{DefaultStringReporter, Dependencies, DependencyProvider, PackageResolutionStatistics, PubGrubError, Ranges, Reporter};
@@ -63,10 +63,14 @@ pub struct Fixed {
 }
 
 pub struct Inputs<'a> {
-    pub root: &'a Manifest,
+    /// What to call the project in a message, and what it needs.
+    pub name: String,
+    pub root: Fixed,
     pub fixed: BTreeMap<String, Fixed>,
     /// Versions to keep if they still fit.
     pub locked: BTreeMap<String, Version>,
+    /// What this project's own manifests say. A beta or a young release needs one of them to ask for it.
+    pub asked: BTreeMap<String, Vec<VersionReq>>,
     pub policy: &'a Policy,
 }
 
@@ -100,16 +104,16 @@ impl Provider<'_> {
     }
 
     fn candidates(&self, name: &str, range: &Set) -> Result<Vec<Version>, Fault> {
-        if name == self.inputs.root.package.name {
-            return Ok(vec![self.inputs.root.package.version.clone()]);
+        if name == self.inputs.name {
+            return Ok(vec![self.inputs.root.version.clone()]);
         }
         if let Some(fixed) = self.inputs.fixed.get(name) {
             return Ok(range.contains(&fixed.version).then(|| fixed.version.clone()).into_iter().collect());
         }
         let releases = self.releases(name)?;
-        let asked = self.inputs.root.dependencies.iter().find(|(n, d)| d.key(n) == *name).map(|(_, d)| d.req());
-        let betas = asked.as_ref().is_some_and(|r| r.comparators.iter().any(|c| !c.pre.is_empty()));
-        let exact = asked.as_ref().is_some_and(|r| matches!(&r.comparators[..], [c] if c.op == Op::Exact && c.patch.is_some()));
+        let asked = self.inputs.asked.get(name).map_or(&[][..], |a| a);
+        let betas = asked.iter().any(|r| r.comparators.iter().any(|c| !c.pre.is_empty()));
+        let exact = asked.iter().any(|r| matches!(&r.comparators[..], [c] if c.op == Op::Exact && c.patch.is_some()));
         let locked = self.inputs.locked.get(name);
         let policy = self.inputs.policy;
         let limit = if policy.no_cooldown.contains(name) || exact { 0 } else { policy.cooldown_hours * 3600 };
@@ -155,8 +159,8 @@ impl DependencyProvider for Provider<'_> {
     }
 
     fn get_dependencies(&self, name: &String, version: &Version) -> Result<Dependencies<String, Set, String>, Fault> {
-        let wanted: BTreeMap<String, VersionReq> = if *name == self.inputs.root.package.name {
-            self.inputs.root.dependencies.iter().map(|(n, d)| (d.key(n), d.req())).collect()
+        let wanted: BTreeMap<String, VersionReq> = if *name == self.inputs.name {
+            self.inputs.root.dependencies.clone()
         } else if let Some(fixed) = self.inputs.fixed.get(name) {
             fixed.dependencies.clone()
         } else {
@@ -165,8 +169,8 @@ impl DependencyProvider for Provider<'_> {
                 None => return Ok(Dependencies::Unavailable("the den doesn't have it".into())),
             }
         };
-        if wanted.contains_key(&self.inputs.root.package.name) {
-            return Ok(Dependencies::Unavailable(format!("it depends on `{}`, which is this project", self.inputs.root.package.name)));
+        if wanted.contains_key(&self.inputs.name) {
+            return Ok(Dependencies::Unavailable(format!("it depends on `{}`, which is this project", self.inputs.name)));
         }
         Ok(Dependencies::Available(wanted.iter().map(|(n, r)| (n.clone(), set(r))).collect()))
     }
@@ -181,10 +185,9 @@ pub struct Picked {
 
 pub fn resolve(inputs: &Inputs, client: &mut Client) -> Result<Picked> {
     let provider = Provider { inputs, client: RefCell::new(client), indexes: Default::default(), held: Default::default() };
-    let root = &inputs.root.package;
-    match pubgrub::resolve(&provider, root.name.clone(), root.version.clone()) {
+    match pubgrub::resolve(&provider, inputs.name.clone(), inputs.root.version.clone()) {
         Ok(found) => {
-            let versions = found.into_iter().filter(|(name, _)| *name != root.name).collect();
+            let versions = found.into_iter().filter(|(name, _)| *name != inputs.name).collect();
             Ok(Picked { versions, held: provider.held.take() })
         }
         Err(PubGrubError::NoSolution(mut tree)) => {

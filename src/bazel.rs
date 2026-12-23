@@ -2,10 +2,11 @@
 //!
 //! rat.bzl reads rat.lock, so a later `rat add` needs no change here, and there is no second list of dependencies.
 use crate::den;
-use crate::project::Project;
+use crate::project::{Lock, Member, Project, krate};
 use crate::prover::{self, RECIPE, told};
 use crate::util;
 use anyhow::{Result, bail};
+use std::path::Path;
 
 const START: &str = "# rat writes from here";
 const END: &str = "# to here. `rat bazel` brings it up to date.";
@@ -22,7 +23,7 @@ fn rules() -> String {
 
 fn module(project: &Project, rattle: Option<&str>, own: &str) -> String {
     let given = std::env::var("RAT_DEN").ok().filter(|v| !v.is_empty());
-    let mut den = given.or(project.manifest.den.as_ref().map(|d| d.url.clone())).unwrap_or(den::HOME.to_string());
+    let mut den = given.or(project.den.as_ref().map(|d| d.url.clone())).unwrap_or(den::HOME.to_string());
     if !den.contains("://") {
         den = format!("file://{den}");
     }
@@ -60,9 +61,32 @@ fn without_part(old: &str) -> String {
     with_part(old, "").unwrap_or_default()
 }
 
-pub fn write(project: &Project, rattle: Option<&str>, check: bool) -> Result<()> {
-    let read = |name: &str| std::fs::read_to_string(project.dir.join(name)).unwrap_or_default();
-    let own = project.own()?;
+/// A package's BUILD.bazel, which is its own once it exists.
+fn build_file(project: &Project, member: &Member, lock: &Lock) -> Result<String> {
+    let own = member.own()?;
+    let package = &own.manifest.package;
+    let hub = if project.is_workspace { member.name() } else { "" };
+    let rule = if own.is_program() { "rattle_binary" } else { "rattle_library" };
+    let root = if package.root.is_some() { format!("    root = {:?},\n", own.root) } else { String::new() };
+    let unproved = if package.unproved.is_empty() { String::new() } else { format!("    unproved = {:?},\n", package.unproved) };
+    let axioms = if package.axioms.is_empty() { "AXIOMS".to_string() } else { format!("AXIOMS + {:?}", package.axioms) };
+    let has_tests = own.files.iter().any(|(p, b)| p.starts_with("src/") && String::from_utf8_lossy(b).contains("#[test]"));
+    let (mut rules, mut test) = (format!("\"{rule}\""), String::new());
+    if has_tests {
+        rules += ", \"rattle_test\"";
+        // The program that runs them gets a verdict, and a module that nobody proved can't have a good one.
+        let whole = package.unproved.is_empty() && lock.packages.iter().all(|p| p.unproved.is_empty());
+        let proved = if whole { "" } else { "    proved = False,\n" };
+        test = format!("\nrattle_test(\n    name = \"{0}_test\",\n    axioms = {axioms},\n    crate = \":{0}\",\n{proved})\n", own.krate());
+    }
+    Ok(format!(
+        "load(\"@rattle//bazel:rules.bzl\", {rules})\nload(\"@scutes//{hub}:defs.bzl\", \"AXIOMS\", \"DEPS\", \"TEST_DEPS\")\n\n{rule}(\n    name = {:?},\n    axioms = {axioms},\n    const_eval = True,\n{root}{unproved}    test_deps = TEST_DEPS,\n    deps = DEPS,\n)\n{test}",
+        own.krate()
+    ))
+}
+
+pub fn write(project: &Project, lock: &Lock, rattle: Option<&str>, check: bool) -> Result<()> {
+    let read = |name: &str| std::fs::read_to_string(project.home.join(name)).unwrap_or_default();
     let module_now = read("MODULE.bazel");
     // The way to Rattle that was chosen before stays.
     let before = module_now.split_once(START).and_then(|(_, rest)| rest.split_once("local_path_override(")?.1.split('"').nth(3));
@@ -70,27 +94,36 @@ pub fn write(project: &Project, rattle: Option<&str>, check: bool) -> Result<()>
     let flags = format!(
         "{START}\nbuild --incompatible_strict_action_env\nbuild --sandbox_default_allow_network=false\nbuild --@rattle//bazel:rattle=@rat_compiler//:rattle\n{END}\n"
     );
-    let mut files = vec![("rat.bzl", rules()), ("MODULE.bazel", module_new), (".bazelrc", with_part(&read(".bazelrc"), &flags)?)];
+    let mut files = vec![
+        ("rat.bzl".to_string(), rules()),
+        ("MODULE.bazel".to_string(), module_new),
+        (".bazelrc".to_string(), with_part(&read(".bazelrc"), &flags)?),
+    ];
     // These are the project's own once they exist.
-    if !project.dir.join(".bazelversion").exists() {
-        files.push((".bazelversion", VERSION.to_string()));
+    if !project.home.join(".bazelversion").exists() {
+        files.push((".bazelversion".to_string(), VERSION.to_string()));
     }
-    let build = ["BUILD.bazel", "BUILD"].iter().any(|n| project.dir.join(n).exists());
-    if !build {
-        let package = &own.manifest.package;
-        let rule = if own.is_program() { "rattle_binary" } else { "rattle_library" };
-        let root = if package.root.is_some() { format!("    root = {:?},\n", own.root) } else { String::new() };
-        let unproved = if package.unproved.is_empty() { String::new() } else { format!("    unproved = {:?},\n", package.unproved) };
-        let axioms = if package.axioms.is_empty() { "AXIOMS".to_string() } else { format!("AXIOMS + {:?}", package.axioms) };
-        files.push((
-            "BUILD.bazel",
-            format!(
-                "load(\"@rattle//bazel:rules.bzl\", \"{rule}\")\nload(\"@scutes//:defs.bzl\", \"AXIOMS\", \"DEPS\")\n\n{rule}(\n    name = {:?},\n    axioms = {axioms},\n    const_eval = True,\n{root}{unproved}    deps = DEPS,\n)\n",
-                own.krate()
-            ),
-        ));
+    let (mut hints, mut targets) = (vec![], vec![]);
+    let built = |folder: &Path| ["BUILD.bazel", "BUILD"].iter().find(|n| folder.join(n).exists()).copied();
+    if project.is_workspace && built(&project.home).is_none() {
+        files.push(("BUILD.bazel".to_string(), "# Bazel wants this file beside rat.bzl. Each package has its own.\n".to_string()));
     }
-    let stale: Vec<&(&str, String)> = files.iter().filter(|(name, text)| read(name) != *text).collect();
+    for member in &project.members {
+        let place = |name: &str| if project.is_workspace { format!("{}/{name}", member.inside) } else { name.to_string() };
+        targets.push(format!("//{}:{}", member.inside, krate(member.name())));
+        match built(&member.dir) {
+            None => files.push((place("BUILD.bazel"), build_file(project, member, lock)?)),
+            Some(name) if !read(&place(name)).contains("@scutes") => {
+                let hub = if project.is_workspace { member.name() } else { "" };
+                hints.push(format!(
+                    "Your {} stays as it is. For what rat.toml lists, add:\n  load(\"@scutes//{hub}:defs.bzl\", \"DEPS\")   and   deps = DEPS",
+                    place(name)
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    let stale: Vec<&(String, String)> = files.iter().filter(|(name, text)| read(name) != *text).collect();
     if check {
         if let Some((name, _)) = stale.first() {
             bail!("{name} isn't up to date. Run `rat bazel`, and commit what it writes.");
@@ -99,13 +132,11 @@ pub fn write(project: &Project, rattle: Option<&str>, check: bool) -> Result<()>
         return Ok(());
     }
     for (name, text) in &stale {
-        util::write(&project.dir.join(name), text.as_bytes())?;
+        util::write(&project.home.join(name), text.as_bytes())?;
         println!("Wrote {name}");
     }
-    if build && !read("BUILD.bazel").contains("@scutes") && !read("BUILD").contains("@scutes") {
-        println!("Your BUILD.bazel stays as it is. For what rat.toml lists, add:\n  load(\"@scutes//:defs.bzl\", \"DEPS\")   and   deps = DEPS");
-    }
-    println!("Try: bazel build //:{}", own.krate());
+    hints.iter().for_each(|hint| println!("{hint}"));
+    println!("Try: bazel build {}", targets.join(" "));
     Ok(())
 }
 

@@ -15,7 +15,7 @@ mod util;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use manifest::{Cap, ROX};
-use project::{Mode, Project};
+use project::{Member, Mode, Project};
 use semver::{Version, VersionReq};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -29,6 +29,9 @@ struct Cli {
     /// Use only what is already on this machine
     #[arg(long, global = true)]
     offline: bool,
+    /// Only this package of a workspace
+    #[arg(short, long, global = true, value_name = "NAME")]
+    package: Vec<String>,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -41,6 +44,9 @@ enum Cmd {
         /// Make a program rather than a library
         #[arg(long)]
         bin: bool,
+        /// Make a workspace: a folder for packages that share a lock file
+        #[arg(long, conflicts_with = "bin")]
+        workspace: bool,
     },
     /// Give this folder a rat.toml
     Init { name: Option<String> },
@@ -84,6 +90,24 @@ enum Cmd {
         locked: bool,
         #[arg(last = true)]
         args: Vec<String>,
+    },
+    /// Compile the project with its tests, and run each in a process of its own
+    Test {
+        /// Only tests with one of these in their names
+        names: Vec<String>,
+        /// Run those marked #[ignore] too
+        #[arg(long)]
+        ignored: bool,
+        /// Check the proofs too, of the tests and of all that they use
+        #[arg(long)]
+        prove: bool,
+        /// How many seconds one test may take
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..))]
+        timeout: u32,
+        #[arg(long)]
+        locked: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Check the proofs of the project and of all that it uses, together
     Prove {
@@ -175,6 +199,9 @@ struct Add {
     /// Use the roxified copy of a Rust crate
     #[arg(long)]
     rox: bool,
+    /// Only for this package's own tests
+    #[arg(long)]
+    dev: bool,
     /// Grant these at once
     #[arg(long, value_delimiter = ',')]
     grant: Vec<Cap>,
@@ -197,7 +224,16 @@ enum DenCmd {
         base: Option<PathBuf>,
     },
     /// Keep new projects off a release
-    Yank { den: PathBuf, name: String, version: Version, why: String },
+    Yank {
+        den: PathBuf,
+        /// A package, or a roxified crate as rox:NAME
+        name: String,
+        version: Version,
+        why: String,
+        /// Which copy of the roxified crate, if there are more than one
+        #[arg(long)]
+        revision: Option<u32>,
+    },
     /// Prove a release again here, and say so in the den's name
     Prove { den: PathBuf, name: String, version: Version },
     /// Put a folder that `rox roxify` made on the den's shelf for Cargo, or a crate that needs no change: NAME@VERSION
@@ -210,6 +246,9 @@ enum DenCmd {
         /// The original's .crate file, rather than a download from crates.io
         #[arg(long)]
         original: Option<PathBuf>,
+        /// Put it beside the copy of this version that the den has, and say what is better about it
+        #[arg(long, value_name = "WHY")]
+        revise: Option<String>,
         /// Shelve it with no proof
         #[arg(long)]
         unproved: bool,
@@ -233,25 +272,42 @@ fn main() {
 
 fn go(cli: Cli) -> Result<()> {
     let offline = cli.offline;
-    let open = || Project::open(offline);
+    let only = cli.package;
+    let open = || Project::open(offline, &only);
     let mode = |locked| if locked || std::env::var_os("CI").is_some() { Mode::Locked } else { Mode::Usual };
     match cli.command {
-        Cmd::New { name, bin } => new(&name, bin),
+        Cmd::New { name, bin, workspace } => new(&name, bin, workspace),
         Cmd::Init { name } => init(name),
-        Cmd::Add(add) => self::add(offline, &add),
-        Cmd::Remove { names } => edit(offline, &[], |doc| {
-            for name in &names {
-                if doc.get_mut("dependencies").and_then(Item::as_table_mut).and_then(|t| t.remove(name)).is_none() {
-                    bail!("rat.toml has no dependency `{name}`");
+        Cmd::Add(add) => self::add(&open()?, &add),
+        Cmd::Remove { names } => {
+            let project = open()?;
+            let own = project.one()?;
+            let of_others = |name: &String| {
+                let mut others = project.members.iter().filter(|m| m.name() != own.name());
+                others.any(|m| m.manifest.dependencies.contains_key(name) || m.manifest.dev_dependencies.contains_key(name))
+            };
+            let remove = |doc: &mut DocumentMut| {
+                for name in &names {
+                    let mut gone = ["dependencies", "dev-dependencies"]
+                        .into_iter()
+                        .filter(|t| doc.get_mut(t).and_then(Item::as_table_mut).and_then(|t| t.remove(name)).is_some())
+                        .collect::<Vec<_>>();
+                    gone.pop().with_context(|| format!("rat.toml has no dependency `{name}`"))?;
                 }
-                if let Some(grants) = doc.get_mut("grants").and_then(Item::as_table_mut) {
-                    grants.remove(name);
-                    grants.remove(&format!("{ROX}{name}"));
+                Ok(())
+            };
+            let ungrant = |doc: &mut DocumentMut| {
+                for name in names.iter().filter(|n| !of_others(n)) {
+                    if let Some(grants) = doc.get_mut("grants").and_then(Item::as_table_mut) {
+                        grants.remove(name);
+                        grants.remove(&format!("{ROX}{name}"));
+                    }
                 }
-            }
-            Ok(())
-        }),
-        Cmd::Grant { name, caps } => edit(offline, &[], |doc| grant(doc, &name, &caps)),
+                Ok(())
+            };
+            edit(&project, Some(&remove), &ungrant)
+        }
+        Cmd::Grant { name, caps } => edit(&open()?, None, &|doc| grant(doc, &name, &caps)),
         Cmd::Lock { check } => {
             let lock = open()?.settle(if check { Mode::Locked } else { Mode::Usual }, &[])?;
             println!("rat.lock is up to date, with {}", count(lock.packages.len(), "package"));
@@ -268,38 +324,57 @@ fn go(cli: Cli) -> Result<()> {
         Cmd::Why { name } => why(&open()?, &name),
         Cmd::Build { locked } => {
             let project = open()?;
-            let (bytes, is_program) = compile(&project, mode(locked))?;
-            if is_program {
-                let place = project.dir.join(".rat").join(&project.manifest.package.name);
-                write_program(&place, &bytes)?;
-                println!(
-                    "Built {} for x86-64 Linux, with no proofs. `rat prove` checks them.",
-                    place.strip_prefix(&project.dir).unwrap_or(&place).display()
-                );
-            } else {
-                println!("`{}` compiles, with no proofs. `rat prove` checks them.", project.manifest.package.name);
+            for member in project.chosen() {
+                let (bytes, is_program) = compile(&project, member, mode(locked))?;
+                if is_program {
+                    let place = member.dir.join(".rat").join(member.name());
+                    write_program(&place, &bytes)?;
+                    let from = if project.chosen().len() == 1 { &member.dir } else { &project.home };
+                    println!(
+                        "Built {} for x86-64 Linux, with no proofs. `rat prove` checks them.",
+                        place.strip_prefix(from).unwrap_or(&place).display()
+                    );
+                } else {
+                    println!("`{}` compiles, with no proofs. `rat prove` checks them.", member.name());
+                }
             }
             Ok(())
         }
         Cmd::Run { locked, args } => {
-            let (bytes, is_program) = compile(&open()?, mode(locked))?;
+            let project = open()?;
+            let mut programs = vec![];
+            for member in project.chosen() {
+                if member.own()?.is_program() {
+                    programs.push(member);
+                }
+            }
+            let member = match programs[..] {
+                [program] => program,
+                [] => bail!("there is no program here to run, only a library"),
+                _ => bail!("which program? Say `-p NAME`, with one of {}", programs.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ")),
+            };
+            let (bytes, is_program) = compile(&project, member, mode(locked))?;
             if !is_program {
                 bail!("this package is a library, so there is nothing to run");
             }
             std::process::exit(prover::run(&bytes, &args)?)
         }
+        Cmd::Test { names, ignored, prove, timeout, locked, json } => {
+            test(&open()?, mode(locked), &prover::Asked { filters: &names, ignored, seconds: timeout }, prove, json)
+        }
         Cmd::Prove { locked, json } => prove(&open()?, mode(locked), json),
         Cmd::Vendor => {
             let project = open()?;
-            let units = project.units(&project.settle(Mode::Usual, &[])?)?;
-            let vendor = project.dir.join("vendor");
-            for unit in &units[..units.len() - 1] {
+            let mut units = project.units(&project.settle(Mode::Usual, &[])?, &project.chosen(), false)?;
+            units.retain(|u| !project.members.iter().any(|m| m.name() == u.name));
+            let vendor = project.home.join("vendor");
+            for unit in &units {
                 let place = vendor.join(unit.krate());
                 if place.exists() {
                     bail!("{} exists. Move it away first, since rat won't write over your files.", place.display());
                 }
             }
-            for unit in &units[..units.len() - 1] {
+            for unit in &units {
                 pack::write_to(&unit.files, &vendor.join(unit.krate()))?;
                 println!("vendor/{}  {}", unit.krate(), unit.manifest.package.version);
             }
@@ -307,17 +382,18 @@ fn go(cli: Cli) -> Result<()> {
         }
         Cmd::Bazel { rattle, check } => {
             let project = open()?;
-            project.settle(if check { Mode::Locked } else { Mode::Usual }, &[])?;
-            bazel::write(&project, rattle.as_deref(), check)
+            let lock = project.settle(if check { Mode::Locked } else { Mode::Usual }, &[])?;
+            bazel::write(&project, &lock, rattle.as_deref(), check)
         }
-        Cmd::Cargo { check, remove, except } => cargo::run(some_client(offline)?, &cargo::Asked { check, remove, except: &except, offline }),
+        Cmd::Cargo { check, remove, except } => cargo::run(some_client(offline, &only)?, &cargo::Asked { check, remove, except: &except, offline }),
         Cmd::Audit { json } => audit(&open()?, json),
-        Cmd::Search { words, json } => search(offline, &words, json),
-        Cmd::Info { name, json } => info(offline, &name, json),
-        Cmd::Diff { name, old, new, json } => diff(offline, name, old, new, json),
+        Cmd::Search { words, json } => search(some_client(offline, &only)?, &words, json),
+        Cmd::Info { name, json } => info(some_client(offline, &only)?, &name, json),
+        Cmd::Diff { name, old, new, json } => diff(offline, &only, name, old, new, json),
         Cmd::Bump => {
             let project = open()?;
-            let own = project.own()?;
+            let member = project.one()?;
+            let own = member.own()?;
             let Some((last, found)) = release::since_last(&project.client()?.index(&own.name)?, &mut project.client()?, &own)? else {
                 println!("`{}` isn't in the den yet, so any version will do. It has {}.", own.name, own.manifest.package.version);
                 return Ok(());
@@ -328,7 +404,7 @@ fn go(cli: Cli) -> Result<()> {
                 println!("{} is enough, since these changes need {need}.", own.manifest.package.version);
                 return Ok(());
             }
-            edit_file(&project.dir, |doc| {
+            edit_file(&member.dir, |doc| {
                 doc["package"]["version"] = toml_edit::value(need.to_string());
                 Ok(())
             })?;
@@ -337,9 +413,10 @@ fn go(cli: Cli) -> Result<()> {
         }
         Cmd::Pack => {
             let project = open()?;
-            let (_, bytes) = release::archive(&project.own()?)?;
-            let package = &project.manifest.package;
-            let place = project.dir.join(".rat").join(format!("{}-{}.tar.gz", package.name, package.version));
+            let member = project.one()?;
+            let (_, bytes) = release::archive(&member.own()?)?;
+            let package = &member.manifest.package;
+            let place = member.dir.join(".rat").join(format!("{}-{}.tar.gz", package.name, package.version));
             util::write(&place, &bytes)?;
             println!("{}\nsha256 {}", place.display(), util::sha256(&bytes));
             Ok(())
@@ -368,7 +445,9 @@ fn den_command(command: DenCmd) -> Result<()> {
                 Some(root) => println!(
                     "Signed list {} with {}, by {}",
                     root.serial,
-                    count(root.packages.len(), "package") + " and " + &count(rox::copies(&folder.0)?.len(), "Rust crate"),
+                    count(root.packages.len(), "package")
+                        + " and "
+                        + &count(rox::copies(&folder.0)?.iter().filter(|c| c.revision == 1).count(), "Rust crate"),
                     den::public(&key)
                 ),
                 None => println!("Nothing changed since the last signature"),
@@ -378,25 +457,41 @@ fn den_command(command: DenCmd) -> Result<()> {
             let releases = release::check_den(&den::Folder(den), base.map(den::Folder).as_ref())?;
             println!("The den is sound, with {}", count(releases, "release"));
         }
-        DenCmd::Yank { den, name, version, why } => {
+        DenCmd::Yank { den, name, version, why, revision } => {
             let folder = den::Folder(den);
+            if let Some(name) = name.strip_prefix(ROX) {
+                let mut copies = rox::copies(&folder.0)?;
+                copies.retain(|c| c.name == name && c.version == version && revision.is_none_or(|r| r == c.revision));
+                let mut copy = match copies.len() {
+                    0 => bail!("the den has no such copy of {name} {version}"),
+                    1 => copies.remove(0),
+                    _ => bail!("the den has {} copies of {name} {version}. Say which one with --revision.", copies.len()),
+                };
+                copy.yanked = Some(why);
+                util::write(&folder.0.join("rox").join(copy.path()), &den::pretty(&copy)?)?;
+                println!("Yanked roxified {name} {}. Sign the den to say so.", copy.shown());
+                return Ok(());
+            }
+            if revision.is_some() {
+                bail!("only a roxified crate has revisions, and its name starts with {ROX}");
+            }
             let mut index = folder.index(&name)?.with_context(|| format!("the den has no `{name}`"))?;
             index.versions.iter_mut().find(|r| r.version == version).with_context(|| format!("the den has no {name} {version}"))?.yanked = Some(why);
             folder.save(&index)?;
             println!("Yanked {name} {version}. Sign the den to say so.");
         }
         DenCmd::Prove { den, name, version } => release::prove_again(&den::Folder(den), &name, &version)?,
-        DenCmd::Rox { den, copy, report, original, unproved, untried, url } => {
+        DenCmd::Rox { den, copy, report, original, revise, unproved, untried, url } => {
             let made = rox::publish(
                 &den::Folder(den),
                 &copy,
-                &rox::Given { unproved, untried, original: original.as_deref(), reports: &report, url: &url },
+                &rox::Given { unproved, untried, original: original.as_deref(), reports: &report, revise: revise.as_deref(), url: &url },
             )?;
             println!(
                 "{} {} {}, with {} and {}\nsha256 {}",
                 if made.as_published() { "As published:" } else { "Roxified" },
                 made.name,
-                made.version,
+                made.shown(),
                 count(made.origin.changes.len(), "change"),
                 count(made.records.len(), "record"),
                 made.sha256
@@ -414,11 +509,27 @@ pub fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-fn new(name: &str, bin: bool) -> Result<()> {
-    manifest::check_name(name)?;
+fn new(name: &str, bin: bool, workspace: bool) -> Result<()> {
+    if !workspace {
+        manifest::check_name(name)?;
+    }
     let dir = Path::new(name);
     if dir.exists() {
         bail!("{name} exists");
+    }
+    let here = std::env::current_dir()?;
+    if workspace {
+        util::write(&dir.join(manifest::FILE), b"[workspace]\nmembers = []\n")?;
+        util::write(&dir.join(".gitignore"), b".rat/\n")?;
+        println!("Made the workspace {name}. Try: cd {name} && rat new NAME");
+        return Ok(());
+    }
+    let around = project::workspace_above(&here)?;
+    if let Some((home, ..)) = &around {
+        let taken = Project::open(true, &[]).is_ok_and(|p| p.members.iter().any(|m| m.name() == name));
+        if taken {
+            bail!("the workspace in {} has a package called `{name}`", home.display());
+        }
     }
     util::write(&dir.join(manifest::FILE), start(name).as_bytes())?;
     util::write(&dir.join("proofs/Lib.antt"), project::TACTIC.as_bytes())?;
@@ -426,8 +537,19 @@ fn new(name: &str, bin: bool) -> Result<()> {
     if bin {
         util::write(&dir.join("src/main.rt"), b"#[unconfined]\nfn main() {\n    println!(\"Hello from Rattle\");\n}\n")?;
     } else {
-        let source = "/// The next number, if there is one.\n#[total]\npub fn next(n: u8) -> u8\n    requires { n < 255 }\n    ensures { result ≡ n + 1 }\n{\n    n + 1\n}\n";
+        let source = "/// The next number, if there is one.\n#[total]\npub fn next(n: u8) -> u8\n    requires { n < 255 }\n    ensures { result ≡ n + 1 }\n{\n    n + 1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn after_one() {\n        assert!(super::next(1) == 2);\n    }\n}\n";
         util::write(&dir.join("src/lib.rt"), source.as_bytes())?;
+    }
+    if let Some((home, folders, _)) = around {
+        // The workspace lists it, unless a `FOLDER/*` does already.
+        let inside = here.strip_prefix(&home).unwrap_or(Path::new("")).join(name).to_string_lossy().into_owned();
+        if !folders.contains(&inside) && !project::workspace_above(&here.join(name))?.is_some_and(|w| w.1.contains(&inside)) {
+            edit_file(&home, |doc| {
+                let members = doc["workspace"]["members"].as_array_mut().context("`members` isn't a list")?;
+                members.push(inside.as_str());
+                Ok(())
+            })?;
+        }
     }
     println!("Made {name}. Try: cd {name} && rat {}", if bin { "run" } else { "prove" });
     Ok(())
@@ -455,26 +577,39 @@ fn edit_file(dir: &Path, change: impl FnOnce(&mut DocumentMut) -> Result<()>) ->
     let old = util::read(&path)?;
     let mut doc: DocumentMut = std::str::from_utf8(&old)?.parse()?;
     change(&mut doc)?;
-    manifest::parse(&doc.to_string())?;
+    if manifest::parse_shared(&doc.to_string())?.is_none() {
+        manifest::parse(&doc.to_string())?;
+    }
     util::write(&path, doc.to_string().as_bytes())?;
     Ok(old)
 }
 
-/// Change rat.toml and settle again. If that fails, rat.toml is as it was.
-fn edit(offline: bool, update: &[String], change: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
-    let dir = manifest::find()?;
-    let old = edit_file(&dir, change)?;
-    let settled = Project::open(offline).and_then(|p| {
-        let before = p.lock()?.unwrap_or_default();
-        Ok((before, p.settle(Mode::Usual, update)?))
-    });
+type Change<'a> = &'a dyn Fn(&mut DocumentMut) -> Result<()>;
+
+/// Change a package's rat.toml and the one that holds the grants, which are the same file but in a workspace. Then settle
+/// again. If that fails, both are as they were.
+fn edit(project: &Project, own: Option<Change>, shared: Change) -> Result<()> {
+    let mut old: Vec<(&Path, Vec<u8>)> = vec![];
+    let mut settle = || {
+        if let Some(own) = own {
+            let dir = &project.one()?.dir;
+            old.push((dir, edit_file(dir, own)?));
+        }
+        old.push((&project.home, edit_file(&project.home, shared)?));
+        let only: Vec<String> = project.chosen().iter().map(|m| m.name().to_string()).collect();
+        let now = Project::open(project.offline, &only)?;
+        Ok((now.lock()?.unwrap_or_default(), now.settle(Mode::Usual, &[])?))
+    };
+    let settled: Result<_> = settle();
     match settled {
         Ok((before, after)) => {
             changes(&before, &after);
             Ok(())
         }
         Err(error) => {
-            util::write(&dir.join(manifest::FILE), &old)?;
+            for (dir, bytes) in old.iter().rev() {
+                util::write(&dir.join(manifest::FILE), bytes)?;
+            }
             Err(error.context("rat.toml is unchanged"))
         }
     }
@@ -493,27 +628,23 @@ fn grant(doc: &mut DocumentMut, name: &str, caps: &[Cap]) -> Result<()> {
     Ok(())
 }
 
-/// A path that was given from here, as rat.toml has to say it.
-fn from_manifest(dir: &Path, path: &str) -> Result<String> {
-    let here = std::env::current_dir()?;
-    let below = here.strip_prefix(dir).unwrap_or(Path::new(""));
-    let up: usize = below.components().count();
-    let mut path = Path::new(path);
-    // From src/, `../../near` is `../near` for rat.toml.
-    let mut left = up;
-    while let (true, Ok(rest)) = (left > 0, path.strip_prefix("..")) {
-        (path, left) = (rest, left - 1);
+/// A path that was given from here, as the rat.toml in `dir` has to say it.
+fn from_manifest(here: &Path, dir: &Path, path: &str) -> String {
+    if Path::new(path).is_absolute() {
+        return path.to_string();
     }
-    let start: PathBuf = below.components().take(left).collect();
-    Ok(start.join(path).to_string_lossy().into_owned())
+    let to = project::tidy(&here.join(path).to_string_lossy());
+    let (to, dir): (Vec<_>, Vec<_>) = (Path::new(&to).components().collect(), dir.components().collect());
+    let same = to.iter().zip(&dir).take_while(|(a, b)| a == b).count();
+    let up = dir[same..].iter().map(|_| std::path::Component::ParentDir);
+    up.chain(to[same..].iter().copied()).collect::<PathBuf>().to_string_lossy().into_owned()
 }
 
-fn add(offline: bool, add: &Add) -> Result<()> {
+fn add(project: &Project, add: &Add) -> Result<()> {
     if add.names.len() > 1 && (add.path.is_some() || add.git.is_some()) {
         bail!("give one name with --path or --git");
     }
-    let dir = manifest::find()?;
-    let project = Project::open(offline)?;
+    let own = project.one()?;
     let mut wanted = vec![];
     for word in &add.names {
         let (name, req) = match word.split_once('@') {
@@ -524,6 +655,10 @@ fn add(offline: bool, add: &Add) -> Result<()> {
         let req = match req {
             Some(req) => Some(req),
             None if near => None,
+            // Another package of this workspace, which the version finds with no path.
+            None if !add.rox && project.members.iter().any(|m| m.name() == name) => {
+                project.members.iter().find(|m| m.name() == name).map(|m| m.manifest.package.version.to_string())
+            }
             None => {
                 let mut client = project.client()?;
                 let index = if add.rox { client.fit_copies(name)? } else { client.index(name)? };
@@ -534,7 +669,7 @@ fn add(offline: bool, add: &Add) -> Result<()> {
                         format!("the den has no package `{name}`")
                     }
                 })?;
-                let limit = if project.manifest.policy.no_cooldown.contains(name) { 0 } else { project.manifest.policy.cooldown_hours * 3600 };
+                let limit = if project.policy.no_cooldown.contains(name) { 0 } else { project.policy.cooldown_hours * 3600 };
                 let old = |r: &den::Release| util::now().saturating_sub(r.published) >= limit;
                 let settled = den::Index { versions: index.versions.iter().filter(|r| old(r)).cloned().collect(), ..index.clone() };
                 let best = den::best(&settled).or(den::best(&index)).with_context(|| format!("every release of `{name}` was yanked"))?;
@@ -543,14 +678,14 @@ fn add(offline: bool, add: &Add) -> Result<()> {
         };
         wanted.push((name.to_string(), req));
     }
-    edit(offline, &[], |doc| {
+    let list = |doc: &mut DocumentMut| {
         for (name, req) in &wanted {
             let mut inline = InlineTable::new();
             let mut set = |key: &str, value: &str| {
                 inline.insert(key, Value::from(value));
             };
             if let Some(path) = &add.path {
-                set("path", &from_manifest(&dir, path)?);
+                set("path", &from_manifest(&std::env::current_dir()?, &own.dir, path));
             }
             if let (Some(git), Some(rev)) = (&add.git, &add.rev) {
                 set("git", git);
@@ -561,14 +696,26 @@ fn add(offline: bool, add: &Add) -> Result<()> {
                 set(if add.rox { "rox" } else { "version" }, req);
             }
             let value = if bare { Value::from(req.clone().unwrap_or_default()) } else { Value::InlineTable(inline) };
-            table(doc, "dependencies")?.insert(name, Item::Value(value));
-            if !add.grant.is_empty() {
-                let key = if add.rox { format!("{ROX}{name}") } else { name.clone() };
-                grant(doc, &key, &add.grant)?;
+            // It is on one of the two lists.
+            let (to, from) = if add.dev { ("dev-dependencies", "dependencies") } else { ("dependencies", "dev-dependencies") };
+            if let Some(other) = doc.get_mut(from).and_then(Item::as_table_mut) {
+                other.remove(name);
+                if from == "dev-dependencies" && other.is_empty() {
+                    doc.remove(from);
+                }
             }
+            table(doc, to)?.insert(name, Item::Value(value));
         }
         Ok(())
-    })
+    };
+    let allow = |doc: &mut DocumentMut| {
+        for (name, _) in wanted.iter().filter(|_| !add.grant.is_empty()) {
+            let key = if add.rox { format!("{ROX}{name}") } else { name.clone() };
+            grant(doc, &key, &add.grant)?;
+        }
+        Ok(())
+    };
+    edit(project, Some(&list), &allow)
 }
 
 fn changes(old: &project::Lock, new: &project::Lock) {
@@ -591,8 +738,8 @@ fn changes(old: &project::Lock, new: &project::Lock) {
     }
 }
 
-fn compile(project: &Project, mode: Mode) -> Result<(Vec<u8>, bool)> {
-    let mut units = project.units(&project.settle(mode, &[])?)?;
+fn compile(project: &Project, member: &Member, mode: Mode) -> Result<(Vec<u8>, bool)> {
+    let mut units = project.units(&project.settle(mode, &[])?, &[member], false)?;
     let is_program = units.last().is_some_and(|u| u.is_program());
     if !is_program {
         // A library needs a program around it to be compiled.
@@ -619,35 +766,99 @@ fn write_program(place: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn prove(project: &Project, mode: Mode, as_json: bool) -> Result<()> {
-    let units = project.units(&project.settle(mode, &[])?)?;
+    let units = project.units(&project.settle(mode, &[])?, &project.chosen(), false)?;
     prover::start()?;
     let started = std::time::Instant::now();
     let verdicts = prover::prove(&units.iter().collect::<Vec<_>>())?;
-    let bad = verdicts.iter().filter(|v| !v.proved).count();
     if as_json {
-        let list: Vec<_> = verdicts
-            .iter()
-            .zip(&units)
-            .map(|(v, u)| json!({"name": v.name, "version": u.manifest.package.version, "proved": v.proved, "log": v.log}))
-            .collect();
-        println!("{}", serde_json::to_string_pretty(&json!({"rattle": prover::rattle(), "packages": list}))?);
+        println!("{}", serde_json::to_string_pretty(&json!({"rattle": prover::rattle(), "packages": verdict_list(&verdicts, &units)}))?);
     } else {
-        for (verdict, unit) in verdicts.iter().zip(&units) {
-            println!("{} {} {}", if verdict.proved { "✓" } else { "✗" }, verdict.name, unit.manifest.package.version);
-            if !verdict.proved || !verdict.log.trim().is_empty() {
-                for line in verdict.log.trim().lines() {
-                    println!("    {line}");
-                }
-            }
-        }
-        if bad == 0 {
-            println!("Every proof checks, against these exact versions, in {:.1} s", started.elapsed().as_secs_f32());
-        }
+        show_verdicts(&verdicts, &units);
     }
+    let bad = verdicts.iter().filter(|v| !v.proved).count();
     if bad > 0 {
         bail!("{} of {} not proved", bad, count(units.len(), "package"));
     }
+    if !as_json {
+        println!("Every proof checks, against these exact versions, in {:.1} s", started.elapsed().as_secs_f32());
+    }
     Ok(())
+}
+
+fn verdict_list(verdicts: &[prover::Verdict], units: &[project::Unit]) -> Vec<serde_json::Value> {
+    let each = verdicts.iter().zip(units);
+    each.map(|(v, u)| json!({"name": v.name, "version": u.manifest.package.version, "proved": v.proved, "log": v.log})).collect()
+}
+
+fn show_verdicts(verdicts: &[prover::Verdict], units: &[project::Unit]) {
+    for (verdict, unit) in verdicts.iter().zip(units) {
+        let with = if unit.tests { ", with its tests" } else { "" };
+        println!("{} {} {}{with}", if verdict.proved { "✓" } else { "✗" }, verdict.name, unit.manifest.package.version);
+        for line in verdict.log.trim().lines() {
+            println!("    {line}");
+        }
+    }
+}
+
+fn test(project: &Project, mode: Mode, asked: &prover::Asked, prove: bool, as_json: bool) -> Result<()> {
+    let lock = project.settle(mode, &[])?;
+    prover::start()?;
+    let started = std::time::Instant::now();
+    let (mut passed, mut failed, mut ignored, mut unproved, mut list) = (0, 0, 0, 0, vec![]);
+    for member in project.chosen() {
+        let mut units = project.units(&lock, &[member], true)?;
+        let version = &member.manifest.package.version;
+        let tests = prover::test(&units.iter().collect::<Vec<_>>(), asked)?;
+        if !as_json {
+            println!("{} {version}{}", member.name(), if tests.is_empty() { ": no tests to run" } else { "" });
+        }
+        for test in &tests {
+            let mark = match test.passed {
+                Some(true) => (passed += 1, "✓").1,
+                Some(false) => (failed += 1, "✗").1,
+                None => (ignored += 1, "-").1,
+            };
+            if as_json {
+                continue;
+            }
+            match test.passed {
+                Some(true) => println!("  {mark} {}", test.name),
+                Some(false) => println!("  {mark} {}: {}", test.name, test.why),
+                None => println!("  {mark} {} (ignored)", test.name),
+            }
+            for line in test.output.trim_end().lines().filter(|_| test.passed == Some(false)) {
+                println!("      {line}");
+            }
+        }
+        let mut proofs = json!(null);
+        if prove && !tests.is_empty() {
+            units.push(prover::io_harness(units.last().context("no package")?)?);
+            let verdicts = prover::prove(&units.iter().collect::<Vec<_>>())?;
+            unproved += verdicts.iter().filter(|v| !v.proved).count();
+            proofs = json!(verdict_list(&verdicts, &units));
+            if !as_json {
+                show_verdicts(&verdicts, &units);
+            }
+        }
+        let result = |t: &prover::Test| t.passed.map_or("ignored", |p| if p { "passed" } else { "failed" });
+        let tests: Vec<_> =
+            tests.iter().map(|t| json!({"name": t.name, "result": result(t), "why": t.why, "seconds": t.seconds, "output": t.output})).collect();
+        list.push(json!({"name": member.name(), "version": version, "tests": tests, "proofs": proofs}));
+    }
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&json!({"rattle": prover::rattle(), "packages": list}))?);
+    } else {
+        let more = if ignored > 0 { format!(", {ignored} ignored") } else { String::new() };
+        println!("{passed} passed, {failed} failed{more}, in {:.1} s", started.elapsed().as_secs_f32());
+    }
+    if passed + failed + ignored == 0 && !asked.filters.is_empty() {
+        bail!("no test has `{}` in its name", asked.filters.join("` or `"));
+    }
+    match (failed, unproved) {
+        (0, 0) => Ok(()),
+        (0, n) => bail!("{} not proved", count(n, "package")),
+        (n, _) => bail!("{} failed", count(n, "test")),
+    }
 }
 
 fn tree(project: &Project, as_json: bool) -> Result<()> {
@@ -669,10 +880,15 @@ fn tree(project: &Project, as_json: bool) -> Result<()> {
             }
         }
     }
-    let package = &project.manifest.package;
-    println!("{} {}", package.name, package.version);
-    let direct: Vec<String> = project.manifest.dependencies.iter().map(|(n, d)| d.key(n)).collect();
-    show(&lock, &direct, "", &mut BTreeSet::new());
+    for member in project.chosen() {
+        println!("{} {}", member.name(), member.manifest.package.version);
+        let (seen, tests) = (&mut BTreeSet::new(), &member.manifest.dev_dependencies);
+        show(&lock, &member.manifest.dependencies.iter().map(|(n, d)| d.key(n)).collect::<Vec<_>>(), "", seen);
+        if !tests.is_empty() {
+            println!("only for its tests:");
+            show(&lock, &tests.iter().map(|(n, d)| d.key(n)).collect::<Vec<_>>(), "", seen);
+        }
+    }
     Ok(())
 }
 
@@ -691,8 +907,13 @@ fn why(project: &Project, name: &str) -> Result<()> {
         path.pop();
     }
     let mut found = vec![];
-    for (direct, dep) in &project.manifest.dependencies {
-        walk(&lock, &dep.key(direct), name, &mut vec![project.manifest.package.name.clone()], &mut found);
+    for member in project.chosen() {
+        for (direct, dep) in &member.manifest.dependencies {
+            walk(&lock, &dep.key(direct), name, &mut vec![member.name().to_string()], &mut found);
+        }
+        for (direct, dep) in &member.manifest.dev_dependencies {
+            walk(&lock, &dep.key(direct), name, &mut vec![format!("{}'s tests", member.name())], &mut found);
+        }
     }
     if found.is_empty() {
         bail!("this project doesn't use `{name}`");
@@ -713,11 +934,10 @@ fn audit(project: &Project, as_json: bool) -> Result<()> {
                 client = Some(project.client()?);
             }
             let client = client.as_mut().context("no den")?;
-            let index = match package.name.strip_prefix(ROX) {
-                Some(name) => client.copies(name)?,
-                None => client.index(&package.name)?,
+            let release = match package.name.strip_prefix(ROX) {
+                Some(name) => client.revisions(name)?.iter().find(|c| c.sha256 == package.sha256).map(|c| c.release()),
+                None => client.index(&package.name)?.and_then(|i| i.versions.into_iter().find(|r| r.version == package.version)),
             };
-            let release = index.and_then(|i| i.versions.into_iter().find(|r| r.version == package.version));
             let release = release.with_context(|| format!("the den doesn't list {} {}", package.name, package.version))?;
             if release.sha256 != package.sha256 {
                 bail!("the den and rat.lock have different hashes for {} {}", package.name, package.version);
@@ -761,15 +981,14 @@ fn audit(project: &Project, as_json: bool) -> Result<()> {
     Ok(())
 }
 
-fn some_client(offline: bool) -> Result<den::Client> {
-    match Project::open(offline) {
+fn some_client(offline: bool, only: &[String]) -> Result<den::Client> {
+    match Project::open(offline, only) {
         Ok(project) => project.client(),
         Err(_) => den::Client::new(None, offline),
     }
 }
 
-fn search(offline: bool, words: &[String], as_json: bool) -> Result<()> {
-    let mut client = some_client(offline)?;
+fn search(mut client: den::Client, words: &[String], as_json: bool) -> Result<()> {
     let root = client.root()?;
     let words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let fits = |name: &str, about: &str| words.iter().all(|w| name.contains(w.as_str()) || about.to_lowercase().contains(w.as_str()));
@@ -796,12 +1015,13 @@ fn search(offline: bool, words: &[String], as_json: bool) -> Result<()> {
     Ok(())
 }
 
-fn info(offline: bool, name: &str, as_json: bool) -> Result<()> {
-    let mut client = some_client(offline)?;
+fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
     if let Some(name) = name.strip_prefix(ROX) {
-        let index = client.copies(name)?.with_context(|| format!("the den has no roxified `{name}`"))?;
-        for release in &index.versions {
-            let copy = client.copy(name, &release.version)?;
+        let copies = client.revisions(name)?;
+        if copies.is_empty() {
+            bail!("the den has no roxified `{name}`");
+        }
+        for copy in copies {
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&copy)?);
                 continue;
@@ -810,8 +1030,17 @@ fn info(offline: bool, name: &str, as_json: bool) -> Result<()> {
                 if copy.as_published() { "as published on crates.io".into() } else { format!("a changed copy made by Rox {}", copy.origin.rox) };
             println!(
                 "{} {}, {what}\n  {}\n  original on crates.io: sha256 {}",
-                copy.name, copy.version, copy.description, copy.origin.original.checksum
+                copy.name,
+                copy.shown(),
+                copy.description,
+                copy.origin.original.checksum
             );
+            if let Some(why) = &copy.revised {
+                println!("  Better than the one before: {why}");
+            }
+            if let Some(why) = &copy.yanked {
+                println!("  Yanked: {why}");
+            }
             println!(
                 "  {}with features [{}], and {}",
                 if copy.as_published() { String::new() } else { format!("for {} ", copy.origin.target) },
@@ -884,10 +1113,10 @@ fn show(found: &[iface::Finding], as_json: bool) -> Result<()> {
     Ok(())
 }
 
-fn diff(offline: bool, name: Option<String>, old: Option<Version>, new: Option<Version>, as_json: bool) -> Result<()> {
+fn diff(offline: bool, only: &[String], name: Option<String>, old: Option<Version>, new: Option<Version>, as_json: bool) -> Result<()> {
     let Some(name) = name else {
-        let project = Project::open(offline)?;
-        let own = project.own()?;
+        let project = Project::open(offline, only)?;
+        let own = project.one()?.own()?;
         let mut client = project.client()?;
         let index = client.index(&own.name)?;
         let Some((last, found)) = release::since_last(&index, &mut client, &own)? else { bail!("`{}` isn't in the den yet", own.name) };
@@ -898,7 +1127,7 @@ fn diff(offline: bool, name: Option<String>, old: Option<Version>, new: Option<V
         return Ok(());
     };
     let (Some(old), Some(new)) = (old, new) else { bail!("give two versions: rat diff {name} OLD NEW") };
-    let mut client = some_client(offline)?;
+    let mut client = some_client(offline, only)?;
     let index = client.index(&name)?.with_context(|| format!("the den has no package `{name}`"))?;
     let mut apis = vec![];
     for version in [&old, &new] {
@@ -906,4 +1135,20 @@ fn diff(offline: bool, name: Option<String>, old: Option<Version>, new: Option<V
         apis.push(release::unit(client.files(&name, version, &r.sha256)?)?.api()?);
     }
     show(&iface::compare(&apis[0], &apis[1]), as_json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_from_here() {
+        let from = |here: &str, path: &str| from_manifest(Path::new(here), Path::new("/w/util"), path);
+        assert_eq!(from("/w/util", "../dep"), "../dep");
+        assert_eq!(from("/w/util/src", "../../dep"), "../dep");
+        assert_eq!(from("/w", "../dep"), "../../dep");
+        assert_eq!(from("/w", "core"), "../core");
+        assert_eq!(from("/w/app", "near"), "../app/near");
+        assert_eq!(from("/w", "/else/dep"), "/else/dep");
+    }
 }

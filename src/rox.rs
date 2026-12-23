@@ -5,6 +5,11 @@
 //!   rox/crates/slab/0.4.12/SHA256.crate           the archive
 //!   rox/copies/slab/0.4.12.json                   what it is a copy of, what changed, and who checked it
 //!   rox/reports/SHA256.json                       Rox's own report, word for word
+//!   rox/r2/config.json, rox/r2/sl/ab/slab, rox/r2/copies/slab/0.4.12.json
+//!                                                 a second copy of the same version, made better, and so on with r3
+//!
+//! A published copy never changes, and Cargo has one archive for a version in a registry. So each revision is on a
+//! registry of its own, and only the archives and the reports, whose names have their hashes, are together.
 use crate::den::{Folder, Proof, Prover, Release, pretty};
 use crate::manifest::{self, Cap, ROX};
 use crate::pack::Files;
@@ -104,6 +109,20 @@ pub struct Copy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfit: Option<String>,
     pub yanked: Option<String>,
+    /// 1 for the first copy of this version. A better one gets the next number, and the old one stays.
+    #[serde(default = "first", skip_serializing_if = "is_first")]
+    pub revision: u32,
+    /// What is better about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revised: Option<String>,
+}
+
+fn first() -> u32 {
+    1
+}
+
+fn is_first(n: &u32) -> bool {
+    *n == 1
 }
 
 /// What Rox's report counts. The report itself says which functions, and on what conditions.
@@ -151,6 +170,16 @@ impl Copy {
         }
     }
 
+    /// Where the rest of rox/ has it.
+    pub fn path(&self) -> String {
+        format!("{}copies/{}/{}.json", shelf_of(self.revision), self.name, self.version)
+    }
+
+    /// The version, and which copy of it if it isn't the first.
+    pub fn shown(&self) -> String {
+        format!("{}{}", self.version, if self.revision == 1 { String::new() } else { format!(" (revision {})", self.revision) })
+    }
+
     /// The author's own archive, which Rox checked and had no reason to change.
     pub fn as_published(&self) -> bool {
         self.origin.format == AS_PUBLISHED
@@ -169,6 +198,21 @@ impl Copy {
     pub fn removed(&self) -> usize {
         self.origin.changes.iter().filter(|c| c.kind == "removed").count()
     }
+}
+
+/// The folder below rox/ of a revision, which is a registry of its own.
+pub fn shelf_of(revision: u32) -> String {
+    if revision == 1 { String::new() } else { format!("r{revision}/") }
+}
+
+/// The revision whose record this path below rox/ is, with the crate's name and version.
+pub fn record_path(path: &str) -> Option<(u32, &str, Version)> {
+    let (revision, rest) = match path.split_once('/')? {
+        ("copies", rest) => (1, rest),
+        (shelf, rest) => (shelf.strip_prefix('r')?.parse().ok().filter(|n| *n > 1)?, rest.strip_prefix("copies/")?),
+    };
+    let (name, version) = rest.split_once('/')?;
+    Some((revision, name, version.strip_suffix(".json")?.parse().ok()?))
 }
 
 pub fn archive_path(name: &str, version: &Version, sha256: &str) -> String {
@@ -237,8 +281,12 @@ pub fn shelf(den: &Path) -> Result<BTreeMap<String, String>> {
 
 pub fn copies(den: &Path) -> Result<Vec<Copy>> {
     let mut found = vec![];
-    for path in shelf(den)?.keys().filter(|p| p.starts_with("copies/")) {
-        found.push(serde_json::from_slice(&util::read(&den.join("rox").join(path))?).with_context(|| format!("can't read rox/{path}"))?);
+    for path in shelf(den)?.keys().filter(|p| record_path(p).is_some()) {
+        let copy: Copy = serde_json::from_slice(&util::read(&den.join("rox").join(path))?).with_context(|| format!("can't read rox/{path}"))?;
+        if copy.path() != *path {
+            bail!("rox/{path} is about {} {}", copy.name, copy.shown());
+        }
+        found.push(copy);
     }
     Ok(found)
 }
@@ -319,7 +367,11 @@ fn check_entry(entry: &Value) -> Result<()> {
 
 /// Whether Cargo can find this copy, and would take it.
 pub fn check_listed(den: &Path, copy: &Copy) -> Result<()> {
-    let text = String::from_utf8(util::read(&den.join("rox").join(index_path(&copy.name)))?)?;
+    let shelf = den.join("rox").join(shelf_of(copy.revision));
+    if !shelf.join("config.json").is_file() {
+        bail!("its registry has no config.json");
+    }
+    let text = String::from_utf8(util::read(&shelf.join(index_path(&copy.name)))?)?;
     let mut found = None;
     for line in text.lines() {
         let entry: Value = serde_json::from_str(line).with_context(|| format!("can't read the index entry of {}", copy.name))?;
@@ -351,6 +403,8 @@ pub struct Given<'a> {
     /// The original's archive, if it isn't to come from crates.io.
     pub original: Option<&'a Path>,
     pub reports: &'a [std::path::PathBuf],
+    /// What is better about it than about the copy that the den has.
+    pub revise: Option<&'a str>,
     pub url: &'a str,
 }
 
@@ -494,13 +548,23 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     }
 
     let shelf = folder.0.join("rox");
-    let copy_path = shelf.join(format!("copies/{name}/{version}.json"));
-    let mut known: Option<Copy> = if copy_path.exists() { Some(serde_json::from_slice(&util::read(&copy_path)?)?) } else { None };
-    if known.as_ref().is_some_and(|k| k.sha256 != sha256) {
-        bail!("the den already has another roxified {name} {version}, and a published copy never changes. A revision goes on a shelf of its own.");
+    let theirs: Vec<Copy> = copies(&folder.0)?.into_iter().filter(|c| c.name == name && c.version == version).collect();
+    let known = theirs.iter().find(|k| k.sha256 == sha256);
+    let last = theirs.iter().map(|k| k.revision).max().unwrap_or(0);
+    let revised = given.revise.map(|why| why.trim().to_string()).filter(|_| known.is_none() && last > 0);
+    if known.is_none() && last > 0 && revised.is_none() {
+        bail!(
+            "the den already has another roxified {name} {version}, and a published copy never changes. `--revise WHY` puts this one beside it, as revision {}.",
+            last + 1
+        );
     }
+    if revised.as_ref().is_some_and(String::is_empty) || (given.revise.is_some() && last == 0) {
+        bail!("{}", if last == 0 { "there is no copy in the den to revise" } else { "say what is better about it: --revise WHY" });
+    }
+    let revision = known.map_or(last + 1, |k| k.revision);
+    let registry = shelf.join(shelf_of(revision));
     let mut written = vec![];
-    let mut records = known.take().map_or(vec![], |k| k.records);
+    let mut records = known.map_or(vec![], |k| k.records.clone());
     for path in given.reports {
         let bytes = util::read(path)?;
         let mut report: Value = serde_json::from_slice(&bytes).with_context(|| format!("{} isn't JSON", path.display()))?;
@@ -549,7 +613,7 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         "yanked": false, "links": package["links"], "rust_version": package["rust_version"],
     });
     check_entry(&line).with_context(|| format!("Cargo would ignore {name} {version}"))?;
-    let index = shelf.join(index_path(&name));
+    let index = registry.join(index_path(&name));
     let old = std::fs::read_to_string(&index).unwrap_or_default();
     let others = old.lines().filter(|l| serde_json::from_str::<Value>(l).is_ok_and(|l| l["vers"] != version.to_string()));
     let mut lines: Vec<String> = others.map(str::to_string).collect();
@@ -570,11 +634,12 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         dependencies,
         origin,
         records,
+        revision,
+        revised,
     };
-    if copy_path.exists() {
+    if let Some(old) = known {
         // The same archive, with more records. What was said before stands.
-        let old: Copy = serde_json::from_slice(&util::read(&copy_path)?)?;
-        copy = Copy { records: copy.records, dependencies: copy.dependencies, ..old };
+        copy = Copy { records: copy.records, dependencies: copy.dependencies, ..old.clone() };
     }
     copy.check()?;
     if !given.unproved && copy.proof.is_none() {
@@ -588,16 +653,16 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     }
     util::write(&shelf.join(archive_path(&name, &version, &sha256)), &archive)?;
     util::write(&index, format!("{}\n", lines.join("\n")).as_bytes())?;
-    util::write(&copy_path, &pretty(&copy)?)?;
+    util::write(&shelf.join(copy.path()), &pretty(&copy)?)?;
     let dl = format!("{}/rox/crates/{{crate}}/{{version}}/{{sha256-checksum}}.crate", given.url.trim_end_matches('/'));
-    util::write(&shelf.join("config.json"), &pretty(&json!({ "dl": dl }))?)?;
+    util::write(&registry.join("config.json"), &pretty(&json!({ "dl": dl }))?)?;
     Ok(copy)
 }
 
 /// A copy with the copies that it uses, and the versions of those.
-fn units(folder: &Folder, copy: &Copy, files: Files) -> Result<(Vec<crate::project::Unit>, BTreeMap<String, Version>)> {
+fn units(folder: &Folder, copy: &Copy, files: Files) -> Result<(Vec<crate::project::Unit>, With)> {
     let mut units = vec![crate::project::rox_unit(copy, files)];
-    let (mut with, shelf) = (BTreeMap::new(), copies(&folder.0)?);
+    let (mut with, mut revisions, shelf) = (BTreeMap::new(), BTreeMap::new(), copies(&folder.0)?);
     let mut open: Vec<(String, VersionReq)> = copy.dependencies.clone().into_iter().collect();
     while let Some((used, req)) = open.pop() {
         let key = format!("{ROX}{used}");
@@ -607,16 +672,23 @@ fn units(folder: &Folder, copy: &Copy, files: Files) -> Result<(Vec<crate::proje
             }
             continue;
         }
-        let found = shelf.iter().filter(|c| c.name == used && req.matches(&c.version)).max_by_key(|c| &c.version);
+        let fits = shelf.iter().filter(|c| c.name == used && req.matches(&c.version) && c.yanked.is_none());
+        let found = fits.max_by_key(|c| (&c.version, c.unfit.is_none(), c.revision));
         let found =
             found.with_context(|| format!("it uses `{used}`, and the den has no copy that fits {req}. Publish that first, or use --unproved."))?;
         let bytes = util::read(&folder.0.join("rox").join(archive_path(&found.name, &found.version, &found.sha256)))?;
         units.push(crate::project::rox_unit(found, unpack(&bytes, &found.name, &found.version)?));
+        if found.revision > 1 {
+            revisions.insert(key.clone(), found.revision);
+        }
         with.insert(key, found.version.clone());
         open.extend(found.dependencies.clone());
     }
-    Ok((units, with))
+    Ok((units, (with, revisions)))
 }
+
+/// The versions that something was proved with, and which copies of them if not the first.
+type With = (BTreeMap<String, Version>, BTreeMap<String, u32>);
 
 /// Why Rattle can't compile a program that uses this copy, if so. rustc accepts more than Rattle does.
 fn unfit(folder: &Folder, copy: &Copy, files: Files) -> Result<Option<String>> {
@@ -639,12 +711,12 @@ fn unfit(folder: &Folder, copy: &Copy, files: Files) -> Result<Option<String>> {
 
 /// Prove a copy here, on top of the copies that it uses.
 fn prove(folder: &Folder, copy: &Copy, files: Files) -> Result<Proof> {
-    let (units, with) = units(folder, copy, files)?;
+    let (units, (with, revisions)) = units(folder, copy, files)?;
     crate::prover::start()?;
     if let Some(bad) = crate::prover::prove(&crate::project::sort(&units)?)?.into_iter().find(|v| !v.proved) {
         bail!("rat can't prove `{}` as it stands. --unproved shelves it anyway, and says so.\n{}", bad.name, bad.log.trim());
     }
-    Ok(Proof { by: Prover::Publisher, rattle: crate::prover::rattle().to_string(), with })
+    Ok(Proof { by: Prover::Publisher, rattle: crate::prover::rattle().to_string(), with, revisions })
 }
 
 /// Rox's report has to be about these very files.

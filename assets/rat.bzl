@@ -100,10 +100,10 @@ _package = repository_rule(
 )
 
 def _hub_impl(rctx):
-    rctx.file("BUILD.bazel", rctx.attr.build, executable = False)
-    rctx.file("defs.bzl", rctx.attr.defs, executable = False)
+    for path, text in rctx.attr.files.items():
+        rctx.file(path, text, executable = False)
 
-_hub = repository_rule(implementation = _hub_impl, attrs = {"build": attr.string(), "defs": attr.string()})
+_hub = repository_rule(implementation = _hub_impl, attrs = {"files": attr.string_dict()})
 
 def _compiler_impl(rctx):
     for n, part in enumerate(rctx.attr.parts):
@@ -133,6 +133,20 @@ _compiler = repository_rule(
     attrs = {"parts": attr.string_list(), "program": attr.string(), "sha256": attr.string(), "site": attr.string()},
 )
 
+def _defs(label, packages, deps, test_deps):
+    """What one package lists. AXIOMS are those that some package below it needs."""
+    below = {d: None for d in deps + test_deps}
+    for _ in packages:
+        for name in below.keys():
+            below.update({d: None for d in packages[name].get("dependencies", [])})
+    axioms = {axiom: None for name in below for axiom in packages[name].get("axioms", [])}
+    return """\"\"\"What rat.toml lists, with std. AXIOMS are those that some package below needs.\"\"\"
+
+DEPS = [Label(d) for d in %r]
+TEST_DEPS = [Label(d) for d in %r]
+AXIOMS = %r
+""" % ([_STD] + [label(d) for d in deps], [label(d) for d in test_deps], axioms.keys())
+
 def _rat_impl(mctx):
     tags = [tag for mod in mctx.modules for tag in mod.tags.lock]
     if len(tags) != 1:
@@ -142,8 +156,16 @@ def _rat_impl(mctx):
     if head["rattle"] != "%{rattle}":
         fail("%s is for Rattle %s, and rat.bzl for %{rattle}. Run `rat bazel`." % (where, head["rattle"]))
 
+    # A workspace's own packages are in the main repository.
+    members = {p["name"]: p["source"].removeprefix("path:") for p in packages if p["name"] in head.get("members", [])}
+
+    def label(name):
+        return "@@//%s:%s" % (members[name], _crate(name)) if name in members else "@%s//:%s" % (_repo(name), _crate(name))
+
     aliases = ""
     for p in packages:
+        if p["name"] in members:
+            continue
         name, crate, is_rox = p["name"], _crate(p["name"]), p["source"] == "rox"
         bare = name.removeprefix("rox:")
         archive = "rox/crates/{0}/{1}/{2}.crate" if is_rox else "pkg/{0}/{1}.tar.gz"
@@ -157,7 +179,7 @@ def _rat_impl(mctx):
                 edition = p.get("edition", ""),
                 features = repr(p.get("features", [])),
                 unproved = repr(p.get("unproved", [])),
-                deps = repr([_STD] + ["@%s//:%s" % (_repo(d), _crate(d)) for d in p.get("dependencies", [])]),
+                deps = repr([_STD] + [label(d) for d in p.get("dependencies", [])]),
             ),
             dens = tags[0].dens,
             sha256 = p.get("sha256", ""),
@@ -165,13 +187,16 @@ def _rat_impl(mctx):
             strip_prefix = "%s-%s" % (bare, p["version"]) if is_rox else "",
         )
         aliases += 'alias(name = "%s", actual = "@%s//:%s", visibility = ["//visibility:public"])\n' % (crate, _repo(name), crate)
-    deps = [_STD] + ["@scutes//:" + _crate(d) for d in head.get("dependencies", [])]
-    axioms = {axiom: None for p in packages for axiom in p.get("axioms", [])}
-    _hub(
-        name = "scutes",
-        build = aliases,
-        defs = '"""What rat.toml lists, with std. AXIOMS are those that some package below needs."""\n\nDEPS = [Label(d) for d in %r]\nAXIOMS = %r\n' % (deps, axioms.keys()),
-    )
+    known = {p["name"]: p for p in packages}
+    files = {"BUILD.bazel": aliases}
+    if members:
+        for name in members:
+            own = known[name]
+            files[name + "/BUILD.bazel"] = ""
+            files[name + "/defs.bzl"] = _defs(label, known, own.get("dependencies", []), own.get("dev-dependencies", []))
+    else:
+        files["defs.bzl"] = _defs(label, known, head.get("dependencies", []), head.get("dev-dependencies", []))
+    _hub(name = "scutes", files = files)
     _compiler(name = "rat_compiler", parts = %{parts}, program = "%{program}", sha256 = "%{sha256}", site = "%{site}")
     return mctx.extension_metadata(reproducible = True)
 

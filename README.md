@@ -7,6 +7,7 @@ A package manager for [Rattle](https://github.com/anthropics/rattle), and the to
 ```
 rat new hello --bin && cd hello
 rat run                 # compile and run
+rat test                # run its tests
 rat prove               # check the proofs of this project and of all that it uses
 rat add NAME            # use a package from the den
 rat add NAME --rox      # use a Rust crate that Rox changed so that Rattle can check it
@@ -29,6 +30,35 @@ A Rattle package is called a *scute*. [DESIGN.md](DESIGN.md) says why rat works 
 
 `rat prove` means that Rattle accepts every theorem of these packages. For a verified executable, use Bazel.
 
+## Tests
+
+`rat test` compiles a package with its `#[test]` functions and runs each in a process of its own, in the container, as a user who
+can't touch the prover. `rat test WORD` runs those with WORD in their names. `#[should_panic]`, `#[ignore]` and tests with `io`
+clauses work as in Rattle's own runner, whose harness this is. A test takes 60 seconds at most, or what `--timeout` says.
+
+Tests are code with contracts too. `rat test --prove` also proves them, as Rattle's build does. `rat prove` leaves them out.
+
+A package that only tests need goes under `[dev-dependencies]`: `rat add --dev NAME`. Those who use your package never get it.
+
+## Workspaces
+
+Packages that belong together can share one rat.lock and one set of grants:
+
+```
+rat new work --workspace && cd work
+rat new shapes && rat new app --bin
+rat add -p app shapes   # a package here needs no path
+rat test                # all of them, or one with -p NAME, or the one whose folder you are in
+rat publish --to ../den # each library that the den doesn't have yet, in order
+```
+
+The rat.toml at the top lists the packages, and holds `[grants]`, `[policy]` and `[den]` for all:
+
+```toml
+[workspace]
+members = ["shapes", "app", "tools/*"]
+```
+
 ## Bazel
 
 Rattle's own rules are for Bazel. `rat bazel` sets a project up for them once:
@@ -46,6 +76,9 @@ a build machine doesn't need rat. In your own rules, use
 load("@scutes//:defs.bzl", "DEPS")      # all that rat.toml lists, with std
 deps = ["@scutes//:counter"]            # or one of them
 ```
+
+A new package that has tests gets a `rattle_test` too, so `bazel test //:app_test` runs them. In a workspace each package has its own
+BUILD.bazel, and loads `@scutes//NAME:defs.bzl`.
 
 It also gets Rattle's compiler, which takes hours to build from source: the same one that `rat prove` uses. The first build checks
 Rattle's logic and library: 13 minutes on a GitHub runner with 4 cores. A project that has Rattle in its MODULE.bazel keeps its own, and
@@ -65,6 +98,9 @@ counter = "1.2"
 near = { path = "../near" }
 other = { git = "https://example.com/other", rev = "<a whole commit id>" }
 slab = { rox = "=0.4.12" }
+
+[dev-dependencies]
+sample = "0.3"
 
 [grants]
 counter = ["io"]
@@ -115,6 +151,10 @@ index = "sparse+https://den.rattle.fast/rox/"
 [patch.crates-io]
 slab = { registry = "den", version = "=0.4.12" }
 ```
+
+A published copy never changes. `rat den rox DEN COPY --revise WHY` puts a better copy of the same version beside it, as revision 2,
+on a registry of its own at `rox/r2/`. `rat cargo` takes the newest. A Rattle project keeps the copy in its rat.lock until
+`rat update rox:NAME`.
 
 ## Test
 

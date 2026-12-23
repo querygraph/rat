@@ -1,7 +1,7 @@
 //! A project: its manifest, the packages that it uses, and the lock file that pins them.
 use crate::den::Client;
 use crate::iface;
-use crate::manifest::{self, Cap, Dep, DepTable, Manifest, Package, ROX};
+use crate::manifest::{self, Cap, DenAt, Dep, DepTable, Manifest, Package, Policy, ROX};
 use crate::pack::{self, Files};
 use crate::resolve::{self, Fixed, Inputs};
 use crate::util;
@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const LOCK: &str = "rat.lock";
+/// How a message names what only a package's tests need. No package can have such a name.
+const TESTS: &str = "'s tests";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +27,12 @@ pub struct Lock {
     /// What rat.toml itself lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<String>,
+    /// What only its tests use.
+    #[serde(default, rename = "dev-dependencies", skip_serializing_if = "Vec::is_empty")]
+    pub dev_dependencies: Vec<String>,
+    /// The packages of a workspace, which are all in the list below.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
     #[serde(default, rename = "package", skip_serializing_if = "Vec::is_empty")]
     pub packages: Vec<Locked>,
 }
@@ -50,6 +58,9 @@ pub struct Locked {
     pub unproved: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<String>,
+    /// Only a member of the workspace has these.
+    #[serde(default, rename = "dev-dependencies", skip_serializing_if = "Vec::is_empty")]
+    pub dev_dependencies: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub caps: BTreeSet<Cap>,
 }
@@ -65,6 +76,8 @@ pub struct Unit {
     pub uses: Vec<String>,
     pub edition: Option<String>,
     pub features: Vec<String>,
+    /// Whether to keep its tests, which then count as part of it.
+    pub tests: bool,
 }
 
 /// What source code calls it.
@@ -80,7 +93,14 @@ impl Unit {
     pub fn new(manifest: Manifest, files: Files) -> Result<Unit> {
         let uses = manifest.dependencies.iter().map(|(n, d)| d.key(n)).collect();
         let root = manifest::root(&manifest, &files)?;
-        Ok(Unit { name: manifest.package.name.clone(), root, manifest, files, uses, edition: None, features: vec![] })
+        Ok(Unit { name: manifest.package.name.clone(), root, manifest, files, uses, edition: None, features: vec![], tests: false })
+    }
+
+    /// The crate with its tests, and with what they use.
+    pub fn with_tests(mut self) -> Unit {
+        self.uses.extend(keys(&self.manifest.dev_dependencies));
+        self.tests = true;
+        self
     }
 
     pub fn is_program(&self) -> bool {
@@ -90,6 +110,10 @@ impl Unit {
     pub fn api(&self) -> Result<iface::Api> {
         iface::read(&self.manifest, &self.root, &self.files).with_context(|| format!("in `{}`", self.name))
     }
+}
+
+fn keys(dependencies: &BTreeMap<String, Dep>) -> Vec<String> {
+    dependencies.iter().map(|(n, d)| d.key(n)).collect()
 }
 
 fn lock_unit(unit: &Unit, source: String, sha256: String, caps: BTreeSet<Cap>) -> Locked {
@@ -105,6 +129,7 @@ fn lock_unit(unit: &Unit, source: String, sha256: String, caps: BTreeSet<Cap>) -
         axioms: package.axioms.clone(),
         unproved: package.unproved.clone(),
         dependencies: unit.uses.clone(),
+        dev_dependencies: vec![],
         caps,
     }
 }
@@ -141,10 +166,70 @@ pub fn sort(units: &[Unit]) -> Result<Vec<&Unit>> {
     Ok(sorted)
 }
 
-pub struct Project {
+/// A package that is worked on here.
+pub struct Member {
     pub dir: PathBuf,
+    /// The same folder as the workspace names it. Empty for a package on its own.
+    pub inside: String,
     pub manifest: Manifest,
+}
+
+impl Member {
+    pub fn name(&self) -> &str {
+        &self.manifest.package.name
+    }
+
+    pub fn own(&self) -> Result<Unit> {
+        Unit::new(self.manifest.clone(), pack::collect(&self.dir)?)
+    }
+}
+
+/// One package, or the packages of a workspace. Either way there is one lock file, and one set of grants.
+pub struct Project {
+    /// Where rat.lock is, and the rat.toml with the grants.
+    pub home: PathBuf,
+    pub is_workspace: bool,
+    pub members: Vec<Member>,
+    /// Those that a command is about.
+    chosen: Vec<usize>,
+    pub grants: BTreeMap<String, BTreeSet<Cap>>,
+    pub policy: Policy,
+    pub den: Option<DenAt>,
     pub offline: bool,
+}
+
+/// The folders that a workspace lists.
+fn listed(home: &Path, shared: &manifest::Shared) -> Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    for member in &shared.workspace.members {
+        let Some(folder) = member.strip_suffix("/*") else {
+            if !home.join(member).join(manifest::FILE).is_file() {
+                bail!("the workspace lists {member}, which has no rat.toml");
+            }
+            found.insert(member.clone());
+            continue;
+        };
+        for entry in std::fs::read_dir(home.join(folder)).with_context(|| format!("the workspace lists {member}, and there is no {folder}"))? {
+            let inside = format!("{folder}/{}", entry?.file_name().to_string_lossy());
+            if home.join(&inside).join(manifest::FILE).is_file() {
+                if !pack::is_safe(&inside) {
+                    bail!("{inside} has a character that a package's folder can't have");
+                }
+                found.insert(inside);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The workspace that this folder is in, or could be in.
+pub fn workspace_above(dir: &Path) -> Result<Option<(PathBuf, BTreeSet<String>, manifest::Shared)>> {
+    for home in dir.ancestors().filter(|d| d.join(manifest::FILE).is_file()) {
+        if let Some(shared) = manifest::load_shared(home)? {
+            return Ok(Some((home.to_path_buf(), listed(home, &shared)?, shared)));
+        }
+    }
+    Ok(None)
 }
 
 /// A folder or commit that some manifest names in place of a version.
@@ -163,21 +248,77 @@ pub enum Mode {
 }
 
 impl Project {
-    pub fn open(offline: bool) -> Result<Project> {
+    /// `only` names members of a workspace. With none, a command is about the package here, or about all from the top.
+    pub fn open(offline: bool, only: &[String]) -> Result<Project> {
         let dir = manifest::find()?;
-        Ok(Project { manifest: manifest::load(&dir)?, dir, offline })
+        let mut project = match workspace_above(&dir)? {
+            Some((home, folders, shared)) if home == dir || folders.iter().any(|f| home.join(f) == dir) => {
+                let mut members: Vec<Member> = vec![];
+                for inside in folders {
+                    let dir = home.join(&inside);
+                    let manifest = manifest::load(&dir)?;
+                    if !manifest.grants.is_empty() || manifest.policy != Policy::default() || manifest.den.is_some() {
+                        bail!("[grants], [policy] and [den] are for the whole workspace, so move them from {inside}/rat.toml to the one at the top");
+                    }
+                    if let Some(other) = members.iter().find(|m| m.name() == manifest.package.name) {
+                        bail!("{} and {inside} both have a package called `{}`", other.inside, manifest.package.name);
+                    }
+                    members.push(Member { dir, inside, manifest });
+                }
+                let chosen = (0..members.len()).filter(|&i| home == dir || members[i].dir == dir).collect();
+                Project { home, is_workspace: true, members, chosen, grants: shared.grants, policy: shared.policy, den: shared.den, offline }
+            }
+            other => {
+                if let Some((home, ..)) = other {
+                    eprintln!("note: the workspace in {} doesn't list this package, so it stands alone", home.display());
+                }
+                let manifest = manifest::load(&dir)?;
+                Project {
+                    home: dir.clone(),
+                    is_workspace: false,
+                    grants: manifest.grants.clone(),
+                    policy: manifest.policy.clone(),
+                    den: manifest.den.clone(),
+                    members: vec![Member { dir, inside: String::new(), manifest }],
+                    chosen: vec![0],
+                    offline,
+                }
+            }
+        };
+        if !only.is_empty() {
+            project.chosen.clear();
+            for name in only {
+                let at = project.members.iter().position(|m| m.name() == name).with_context(|| format!("no package here is called `{name}`"))?;
+                project.chosen.push(at);
+            }
+            project.chosen.sort();
+            project.chosen.dedup();
+        }
+        Ok(project)
+    }
+
+    pub fn chosen(&self) -> Vec<&Member> {
+        self.chosen.iter().map(|&i| &self.members[i]).collect()
+    }
+
+    /// The one package that a command is about.
+    pub fn one(&self) -> Result<&Member> {
+        match self.chosen[..] {
+            [i] => Ok(&self.members[i]),
+            [] => bail!("this workspace has no packages. `rat new NAME` makes one here."),
+            _ => bail!("which package? Say `-p NAME`, with one of {}", self.members.iter().map(Member::name).collect::<Vec<_>>().join(", ")),
+        }
     }
 
     pub fn client(&self) -> Result<Client> {
-        Client::new(self.manifest.den.as_ref(), self.offline)
-    }
-
-    pub fn own(&self) -> Result<Unit> {
-        Unit::new(self.manifest.clone(), pack::collect(&self.dir)?)
+        let mut client = Client::new(self.den.as_ref(), self.offline)?;
+        client.taste.seconds = self.policy.cooldown_hours * 3600;
+        client.taste.at_once = self.policy.no_cooldown.clone();
+        Ok(client)
     }
 
     pub fn lock(&self) -> Result<Option<Lock>> {
-        let path = self.dir.join(LOCK);
+        let path = self.home.join(LOCK);
         if !path.exists() {
             return Ok(None);
         }
@@ -191,7 +332,16 @@ impl Project {
     /// Follow every path and commit, from this project down.
     fn near(&self) -> Result<BTreeMap<String, Near>> {
         let mut found: BTreeMap<String, Near> = BTreeMap::new();
-        let mut open: Vec<(PathBuf, String, BTreeMap<String, Dep>)> = vec![(self.dir.clone(), String::new(), self.manifest.dependencies.clone())];
+        let mut open: Vec<(PathBuf, String, BTreeMap<String, Dep>)> = vec![];
+        for member in &self.members {
+            let mut all = member.manifest.dependencies.clone();
+            all.extend(member.manifest.dev_dependencies.clone());
+            open.push((member.dir.clone(), member.inside.clone(), all));
+            if self.is_workspace {
+                let near = Near { source: format!("path:{}", member.inside), sha256: String::new(), unit: member.own()? };
+                found.insert(member.name().to_string(), near);
+            }
+        }
         while let Some((dir, inside, dependencies)) = open.pop() {
             for (name, dep) in dependencies {
                 let Dep::Table(DepTable { version, path, git, rev, .. }) = &dep else { continue };
@@ -271,7 +421,15 @@ impl Project {
     }
 
     fn inputs(&self, near: &BTreeMap<String, Near>) -> String {
-        let mut said = format!("{:?}\n{:?}\n", self.manifest.dependencies, self.manifest.policy);
+        let mut said = String::new();
+        for m in self.members.iter().filter(|_| !self.is_workspace) {
+            said += &format!("{:?}\n", m.manifest.dependencies);
+        }
+        said += &format!("{:?}\n", self.policy);
+        // A lock file from before there were tests or workspaces still fits.
+        for m in self.members.iter().filter(|m| self.is_workspace || !m.manifest.dev_dependencies.is_empty()) {
+            said += &format!("{} {:?}\n", m.name(), m.manifest.dev_dependencies);
+        }
         for (name, n) in near {
             said += &format!("{name} {} {} {} {:?}\n", n.source, n.sha256, n.unit.manifest.package.version, n.unit.manifest.dependencies);
         }
@@ -290,7 +448,7 @@ impl Project {
         if mode == Mode::Locked {
             bail!("rat.lock doesn't fit rat.toml. Run `rat lock`, and commit what it writes.");
         }
-        let fixed = near
+        let mut fixed: BTreeMap<String, Fixed> = near
             .iter()
             .map(|(name, n)| {
                 let dependencies = n.unit.manifest.dependencies.iter().map(|(k, d)| (d.key(k), d.req())).collect();
@@ -307,16 +465,40 @@ impl Project {
         }
         let mut packages = vec![];
         // A project that needs nothing from a den never asks one.
-        let closed = self.manifest.dependencies.iter().all(|(n, d)| near.contains_key(&d.key(n)))
-            && near.values().all(|n| n.unit.uses.iter().all(|k| near.contains_key(k)));
+        let direct = || self.members.iter().flat_map(|m| m.manifest.dependencies.iter().chain(&m.manifest.dev_dependencies));
+        let closed = direct().all(|(n, d)| near.contains_key(&d.key(n))) && near.values().all(|n| n.unit.uses.iter().all(|k| near.contains_key(k)));
         let mut versions: BTreeMap<String, Version> = near.iter().map(|(n, x)| (n.clone(), x.unit.manifest.package.version.clone())).collect();
         let mut client = if closed { None } else { Some(self.client()?) };
         if let Some(client) = &mut client {
-            let picked = resolve::resolve(&Inputs { root: &self.manifest, fixed, locked, policy: &self.manifest.policy }, client)?;
+            let kept = old.iter().flat_map(|l| &l.packages).filter(|p| locked.contains_key(&p.name) && p.name.starts_with(ROX));
+            client.taste.keep = kept.map(|p| p.sha256.clone()).collect();
+            let (mut asked, mut root) =
+                (BTreeMap::<String, Vec<VersionReq>>::new(), Fixed { version: Version::new(0, 0, 0), dependencies: BTreeMap::new() });
+            for (name, dep) in direct() {
+                asked.entry(dep.key(name)).or_default().push(dep.req());
+            }
+            let mut name = "this workspace".to_string();
+            for member in &self.members {
+                if self.is_workspace {
+                    root.dependencies.insert(member.name().to_string(), VersionReq::STAR);
+                } else {
+                    name = member.name().to_string();
+                    root.version = member.manifest.package.version.clone();
+                    root.dependencies.extend(member.manifest.dependencies.iter().map(|(n, d)| (d.key(n), d.req())));
+                }
+                // The tests stand as a package of their own, so a message can say who needs what.
+                if !member.manifest.dev_dependencies.is_empty() {
+                    let (tests, theirs) = (format!("{}{TESTS}", member.name()), member.manifest.dev_dependencies.iter());
+                    root.dependencies.insert(tests.clone(), VersionReq::STAR);
+                    fixed.insert(tests, Fixed { version: Version::new(0, 0, 0), dependencies: theirs.map(|(n, d)| (d.key(n), d.req())).collect() });
+                }
+            }
+            let picked = resolve::resolve(&Inputs { name, root, fixed, locked, asked, policy: &self.policy }, client)?;
             for held in &picked.held {
                 eprintln!("note: {held}, so rat took an older release");
             }
             versions = picked.versions;
+            versions.retain(|name, _| !name.ends_with(TESTS));
         }
         let mut crates: BTreeMap<String, &String> = BTreeMap::new();
         for name in versions.keys() {
@@ -330,7 +512,11 @@ impl Project {
                 if n.source.starts_with("git:") {
                     caps.insert(Cap::Unproved);
                 }
-                lock_unit(&n.unit, n.source.clone(), n.sha256.clone(), caps)
+                let mut locked = lock_unit(&n.unit, n.source.clone(), n.sha256.clone(), caps);
+                if self.is_workspace && self.members.iter().any(|m| m.name() == name) {
+                    locked.dev_dependencies = keys(&n.unit.manifest.dev_dependencies);
+                }
+                locked
             } else {
                 let client = client.as_mut().context("no den")?;
                 let is_rox = name.starts_with(ROX);
@@ -363,12 +549,19 @@ impl Project {
                 lock_unit(&unit, if is_rox { "rox" } else { "den" }.to_string(), release.sha256, caps)
             });
         }
-        let dependencies = self.manifest.dependencies.iter().map(|(n, d)| d.key(n)).collect();
-        let lock = Lock { format: 1, rattle: crate::prover::rattle().to_string(), inputs, dependencies, packages };
+        let mut lock = Lock { format: 1, rattle: crate::prover::rattle().to_string(), inputs, packages, ..Lock::default() };
+        for member in &self.members {
+            if self.is_workspace {
+                lock.members.push(member.name().to_string());
+            } else {
+                lock.dependencies = keys(&member.manifest.dependencies);
+                lock.dev_dependencies = keys(&member.manifest.dev_dependencies);
+            }
+        }
         self.check_grants(&lock)?;
         if old.as_ref() != Some(&lock) {
             let text = format!("# rat writes this file. Commit it, and don't edit it.\n{}", toml::to_string(&lock)?);
-            util::write(&self.dir.join(LOCK), text.as_bytes())?;
+            util::write(&self.home.join(LOCK), text.as_bytes())?;
         }
         Ok(lock)
     }
@@ -377,10 +570,11 @@ impl Project {
     fn check_grants(&self, lock: &Lock) -> Result<()> {
         let mut missing = String::new();
         for package in lock.packages.iter().filter(|p| !p.source.starts_with("path:")) {
-            let granted = self.manifest.grants.get(&package.name).cloned().unwrap_or_default();
+            let granted = self.grants.get(&package.name).cloned().unwrap_or_default();
             let wants: Vec<String> = package.caps.difference(&granted).map(|c| c.to_string()).collect();
             if !wants.is_empty() {
-                let users: Vec<&str> = lock.packages.iter().filter(|p| p.dependencies.contains(&package.name)).map(|p| p.name.as_str()).collect();
+                let uses = |p: &&Locked| p.dependencies.contains(&package.name) || p.dev_dependencies.contains(&package.name);
+                let users: Vec<&str> = lock.packages.iter().filter(uses).map(|p| p.name.as_str()).collect();
                 let via = if users.is_empty() { String::new() } else { format!(", which {} uses,", users.join(" and ")) };
                 missing += &format!(
                     "\n  {} {}{via} wants {}: rat grant {} {}",
@@ -400,12 +594,37 @@ impl Project {
         )
     }
 
-    /// This project and all that it uses, dependencies first.
-    pub fn units(&self, lock: &Lock) -> Result<Vec<Unit>> {
+    /// These members and all that they use, dependencies first. The last one is a member that no other of them uses.
+    /// `tests` is for a single member: it comes with its tests, and with what they use.
+    pub fn units(&self, lock: &Lock, wanted: &[&Member], tests: bool) -> Result<Vec<Unit>> {
         let near = self.near()?;
         let mut client = None;
         let mut units: BTreeMap<String, Unit> = BTreeMap::new();
-        for package in &lock.packages {
+        let mut reached = BTreeSet::new();
+        for member in wanted {
+            let own = member.own()?;
+            let own = if tests { own.with_tests() } else { own };
+            reached.extend(own.uses.iter().cloned());
+            units.insert(own.name.clone(), own);
+        }
+        loop {
+            let more: Vec<String> = lock
+                .packages
+                .iter()
+                .filter(|p| reached.contains(&p.name))
+                .flat_map(|p| &p.dependencies)
+                .filter(|n| !reached.contains(*n))
+                .cloned()
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            reached.extend(more);
+        }
+        for package in lock.packages.iter().filter(|p| reached.contains(&p.name)) {
+            if units.contains_key(&package.name) {
+                continue;
+            }
             let unit = if let Some(n) = near.get(&package.name) {
                 if n.sha256 != package.sha256 {
                     bail!("{} isn't what was locked", package.name);
@@ -417,10 +636,7 @@ impl Project {
                 }
                 let client = client.as_mut().context("no den")?;
                 if let Some(name) = package.name.strip_prefix(ROX) {
-                    let copy = client.copy(name, &package.version)?;
-                    if copy.sha256 != package.sha256 {
-                        bail!("roxified {name} isn't what was locked");
-                    }
+                    let copy = client.locked_copy(name, &package.version, &package.sha256)?;
                     rox_unit(&copy, client.copy_files(&copy)?)
                 } else {
                     let files = client.files(&package.name, &package.version, &package.sha256)?;
@@ -429,7 +645,6 @@ impl Project {
             };
             units.insert(package.name.clone(), unit);
         }
-        let own = self.own()?;
         let mut order = vec![];
         fn visit(name: &str, units: &BTreeMap<String, Unit>, order: &mut Vec<String>, path: &mut Vec<String>) -> Result<()> {
             if order.iter().any(|n| n == name) {
@@ -446,12 +661,10 @@ impl Project {
             order.push(name.to_string());
             Ok(())
         }
-        for used in &own.uses {
-            visit(used, &units, &mut order, &mut vec![])?;
+        for member in wanted {
+            visit(member.name(), &units, &mut order, &mut vec![])?;
         }
-        let mut sorted: Vec<Unit> = order.iter().filter_map(|n| units.remove(n)).collect();
-        sorted.push(own);
-        Ok(sorted)
+        Ok(order.iter().filter_map(|n| units.remove(n)).collect())
     }
 }
 
@@ -472,19 +685,27 @@ pub fn rox_unit(copy: &crate::rox::Copy, files: Files) -> Unit {
     };
     Unit {
         name: format!("{ROX}{}", copy.name),
-        manifest: Manifest { package, dependencies: BTreeMap::new(), grants: BTreeMap::new(), policy: Default::default(), den: None },
+        manifest: Manifest {
+            package,
+            dependencies: BTreeMap::new(),
+            dev_dependencies: BTreeMap::new(),
+            grants: BTreeMap::new(),
+            policy: Default::default(),
+            den: None,
+        },
         files,
         root: copy.root.clone(),
         uses: copy.dependencies.keys().map(|n| format!("{ROX}{n}")).collect(),
         edition: Some(copy.edition.clone()),
         features: copy.origin.features.clone(),
+        tests: false,
     }
 }
 
 pub const TACTIC: &str = "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n";
 
 /// `a/../b` is `b`.
-fn tidy(path: &str) -> String {
+pub fn tidy(path: &str) -> String {
     let mut parts: Vec<&str> = vec![];
     for part in path.split('/').filter(|p| !p.is_empty() && *p != ".") {
         if part == ".." && parts.last().is_some_and(|p| *p != "..") {

@@ -232,6 +232,9 @@ fn conditions(unit: &Unit) -> Vec<String> {
     for feature in &unit.features {
         words.extend(["--feature".to_string(), format!("{}/{feature}", unit.krate())]);
     }
+    if unit.tests {
+        words.push("--tests".to_string());
+    }
     words
 }
 
@@ -275,6 +278,241 @@ pub fn run(program: &[u8], args: &[String]) -> Result<i32> {
     let status = command.args(["-u", "65534:65534", "-w", "/tmp", &name, &place]).args(args).status()?;
     docker(&["exec", &name, "rm", "-f", &place], None)?;
     Ok(status.code().unwrap_or(1))
+}
+
+/// One `#[test]`, and how it went.
+pub struct Test {
+    pub name: String,
+    /// None if it's marked `#[ignore]` and wasn't asked for.
+    pub passed: Option<bool>,
+    /// Why it failed.
+    pub why: String,
+    pub seconds: f64,
+    pub output: String,
+}
+
+/// What Rattle's own harness programs say. They and the protocol between them are Rattle's.
+const HARNESS: &[(&str, &str)] = &[
+    ("plain.rt", include_str!("../assets/harness/plain.rt")),
+    ("with_io.rt", include_str!("../assets/harness/with_io.rt")),
+    ("protocol.rt", include_str!("../assets/harness/protocol.rt")),
+];
+
+/// The program that runs those tests with `io` clauses. It proves what they require of the world before them.
+pub fn io_harness(tested: &Unit) -> Result<Unit> {
+    let own = crate::manifest::parse("[package]\nname = \"rat_io_tests\"\nversion = \"0.0.0\"\nroot = \"src/with_io.rt\"\n")?;
+    let mut files: Files = HARNESS.iter().filter(|h| h.0 != "plain.rt").map(|(p, b)| (format!("src/{p}"), b.as_bytes().to_vec())).collect();
+    files.insert("proofs/Lib.antt".into(), crate::project::TACTIC.as_bytes().to_vec());
+    let mut unit = Unit::new(own, files)?;
+    unit.uses.push(tested.name.clone());
+    Ok(unit)
+}
+
+pub struct Asked<'a> {
+    /// Parts of names. A test runs if it has one of them, or if there are none.
+    pub filters: &'a [String],
+    pub ignored: bool,
+    pub seconds: u32,
+}
+
+impl Asked<'_> {
+    fn wants(&self, name: &str) -> bool {
+        self.filters.is_empty() || self.filters.iter().any(|f| name.contains(f.as_str()))
+    }
+}
+
+/// The steps from source to object that `rattle build` doesn't do for a crate with its tests.
+/// `at` says where each crate's results are, and `before` has every crate below this one.
+fn object_steps(krate: &str, root: &str, conditions: &[String], uses: &[&str], before: &[String], at: &dyn Fn(&str) -> String) -> [String; 3] {
+    let library = LIBRARY_CRATES.iter().map(|c| c.0).collect::<Vec<_>>().join(",");
+    let line = |step: &str, words: &[String]| {
+        let words: Vec<String> = words.iter().map(|w| quoted(w)).collect();
+        format!("$R {step} --crate-name {} --library-crates {library} --threads $threads {}\n", quoted(krate), words.join(" "))
+    };
+    let own = |ending: &str| format!("{}.{ending}", at(krate));
+    let mut reads: Vec<String> = conditions.to_vec();
+    for used in uses {
+        reads.extend(["--interface".to_string(), format!("{}.rti", at(used)), "--codegen-interface".to_string(), format!("{}.rtc", at(used))]);
+    }
+    reads.push(root.to_string());
+    let with = |given: &[(&str, &str)], rest: &[String]| -> Vec<String> {
+        given.iter().flat_map(|(option, ending)| [option.to_string(), own(ending)]).chain(rest.iter().cloned()).collect()
+    };
+    let mut object = vec![own("rtb")];
+    object.extend(before.iter().map(|b| format!("{}.rtg", at(b))));
+    [
+        line("interface", &with(&[("--output", "rti"), ("--codegen-output", "rtc")], &reads)),
+        line("bodies", &with(&[("--output", "rtb"), ("--export-output", "rtg")], &reads)),
+        line("object", &with(&[("--output", "rts")], &object)),
+    ]
+}
+
+/// Compile the last unit with its tests, dependencies first, and run each test in a process of its own. Nothing is proved.
+pub fn test(units: &[&Unit], asked: &Asked) -> Result<Vec<Test>> {
+    let tested = units.last().context("nothing to test")?;
+    let program = format!("/rattle/{}", told("program"));
+    let cpus = processors()?.div_ceil(2);
+    let at = |name: &str| {
+        let shelf = if LIBRARY_CRATES.iter().any(|c| c.0 == name) { "/rat/built" } else { "../o" };
+        format!("{shelf}/{name}")
+    };
+    // Rattle's own library, once for each container.
+    let mut before: Vec<String> = vec![];
+    let mut library = String::new();
+    for (name, uses) in LIBRARY_CRATES {
+        let uses: Vec<&str> = uses.split(',').filter(|u| !u.is_empty()).collect();
+        library += &object_steps(name, &format!("/rat/library/{name}/src/lib.rt"), &[], &uses, &before, &at).concat();
+        before.push(name.to_string());
+    }
+    let mut steps = String::new();
+    for unit in units {
+        let names: Vec<String> = unit.uses.iter().map(|u| crate::project::krate(u)).collect();
+        let uses: Vec<&str> = ["core", "std"].into_iter().chain(names.iter().map(String::as_str)).collect();
+        let (krate, root) = (unit.krate(), format!("{}/{}", unit.krate(), unit.root));
+        let own = object_steps(&krate, &root, &conditions(unit), &uses, &before, &at);
+        if unit.tests {
+            // The list needs only what is below, so a crate with no tests is found out before the slow part.
+            let list = own[0].replacen("$R interface", "$R test-list", 1).replacen(&quoted(&format!("{}.rti", at(&krate))), "../list", 1);
+            let list = list.replacen(&format!("{} {}", quoted("--codegen-output"), quoted(&format!("{}.rtc", at(&krate)))), "", 1);
+            steps += &format!(
+                "if ! {} 2> ../said; then if grep -q 'has no tests' ../said; then exit 0; fi; cat ../said >&2; exit 1; fi\n",
+                list.trim_end()
+            );
+        }
+        steps += &own.concat();
+        before.push(krate);
+    }
+    let krate = tested.krate();
+    for harness in ["plain", "with_io"] {
+        let own = object_steps(harness, &format!("rat_harness/{harness}.rt"), &[], &["core", "std", &krate], &before, &at);
+        steps += &own[1..].concat();
+        let objects: String = before.iter().map(|b| format!("{}.rts ", quoted(&at(b)))).collect();
+        steps += &format!("$R link --crate-name {harness} --unproved --threads $threads --output ../{harness} {objects} ../o/{harness}.rts\n");
+    }
+    let id = format!("test-{}-{}", std::process::id(), &util::sha256(format!("{:?}{krate}", std::time::SystemTime::now()).as_bytes())[..8]);
+    let script = format!(
+        "R={}; threads={cpus}; mkdir -p /rat/built /rat/run/{id}/in /rat/run/{id}/o; chmod 755 /rat/run /rat/run/{id}; cd /rat/run/{id}/in; tar xf -
+exec 9> /rat/built.lock; flock 9
+if [ \"$(cat /rat/built/whole 2> /dev/null)\" != {} ]; then rm -rf /rat/built/*
+{library}echo {} > /rat/built/whole; fi
+flock -u 9
+{steps}chmod 755 ../plain ../with_io; cat ../list",
+        quoted(&program),
+        LIBRARY.trim(),
+        LIBRARY.trim()
+    );
+    let mut files: Vec<(String, Vec<u8>)> = sources(units).collect();
+    files.extend(HARNESS.iter().map(|(p, b)| (format!("rat_harness/{p}"), b.as_bytes().to_vec())));
+    let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
+    let name = container();
+    let went = docker(&["exec", "-i", &name, "sh", "-ec", &script], Some(&tar)).and_then(|built| {
+        if !built.status.success() {
+            bail!("Rattle can't compile `{}` with its tests.\n{}", tested.name, String::from_utf8_lossy(&built.stderr).trim());
+        }
+        for line in String::from_utf8_lossy(&built.stderr).lines().filter(|l| !l.contains("this build checks no proof")) {
+            eprintln!("{line}");
+        }
+        run_tests(&name, &id, &krate, &String::from_utf8_lossy(&built.stdout), asked, cpus)
+    });
+    docker(&["exec", &name, "rm", "-rf", &format!("/rat/run/{id}")], None)?;
+    went
+}
+
+fn run_tests(container: &str, id: &str, krate: &str, list: &str, asked: &Asked, jobs: usize) -> Result<Vec<Test>> {
+    struct Known {
+        id: String,
+        /// The text that the panic has to have, if it should panic.
+        panics: Option<Vec<u8>>,
+        runs: bool,
+    }
+    let mut found: Vec<(Known, Test)> = vec![];
+    for line in list.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        let (Some(own), Some(name)) = (words.first(), words.get(1)) else { bail!("Rattle's list of tests has the line `{line}`") };
+        if own.is_empty() || !own.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("Rattle's list of tests has the line `{line}`");
+        }
+        let name = name.strip_prefix(krate).and_then(|n| n.strip_prefix("::")).unwrap_or(name).to_string();
+        if !asked.wants(&name) {
+            continue;
+        }
+        let ignored = words.get(2) == Some(&"ignored");
+        let panics = (words.get(2) == Some(&"panics")).then(|| util::unhex(words.get(3).copied().unwrap_or_default())).transpose()?;
+        let known = Known { id: own.to_string(), panics, runs: !ignored || asked.ignored };
+        found.push((known, Test { name, passed: None, why: String::new(), seconds: 0.0, output: String::new() }));
+    }
+    // As nobody, so a test can't touch the prover, its results or what is built. The output comes back in hexadecimal.
+    let script = format!(
+        "t=$(mktemp -d /tmp/rat-XXXXXX); trap 'rm -rf \"$t\"' EXIT; cat > \"$t/ids\"; ulimit -c 0; ulimit -f 40960; mkdir \"$t/now\"; cd \"$t/now\"
+cat > \"$t/one\" <<'END'
+# BusyBox has no finer clock. This one counts hundredths of a second.
+clock() {{ read up rest < /proc/uptime; echo \"${{up%.*}}${{up#*.}}\"; }}
+from=$(clock); o=$1/$2
+for h in plain with_io; do
+  s=0; {{ timeout -k 5 {} /rat/run/{id}/$h $2 < /dev/null > $o.out 2> $o.err; }} 2> /dev/null || s=$?
+  [ $s = 52 ] || break
+done
+hex() {{ head -c 100000 $1 | od -An -v -tx1 | tr -d ' \\n'; }}
+{{ echo \"$2 $s $(( ($(clock) - from) * 10 )) .$(hex $o.out) .$(hex $o.err)\"; }} > $o.said
+END
+xargs -r -n1 -P{jobs} sh \"$t/one\" \"$t\" < \"$t/ids\" || true
+cat \"$t\"/*.said",
+        asked.seconds
+    );
+    let ids: String = found.iter().filter(|(k, _)| k.runs).map(|(k, _)| format!("{}\n", k.id)).collect();
+    if !ids.is_empty() {
+        let done = ran(&["exec", "-i", "-u", "65534:65534", "-w", "/tmp", container, "sh", "-c", &script], Some(ids.as_bytes()))?;
+        for line in String::from_utf8_lossy(&done.stdout).lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            let [own, status, millis, out, err] = words[..] else { bail!("a test's result can't be read") };
+            let Some((known, test)) = found.iter_mut().find(|(k, _)| k.id == own) else { bail!("a test that nobody asked for has a result") };
+            let (out, err) = (util::unhex(&out[1..])?, util::unhex(&err[1..])?);
+            test.why = match (&known.panics, status) {
+                (None, "50") => String::new(),
+                (Some(text), "132") if has_message(&err, text) => String::new(),
+                (Some(text), "132") => format!("it panicked without the message `{}`", String::from_utf8_lossy(text)),
+                (_, "50") => "it didn't panic".into(),
+                (_, "51") => "it returned an error".into(),
+                (_, "52") => "the harness doesn't have it".into(),
+                (_, "124" | "137" | "143") if millis.parse::<u64>().is_ok_and(|m| m + 100 >= u64::from(asked.seconds) * 1000) => {
+                    format!("it took more than {} s", asked.seconds)
+                }
+                (_, "132") => "it panicked".into(),
+                (_, "133") => "it ran out of stack or memory".into(),
+                (_, other) => format!("it ended with status {other}"),
+            };
+            test.passed = Some(test.why.is_empty());
+            test.seconds = millis.parse::<f64>().unwrap_or(0.0) / 1000.0;
+            test.output = String::from_utf8_lossy(&[out, err].concat()).into_owned();
+            // `timeout` names the signal that ended it, and `why` says that better.
+            for signal in ["Illegal instruction", "Terminated", "Killed", "Trace/breakpoint trap"] {
+                if let Some(rest) = test.output.trim_end().strip_suffix(signal) {
+                    test.output = rest.to_string();
+                }
+            }
+        }
+    }
+    if let Some((_, lost)) = found.iter().find(|(k, t)| k.runs && t.passed.is_none()) {
+        bail!("the test `{}` has no result", lost.name);
+    }
+    Ok(found.into_iter().map(|(_, test)| test).collect())
+}
+
+/// Whether the panic's message has this text. It follows the last `panicked: ` or `panicked at PLACE:` that starts a line,
+/// or else the first one, as in Rattle's own runner.
+fn has_message(said: &[u8], text: &[u8]) -> bool {
+    let said = String::from_utf8_lossy(said);
+    let after = |from: usize| {
+        let rest = &said[from + "panicked".len()..];
+        match rest.strip_prefix(": ") {
+            Some(message) => Some(message),
+            None => rest.strip_prefix(" at ")?.split_once('\n').filter(|(place, _)| place.ends_with(':')).map(|(_, message)| message),
+        }
+    };
+    let all: Vec<(usize, &str)> = said.match_indices("panicked").filter_map(|(i, _)| Some((i, after(i)?))).collect();
+    let starts = |i: usize| i == 0 || said.as_bytes()[i - 1] == b'\n';
+    let message = all.iter().rev().find(|(i, _)| starts(*i)).or(all.first()).map_or("", |m| m.1);
+    message.contains(&*String::from_utf8_lossy(text))
 }
 
 pub struct Verdict {
@@ -449,4 +687,17 @@ exec 9> /rat/lock; flock 9
         bail!("the prover stopped early. {}", String::from_utf8_lossy(&done.stderr).trim());
     }
     Ok(verdicts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panics_message() {
+        assert!(has_message(b"thread panicked at src/lib.rt:3:4:\ntoo big\n", b"too big"));
+        assert!(has_message(b"panicked: a\nnoise\npanicked: b\n", b"b"));
+        assert!(!has_message(b"panicked: a\npanicked: b\n", b"a"));
+        assert!(has_message(b"", b"") && !has_message(b"too big", b"too big"));
+    }
 }

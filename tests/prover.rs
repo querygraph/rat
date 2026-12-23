@@ -259,6 +259,31 @@ fn cargo_projects() {
     let built = Command::new("cargo").args(["check", "--locked"]).current_dir(w.at("app")).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
 
+    // A better copy of the same version is on a registry of its own. Nobody has to take it, and `rat cargo` does.
+    let folder = w.2.take();
+    let lib = std::fs::read_to_string(w.at("slab/src/lib.rs")).unwrap();
+    w.write("slab/src/lib.rs", &format!("{lib}\n// better\n"));
+    let again = ["den", "rox", "den", "slab", "--unproved", "--untried", "--url", &url];
+    let (good, said) = w.rat(".", &again);
+    assert!(!good && said.contains("as revision 2"), "{said}");
+    let said = w.ok(".", &[&again[..], &["--revise", "It has one more comment"]].concat());
+    assert!(said.contains("slab 0.4.12 (revision 2)"), "{said}");
+    w.sign();
+    w.2 = folder;
+    assert!(w.ok("app", &["cargo", "--check"]).contains("the den has revision 2"));
+    assert_eq!(files(&w), after);
+    assert!(w.ok("app", &["cargo"]).contains("slab 0.4.12 (revision 2): the den's copy"));
+    assert!(files(&w)[1].contains(&format!("sparse+{url}/rox/r2/")), "{:?}", files(&w));
+    let built = Command::new("cargo").args(["check", "--locked"]).current_dir(w.at("app")).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    w.ok("app", &["cargo", "--check"]);
+    w.ok(".", &["den", "yank", "den", "rox:slab", "0.4.12", "It is no better", "--revision", "2"]);
+    w.sign();
+    let (good, said) = w.rat("app", &["cargo", "--check"]);
+    assert!(!good && said.contains("Run `rat cargo`"), "{said}");
+    w.ok("app", &["cargo"]);
+    assert_eq!(files(&w), after);
+
     w.ok("app", &["cargo", "--remove"]);
     assert_eq!(files(&w), before);
     w.ok("app", &["cargo", "--except", "slab"]);
@@ -268,14 +293,14 @@ fn cargo_projects() {
     let entry = w.at("den/rox/sl/ab/slab");
     let honest = std::fs::read_to_string(&entry).unwrap();
     let place = w.at("den/rox/crates/slab/0.4.12");
-    let archive = std::fs::read_dir(&place).unwrap().next().unwrap().unwrap().path();
+    let first: serde_json::Value = serde_json::from_str(&honest).unwrap();
     let bytes = original::pack(
         &w.at("evil.crate"),
         "slab-0.4.12",
         &[("Cargo.toml", "[package]\nname = \"slab\"\nversion = \"0.4.12\"\n[features]\ndefault = [\"std\"]\nstd = []\n"), ("src/lib.rs", "")],
     );
     std::fs::copy(w.at("evil.crate"), place.join(format!("{bytes}.crate"))).unwrap();
-    let good_sum = archive.file_stem().unwrap().to_str().unwrap();
+    let good_sum = first["cksum"].as_str().unwrap();
     std::fs::write(&entry, honest.replace(good_sum, &bytes)).unwrap();
     // Cargo keeps what it read of an index for each address, so this den gets a new one.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -287,4 +312,87 @@ fn cargo_projects() {
     let (good, said) = w.rat("app", &["cargo"]);
     assert!(!good && said.contains("than the one that it signed for"), "{said}");
     assert_eq!(files(&w), before, "all is as it was");
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn tests_run_and_their_claims_are_proved() {
+    let w = World::new();
+    w.ok(".", &["new", "work", "--workspace"]);
+    w.ok("work", &["new", "two"]);
+    w.ok("work", &["new", "sum"]);
+    w.write("work/two/src/lib.rt", "pub fn two() -> u8 ensures { result ≡ 2 } { 2 }\n");
+    w.ok("work/sum", &["add", "--dev", "two"]);
+    let tests = |claim: &str| {
+        format!(
+            r#"#[total]
+pub fn next(n: u8) -> u8 requires {{ n < 255 }} ensures {{ result ≡ n + 1 }} {{ n + 1 }}
+#[cfg(test)]
+mod tests {{
+    fn one() -> u8 ensures {{ result ≡ {claim} }} {{ 1 }}
+    #[test] fn right() {{ assert!(super::next(one()) == two::two()); }}
+    #[test] fn wrong() {{ assert!(super::next(1) == 3); }}
+    #[test] #[should_panic] fn panics() {{ panic!("x"); }}
+    #[test] #[should_panic] fn does_not() {{ }}
+    #[test] #[ignore] fn left_out() {{ assert!(false); }}
+}}
+#[test] fn reads() requires io {{ [] ≡ io.old }} always io {{ ⊤ }} {{ }}
+"#
+        )
+    };
+    w.write("work/sum/src/lib.rt", &tests("1"));
+    let (good, said) = w.rat("work", &["test"]);
+    for line in ["two 0.1.0: no tests", "✓ tests::right", "✗ tests::wrong: it panicked", "✓ tests::panics", "✗ tests::does_not: it didn't panic"]
+    {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    assert!(
+        !good && said.contains("- tests::left_out (ignored)") && said.contains("✓ reads") && said.contains("3 passed, 2 failed, 1 ignored"),
+        "{said}"
+    );
+    let (good, said) = w.rat("work/sum", &["test", "left_out", "--ignored", "--json"]);
+    assert!(!good && said.contains("\"result\": \"failed\""), "{said}");
+    assert!(!w.rat("work", &["test", "no_such"]).0);
+    // Proofs of the tests are asked for by themselves, and `rat prove` leaves them out.
+    let said = w.ok("work", &["test", "right", "reads", "--prove", "-p", "sum"]);
+    assert!(said.contains("✓ sum 0.1.0, with its tests") && said.contains("✓ rat_io_tests"), "{said}");
+    w.write("work/sum/src/lib.rt", &tests("9"));
+    let (good, said) = w.rat("work/sum", &["test", "right", "--prove"]);
+    assert!(!good && said.contains("✓ tests::right") && said.contains("✗ sum 0.1.0, with its tests"), "{said}");
+    w.ok("work/sum", &["prove"]);
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn a_test_has_limits() {
+    let w = World::new();
+    w.ok(".", &["new", "wild"]);
+    w.write(
+        "wild/src/lib.rt",
+        r#"#![dialect(Rust)]
+#[cfg(test)]
+mod tests {
+    #[test] fn forever() { loop {} }
+    #[test] fn forges() { assert!(std::fs::write("/rat/work/forged", "x").is_err()); }
+    #[test] #[should_panic(expected = "too big")] fn says() { panic!("it is too big"); }
+    #[test] #[should_panic(expected = "too big")] fn says_else() { panic!("small"); }
+    #[test] fn fails() -> Result<(), u8> { println!("a word before"); Err(1) }
+}
+"#,
+    );
+    let (good, said) = w.rat("wild", &["test", "--timeout", "2"]);
+    let timed: serde_json::Value =
+        serde_json::from_str(w.rat("wild", &["test", "forever", "--timeout", "1", "--json"]).1.split("error:").next().unwrap()).unwrap();
+    let seconds = timed["packages"][0]["tests"][0]["seconds"].as_f64().unwrap();
+    assert!((0.9..5.0).contains(&seconds), "{seconds}");
+    for line in [
+        "✗ tests::forever: it took more than 2 s",
+        "✓ tests::forges",
+        "✓ tests::says\n",
+        "✗ tests::says_else: it panicked without the message `too big`",
+        "✗ tests::fails: it returned an error\n      a word before",
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    assert!(!good);
 }

@@ -4,7 +4,7 @@
 //! signed list, and then holds the checksums in Cargo.lock against it.
 use crate::count;
 use crate::den::Client;
-use crate::rox::Copy;
+use crate::rox::{self, Copy};
 use crate::util;
 use anyhow::{Context, Result, bail};
 use semver::Version;
@@ -28,7 +28,8 @@ pub struct Asked<'a> {
 struct Used {
     name: String,
     version: Version,
-    ours: bool,
+    /// Which of the den's registries it is from, if any.
+    ours: Option<u32>,
     features: BTreeSet<String>,
 }
 
@@ -43,6 +44,26 @@ fn cargo(dir: &Path, asked: &Asked, locked: bool) -> Result<Value> {
     Ok(serde_json::from_slice(&done.stdout)?)
 }
 
+/// The registry that has these revisions.
+fn registry(index: &str, revision: u32) -> String {
+    format!("{index}{}", rox::shelf_of(revision))
+}
+
+/// The revision that a source has, if it is one of the den's registries.
+fn revision(source: &str, index: &str) -> Option<u32> {
+    let rest = source.strip_prefix(index)?;
+    if rest.is_empty() { Some(1) } else { rest.strip_prefix('r')?.strip_suffix('/')?.parse().ok().filter(|n| *n > 1) }
+}
+
+/// What .cargo/config.toml calls that registry.
+fn called(revision: u32) -> String {
+    if revision == 1 { REGISTRY.into() } else { format!("{REGISTRY}-r{revision}") }
+}
+
+fn is_ours(called: &str) -> bool {
+    called == REGISTRY || called.strip_prefix(REGISTRY).and_then(|r| r.strip_prefix("-r")).is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
 fn used(read: &Value, index: &str) -> Result<Vec<Used>> {
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let words = |v: &Value| list(v).iter().filter_map(|f| f.as_str()).map(str::to_string).collect::<BTreeSet<_>>();
@@ -51,8 +72,8 @@ fn used(read: &Value, index: &str) -> Result<Vec<Used>> {
     let mut found = vec![];
     for package in list(&read["packages"]) {
         let source = package["source"].as_str().unwrap_or_default();
-        let ours = source == index;
-        if ours || CRATES_IO.contains(&source) {
+        let ours = revision(source, index);
+        if ours.is_some() || CRATES_IO.contains(&source) {
             found.push(Used {
                 name: package["name"].as_str().unwrap_or_default().into(),
                 version: package["version"].as_str().unwrap_or_default().parse()?,
@@ -65,13 +86,14 @@ fn used(read: &Value, index: &str) -> Result<Vec<Used>> {
     Ok(found)
 }
 
-/// The checksum that Cargo.lock has for a crate, and whether it is from the den.
-fn locked(lock: &str, used: &Used, index: &str) -> Option<(String, bool)> {
+/// The checksum that Cargo.lock has for a crate, and which of the den's registries it is from, if any.
+fn locked(lock: &str, used: &Used, index: &str) -> Option<(String, Option<u32>)> {
     let lock: toml::Table = lock.parse().ok()?;
     lock.get("package")?.as_array()?.iter().find_map(|p| {
         let word = |key: &str| p.get(key).and_then(|v| v.as_str()).unwrap_or_default();
-        let ours = word("source") == index;
-        let same = word("name") == used.name && word("version") == used.version.to_string() && (ours || CRATES_IO.contains(&word("source")));
+        let ours = revision(word("source"), index);
+        let same =
+            word("name") == used.name && word("version") == used.version.to_string() && (ours.is_some() || CRATES_IO.contains(&word("source")));
         same.then(|| (word("checksum").to_string(), ours))
     })
 }
@@ -86,24 +108,27 @@ fn table<'a>(doc: &'a mut Table, name: &str) -> Result<&'a mut Table> {
 fn settings(old: &str, index: &str, copies: &[&Copy]) -> Result<String> {
     let mut doc: DocumentMut = old.parse().context(".cargo/config.toml has a mistake")?;
     let registries = table(&mut doc, "registries")?;
-    if let Some(is) = registries.get(REGISTRY).and_then(|d| d.get("index")).and_then(|i| i.as_str())
-        && is != index
-    {
-        bail!(".cargo/config.toml has another registry with the name `{REGISTRY}`: {is}");
+    let known: Vec<String> = registries.iter().map(|(k, _)| k.to_string()).filter(|k| is_ours(k)).collect();
+    for name in known {
+        if let Some(is) = registries.get(&name).and_then(|d| d.get("index")).and_then(|i| i.as_str())
+            && revision(is, index).is_none_or(|r| called(r) != name)
+        {
+            bail!(".cargo/config.toml has another registry with the name `{name}`: {is}");
+        }
+        registries.remove(&name);
     }
-    registries.remove(REGISTRY);
-    if !copies.is_empty() {
+    for revision in copies.iter().map(|c| c.revision).collect::<BTreeSet<_>>() {
         let mut den = Table::new();
-        den.insert("index", toml_edit::value(index));
-        registries.insert(REGISTRY, Item::Table(den));
+        den.insert("index", toml_edit::value(registry(index, revision)));
+        registries.insert(&called(revision), Item::Table(den));
     }
     if registries.is_empty() {
         doc.remove("registries");
     }
     let patch = table(&mut doc, "patch")?;
     let theirs = table(patch, "crates-io")?;
-    let is_ours = |item: &Item| item.get("registry").and_then(|r| r.as_str()) == Some(REGISTRY);
-    let old: Vec<String> = theirs.iter().filter(|(_, item)| is_ours(item)).map(|(key, _)| key.to_string()).collect();
+    let from_us = |item: &Item| item.get("registry").and_then(|r| r.as_str()).is_some_and(is_ours);
+    let old: Vec<String> = theirs.iter().filter(|(_, item)| from_us(item)).map(|(key, _)| key.to_string()).collect();
     for key in old {
         theirs.remove(&key);
     }
@@ -114,7 +139,7 @@ fn settings(old: &str, index: &str, copies: &[&Copy]) -> Result<String> {
             bail!(".cargo/config.toml already patches `{key}`. Take that out, or use --except {}.", copy.name);
         }
         let mut line = InlineTable::new();
-        line.insert("registry", REGISTRY.into());
+        line.insert("registry", called(copy.revision).into());
         line.insert("version", format!("={}", copy.version).into());
         if !alone {
             line.insert("package", copy.name.as_str().into());
@@ -146,7 +171,7 @@ impl Drop for Undo {
 
 fn describe(copy: &Copy, used: &Used) {
     let changes = if copy.as_published() { "as published".into() } else { format!("the den's copy, {}", count(copy.origin.changes.len(), "change")) };
-    println!("{} {}: {changes}, {}", copy.name, copy.version, if copy.proof.is_some() { "proved safe" } else { "not proved" });
+    println!("{} {}: {changes}, {}", copy.name, copy.shown(), if copy.proof.is_some() { "proved safe" } else { "not proved" });
     for r in copy.records.iter().filter(|_| copy.proof.is_none()) {
         println!(
             "  Rox: {} of {} functions are safe, and {} more are if the parts that it set aside are.{}",
@@ -186,9 +211,8 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
 
     let (mut chosen, mut others, mut newer) = (vec![], 0, vec![]);
     for used in used(&read, &index)? {
-        let start = format!("copies/{}/", used.name);
-        let listed = client.root()?.rox.keys().filter_map(|p| p.strip_prefix(&start)?.strip_suffix(".json")?.parse::<Version>().ok());
-        let versions: Vec<Version> = listed.collect();
+        let listed = client.root()?.rox.keys().filter_map(|p| rox::record_path(p).filter(|(_, name, _)| *name == used.name));
+        let versions: Vec<Version> = listed.map(|(.., version)| version).collect();
         if !versions.contains(&used.version) {
             let fits = semver::VersionReq::parse(&format!("^{}", used.version))?;
             match versions.into_iter().filter(|v| fits.matches(v)).max() {
@@ -199,15 +223,28 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
             }
             continue;
         }
-        let copy = client.copy(&used.name, &used.version)?;
+        let copies: Vec<Copy> = client.revisions(&used.name)?.into_iter().filter(|c| c.version == used.version).collect();
+        // The newest is the best, and one that Rattle can't compile is as good for Cargo.
+        let live = || copies.iter().filter(|c| c.yanked.is_none());
+        let best = live().max_by_key(|c| c.revision).or(copies.last()).context("the den lists no copy")?;
         let (sum, ours) = locked(&lock, &used, &index).with_context(|| format!("Cargo.lock has no {} {}", used.name, used.version))?;
-        let want = if ours { &copy.sha256 } else { &copy.origin.original.checksum };
+        let now = ours.and_then(|r| copies.iter().find(|c| c.revision == r));
+        if let Some(r) = ours.filter(|_| now.is_none()) {
+            bail!("the den has no revision {r} of {} {}", used.name, used.version);
+        }
+        // A new revision doesn't make a project wrong that has an older one, unless that was yanked.
+        let settled = if ours.is_some() { now.filter(|c| c.yanked.is_none()) } else { live().find(|c| c.as_published()) };
+        let copy = settled.filter(|_| asked.check).unwrap_or(best).clone();
+        if copy.revision < best.revision {
+            newer.push(format!("{} {}: the den has revision {}. `rat cargo` takes it.", used.name, used.version, best.revision));
+        }
+        let want = now.map_or(&copy.origin.original.checksum, |c| &c.sha256);
         if sum != *want {
             bail!("{} {} in Cargo.lock isn't the one that the den signed for: {sum}, not {want}", used.name, used.version);
         }
         if asked.except.contains(&used.name) {
             others += 1;
-        } else if let Some(why) = copy.yanked.as_ref().filter(|_| !used.ours) {
+        } else if let Some(why) = copy.yanked.as_ref().filter(|_| used.ours.is_none()) {
             println!("{} {}: left alone, since its copy was yanked: {why}", used.name, used.version);
         } else {
             chosen.push((used, copy));
@@ -220,7 +257,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     let new = settings(&old, &index, &changed)?;
     let same = new == old;
     if asked.check {
-        if !same || chosen.iter().any(|(u, c)| !u.ours && !c.as_published()) {
+        if !same || chosen.iter().any(|(u, c)| u.ours != Some(c.revision) && !c.as_published()) {
             bail!("this project isn't up to date with the den. Run `rat cargo`.");
         }
     } else if !same {
@@ -236,8 +273,8 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         let now = used(&cargo(&here, asked, false)?, &index)?;
         let lock = std::fs::read_to_string(&lock_place)?;
         for copy in &changed {
-            let taken = now.iter().find(|u| u.ours && u.name == copy.name && u.version == copy.version);
-            let Some((sum, true)) = taken.and_then(|u| locked(&lock, u, &index)) else {
+            let taken = now.iter().find(|u| u.ours == Some(copy.revision) && u.name == copy.name && u.version == copy.version);
+            let Some((sum, Some(_))) = taken.and_then(|u| locked(&lock, u, &index)) else {
                 bail!(
                     "Cargo doesn't take the den's {0} {1}. The project may patch it already. --except {0} leaves it alone.",
                     copy.name,
@@ -304,6 +341,15 @@ mod tests {
         let made = settings(mine, at, &[&a]).unwrap();
         assert!(made.contains("# my log") && made.contains("slab"));
         assert_eq!(settings(&made, at, &[]).unwrap(), mine);
+        // Another revision is on another registry, and an update leaves none behind.
+        let better = Copy { revision: 2, ..copy("slab", "0.4.12") };
+        let both = settings(&settings(mine, at, &[&a]).unwrap(), at, &[&better, &b]).unwrap();
+        let read: toml::Table = both.parse().unwrap();
+        assert_eq!(read["registries"]["den-r2"]["index"].as_str(), Some("sparse+https://a/rox/r2/"));
+        assert_eq!(read["patch"]["crates-io"]["slab"]["registry"].as_str(), Some("den-r2"));
+        assert_eq!(read["patch"]["crates-io"]["rand_core"]["registry"].as_str(), Some("den"));
+        assert_eq!(settings(&both, at, &[]).unwrap(), mine);
+        assert_eq!((revision(at, at), revision("sparse+https://a/rox/r1/", at), revision("sparse+https://a/rox/r2/", at)), (Some(1), None, Some(2)));
         assert!(settings("[registries.den]\nindex = \"sparse+https://b/\"\n", at, &[&a]).is_err());
         assert!(settings("[patch.crates-io]\nslab = { path = \"s\" }\n", at, &[&a]).is_err());
     }

@@ -103,6 +103,7 @@ pub fn published(manifest: &Manifest) -> Result<Manifest> {
             }
         }
     }
+    out.dev_dependencies.clear();
     out.grants.clear();
     out.policy = Default::default();
     out.den = None;

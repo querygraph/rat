@@ -52,6 +52,9 @@ pub struct Manifest {
     pub package: Package,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, Dep>,
+    /// Only for this package's own tests. Those who use it never see them.
+    #[serde(default, rename = "dev-dependencies", skip_serializing_if = "BTreeMap::is_empty")]
+    pub dev_dependencies: BTreeMap<String, Dep>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub grants: BTreeMap<String, BTreeSet<Cap>>,
     #[serde(default, skip_serializing_if = "Policy::is_default")]
@@ -151,6 +154,26 @@ pub struct DenAt {
     pub key: String,
 }
 
+/// The rat.toml of a workspace: packages that share a lock file, and what only a whole project decides.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shared {
+    pub workspace: Members,
+    #[serde(default)]
+    pub grants: BTreeMap<String, BTreeSet<Cap>>,
+    #[serde(default)]
+    pub policy: Policy,
+    #[serde(default)]
+    pub den: Option<DenAt>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Members {
+    /// Folders, and `FOLDER/*` for each package in one.
+    pub members: Vec<String>,
+}
+
 /// Rattle's library and logic have these names, and a build holds each name once.
 const TAKEN: &[&str] = &[
     "core",
@@ -171,6 +194,7 @@ const TAKEN: &[&str] = &[
     "ghost",
     "result",
     "rat",
+    "rat_workspace",
     "rattle",
     "antt",
     "test",
@@ -227,7 +251,10 @@ pub fn parse(text: &str) -> Result<Manifest> {
             bail!("`{word}` names no axiom or module");
         }
     }
-    for (name, dep) in &manifest.dependencies {
+    if let Some(name) = manifest.dev_dependencies.keys().find(|n| manifest.dependencies.contains_key(*n)) {
+        bail!("`{name}` is in both [dependencies] and [dev-dependencies]. Tests can use both, so the first is enough.");
+    }
+    for (name, dep) in manifest.dependencies.iter().chain(&manifest.dev_dependencies) {
         if dep.key(name).starts_with(ROX) {
             check_crate(name)?
         } else {
@@ -258,16 +285,44 @@ pub fn parse(text: &str) -> Result<Manifest> {
             }
         }
     }
-    for name in manifest.grants.keys() {
-        name.strip_prefix(ROX).map_or_else(|| check_name(name), check_crate)?;
-    }
+    check_grants(&manifest.grants)?;
     Ok(manifest)
 }
 
-pub fn load(dir: &Path) -> Result<Manifest> {
+fn check_grants(grants: &BTreeMap<String, BTreeSet<Cap>>) -> Result<()> {
+    grants.keys().try_for_each(|name| name.strip_prefix(ROX).map_or_else(|| check_name(name), check_crate))
+}
+
+/// The rat.toml of a workspace, if this is one.
+pub fn parse_shared(text: &str) -> Result<Option<Shared>> {
+    let table: toml::Table = toml::from_str(text).context("rat.toml has a mistake")?;
+    if !table.contains_key("workspace") {
+        return Ok(None);
+    }
+    if table.contains_key("package") || table.contains_key("dependencies") {
+        bail!("a rat.toml has either [workspace] or [package]. Move the package into a folder of its own, and list that in `members`.");
+    }
+    let shared: Shared = table.try_into().context("rat.toml has a mistake")?;
+    for member in &shared.workspace.members {
+        if !pack::is_safe(member.strip_suffix("/*").unwrap_or(member)) {
+            bail!("`members` lists folders below this one, and FOLDER/* for each package in one, but not `{member}`");
+        }
+    }
+    check_grants(&shared.grants)?;
+    Ok(Some(shared))
+}
+
+fn text(dir: &Path) -> Result<String> {
     let path = dir.join(FILE);
-    let text = String::from_utf8(util::read(&path)?).with_context(|| format!("{} isn't UTF-8", path.display()))?;
-    parse(&text).with_context(|| format!("in {}", path.display()))
+    String::from_utf8(util::read(&path)?).with_context(|| format!("{} isn't UTF-8", path.display()))
+}
+
+pub fn load_shared(dir: &Path) -> Result<Option<Shared>> {
+    parse_shared(&text(dir)?).with_context(|| format!("in {}", dir.join(FILE).display()))
+}
+
+pub fn load(dir: &Path) -> Result<Manifest> {
+    parse(&text(dir)?).with_context(|| format!("in {}", dir.join(FILE).display()))
 }
 
 /// The nearest folder with a manifest, from here up.

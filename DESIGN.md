@@ -52,6 +52,14 @@ exact version, or a package with nothing older, doesn't wait.
 **Proof in a container.** Sources stream in and results stream out. It has no network, no mounts and no capabilities. So
 it doesn't matter which folders Docker shares, or whether Docker is on this machine.
 
+**Tests in processes of their own.** `rat test` uses Rattle's harness programs and its rules for what passes, so a test means the
+same here and in Bazel. Each test runs alone, so one that aborts or never ends fails only itself. `[dev-dependencies]` are resolved
+and locked with the rest, and they are left out of what is published. They need grants like any other package.
+
+**A workspace has one lock file.** A build holds one version of each package, so packages that are built together have to agree, and
+one lock is where they do. Grants, the cooldown and the den are choices for the whole, so only the rat.toml at the top has them. A
+member uses another by its version, and gets the one beside it. So nothing has to be rewritten to publish it.
+
 **Bazel builds what rat chose.** Rattle's build is in Bazel, so rat works with it and doesn't compete. rat picks versions, checks
 contracts and grants, and writes the lock. One generated file, `rat.bzl`, lets Bazel read that lock. The other way is
 to put each package in a Bazel registry and to list it again in MODULE.bazel. Then two resolvers choose versions, with
@@ -77,7 +85,9 @@ an import feature:
 - Rattle compiles each crate when it is shelved. If it can't, the den gives the reason, and rat doesn't offer the crate to a
   Rattle project. rustc may still build it.
 - "Rox checked it" and "rat proved it" are separate statements, and a copy with neither says "Not proved".
-- A copy never changes. A revision will need a shelf of its own.
+- A copy never changes. Cargo has room for one archive of each version in a registry, so a better copy goes on a registry of its
+  own: `rox/r2/`, then `rox/r3/`. The den says what is better about it. A lock file names a copy by its hash, so a project moves only
+  when it says so. `rat cargo --check` accepts an older copy and mentions the newer one, unless the older one was yanked.
 - Only copies with a permissive licence and the original's licence files are accepted.
 
 ## The other two
@@ -117,5 +127,6 @@ a second keeper.
 - Of the crates in Rattle's own repository, it can't read 11 of 1813, `core` among them. It refuses such a package.
 - A stale mirror looks like a quiet den. Only its date tells.
 - A proof is trusted to whoever is named: the publisher, the den, or you. Rattle isn't hardened against hostile source.
-- There are no workspaces, no dev dependencies and no `rat test`.
+- `rat test` proves nothing by itself, and a test in a package with unproved parts can pass with undefined behavior.
+- A workspace's packages can't use two versions of one package, even if they are never built together.
 - One Rattle version: the prover that rat was built with.

@@ -4,7 +4,7 @@ use crate::den::{self, Client, Folder, Index, Proof, Prover, Release, only_grew}
 use crate::iface::{self, Change, Finding};
 use crate::manifest::{self, ROX};
 use crate::pack::{self, Files};
-use crate::project::{Mode, Project, Unit};
+use crate::project::{Lock, Member, Mode, Project, Unit};
 use crate::{prover, rox, util};
 use anyhow::{Context, Result, bail};
 use semver::Version;
@@ -110,10 +110,35 @@ fn lookalike(a: &str, b: &str) -> bool {
 }
 
 pub fn publish(project: &Project, folder: &Folder, unproved: bool) -> Result<()> {
+    let lock = project.settle(Mode::Usual, &[])?;
+    let chosen = project.chosen();
+    if let [member] = chosen[..] {
+        return publish_one(project, &lock, member, folder, unproved);
+    }
+    // All of a workspace: what others use comes first, and what the den has already is left as it is.
+    for unit in project.units(&lock, &chosen, false)? {
+        let Some(member) = chosen.iter().find(|m| m.name() == unit.name) else { continue };
+        let version = &unit.manifest.package.version;
+        if unit.is_program() {
+            println!("{} is a program, and a den holds libraries", unit.name);
+        } else if folder.index(&unit.name)?.is_some_and(|i| i.versions.iter().any(|r| r.version == *version)) {
+            let last = folder.index(&unit.name)?.and_then(|i| i.versions.into_iter().find(|r| r.version == *version));
+            if last.is_some_and(|r| r.sha256 != util::sha256(&archive(&unit).map(|a| a.1).unwrap_or_default())) {
+                bail!("the den has another {} {version}, and a release never changes. `rat bump -p {}` picks the next number.", unit.name, unit.name);
+            }
+            println!("{} {version} is in the den already", unit.name);
+        } else {
+            publish_one(project, &lock, member, folder, unproved)?;
+        }
+    }
+    Ok(())
+}
+
+fn publish_one(project: &Project, lock: &Lock, member: &Member, folder: &Folder, unproved: bool) -> Result<()> {
     if !folder.0.join("index").is_dir() {
         bail!("{} isn't a den: it has no index folder. `mkdir -p {}/index` starts one.", folder.0.display(), folder.0.display());
     }
-    let own = project.own()?;
+    let own = member.own()?;
     let package = &own.manifest.package;
     if package.description.trim().is_empty() || package.license.trim().is_empty() {
         bail!("`description` and `license` in rat.toml have to say something");
@@ -124,8 +149,9 @@ pub fn publish(project: &Project, folder: &Folder, unproved: bool) -> Result<()>
     if own.is_program() {
         bail!("a den holds libraries, and this is a program");
     }
-    let lock = project.settle(Mode::Usual, &[])?;
-    if let Some(git) = lock.packages.iter().find(|p| p.source.starts_with("git:")) {
+    let units = project.units(lock, &[member], false)?;
+    let below: Vec<_> = lock.packages.iter().filter(|p| p.name != own.name && units.iter().any(|u| u.name == p.name)).collect();
+    if let Some(git) = below.iter().find(|p| p.source.starts_with("git:")) {
         bail!("it uses `{}` from git, and those who install it would get another one from the den. Publish that first.", git.name);
     }
     let (new, bytes) = archive(&own)?;
@@ -152,14 +178,20 @@ pub fn publish(project: &Project, folder: &Folder, unproved: bool) -> Result<()>
     if !unproved {
         eprintln!("Proving {} {} and what it uses", package.name, package.version);
         prover::start()?;
-        let units = project.units(&lock)?;
         let failed: Vec<_> = prover::prove(&units.iter().collect::<Vec<_>>())?.into_iter().filter(|v| !v.proved).collect();
         if let Some(first) = failed.first() {
             bail!("`{}` isn't proved. `--unproved` publishes it anyway, and says so.\n{}", first.name, first.log.trim());
         }
         if own.manifest.package.unproved.is_empty() {
-            let with = lock.packages.iter().map(|p| (p.name.clone(), p.version.clone())).collect();
-            proof = Some(Proof { by: Prover::Publisher, rattle: prover::rattle().to_string(), with });
+            let with = below.iter().map(|p| (p.name.clone(), p.version.clone())).collect();
+            let mut revisions = BTreeMap::new();
+            for copy in below.iter().filter(|p| p.name.starts_with(ROX)) {
+                let of = project.client()?.locked_copy(&copy.name[ROX.len()..], &copy.version, &copy.sha256)?.revision;
+                if of > 1 {
+                    revisions.insert(copy.name.clone(), of);
+                }
+            }
+            proof = Some(Proof { by: Prover::Publisher, rattle: prover::rattle().to_string(), with, revisions });
         }
     }
     let release = Release {
@@ -240,7 +272,7 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
         }
         rox::unpack(&bytes, &copy.name, &copy.version)?;
         copy.check()?;
-        rox::check_listed(&folder.0, &copy).with_context(|| format!("Cargo can't use roxified {} {}", copy.name, copy.version))?;
+        rox::check_listed(&folder.0, &copy).with_context(|| format!("Cargo can't use roxified {} {}", copy.name, copy.shown()))?;
         for record in &copy.records {
             if util::sha256(&util::read(&folder.0.join(format!("rox/reports/{}.json", record.report)))?) != record.report {
                 bail!("a report about roxified {} {} was changed", copy.name, copy.version);
@@ -266,9 +298,9 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
         }
         let now = rox::copies(&folder.0)?;
         for old in rox::copies(&base.0)? {
-            let kept = now.iter().find(|c| (&c.name, &c.version) == (&old.name, &old.version));
+            let kept = now.iter().find(|c| c.path() == old.path());
             if !kept.is_some_and(|c| c.sha256 == old.sha256 && old.records.iter().all(|r| c.records.contains(r))) {
-                bail!("roxified {} {} changed after it was published", old.name, old.version);
+                bail!("roxified {} {} changed after it was published", old.name, old.shown());
             }
         }
     }
@@ -279,14 +311,17 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
 pub fn prove_again(folder: &Folder, name: &str, version: &Version) -> Result<()> {
     let mut index = folder.index(name)?.with_context(|| format!("the den has no `{name}`"))?;
     let release = index.versions.iter_mut().find(|r| r.version == *version).with_context(|| format!("the den has no {name} {version}"))?;
-    let named =
-        release.proof.as_ref().map(|p| p.with.clone()).with_context(|| format!("nobody has said which versions {name} {version} was proved with"))?;
+    let (named, revisions) = release
+        .proof
+        .as_ref()
+        .map(|p| (p.with.clone(), p.revisions.clone()))
+        .with_context(|| format!("nobody has said which versions {name} {version} was proved with"))?;
     let mut units = vec![];
     for (used, at) in &named {
         if used.starts_with(ROX) {
             let copy = rox::copies(&folder.0)?
                 .into_iter()
-                .find(|c| used[ROX.len()..] == c.name && c.version == *at)
+                .find(|c| used[ROX.len()..] == c.name && c.version == *at && c.revision == revisions.get(used).copied().unwrap_or(1))
                 .with_context(|| format!("the den has no {used} {at}"))?;
             let bytes = util::read(&folder.0.join("rox").join(rox::archive_path(&copy.name, &copy.version, &copy.sha256)))?;
             units.push(crate::project::rox_unit(&copy, rox::unpack(&bytes, &copy.name, &copy.version)?));
@@ -307,7 +342,7 @@ pub fn prove_again(folder: &Folder, name: &str, version: &Version) -> Result<()>
     if units.iter().any(|u| !u.manifest.package.unproved.is_empty()) {
         bail!("it leaves modules unproved");
     }
-    release.proof = Some(Proof { by: Prover::Den, rattle: prover::rattle().to_string(), with: named });
+    release.proof = Some(Proof { by: Prover::Den, rattle: prover::rattle().to_string(), with: named, revisions });
     folder.save(&index)?;
     println!("Proved {name} {version} here. Sign the den to say so.");
     Ok(())

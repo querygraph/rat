@@ -146,17 +146,23 @@ fn copies(name: &str, list: &[&Copy]) -> String {
     for copy in list {
         let o = &copy.origin;
         let version = e(&copy.version.to_string());
+        let shelf = rox::shelf_of(copy.revision);
+        let registry = if copy.revision == 1 { "den".into() } else { format!("den-r{}", copy.revision) };
         let from_rattle = match &copy.unfit {
             Some(why) => format!("<p class=\"no\">Not yet: Rattle can’t compile it, so it is for Cargo only. It says: {}</p>", e(why)),
             None => format!("<pre>rat add {} --rox</pre>", e(name)),
         };
         body += &format!(
-            "<h2>{version}</h2>\n<p class=\"lead\">{}</p>\n<p>{}{} with the features {}.</p>\n",
+            "<h2>{}</h2>\n<p class=\"lead\">{}</p>\n<p>{}{} with the features {}.</p>\n",
+            e(&copy.shown()),
             e(&copy.description),
             proof(&copy.proof),
             if copy.as_published() { ",".into() } else { format!(", for {}", e(&o.target)) },
             if o.features.is_empty() { "off".into() } else { e(&o.features.join(", ")) }
         );
+        if let Some(why) = &copy.revised {
+            body += &format!("<p>Better than the copy before it: {}</p>\n", e(why));
+        }
         if copy.removed() > 0 {
             body += &format!("<p class=\"no\">Its API is smaller than the original’s: {} removed.</p>\n", count(copy.removed(), "item"));
         }
@@ -186,7 +192,7 @@ fn copies(name: &str, list: &[&Copy]) -> String {
             continue;
         }
         body += &format!(
-            "<h3>With Cargo</h3>\n<p>Run <code>rat cargo</code> in the project, or write this:</p>\n<pre># .cargo/config.toml\n[registries.den]\nindex = \"sparse+https://den.rattle.fast/rox/\"\n\n# Cargo.toml\n[patch.crates-io]\n{} = {{ registry = \"den\", version = \"={version}\" }}</pre>\n<h3>From Rattle</h3>\n{from_rattle}\n",
+            "<h3>With Cargo</h3>\n<p>Run <code>rat cargo</code> in the project, or write this:</p>\n<pre># .cargo/config.toml\n[registries.{registry}]\nindex = \"sparse+https://den.rattle.fast/rox/{shelf}\"\n\n# Cargo.toml\n[patch.crates-io]\n{} = {{ registry = \"{registry}\", version = \"={version}\" }}</pre>\n<h3>From Rattle</h3>\n{from_rattle}\n",
             e(name)
         );
         body += &format!(
@@ -247,14 +253,14 @@ pub fn write(folder: &Folder) -> Result<usize> {
         }
     }
     for (name, list) in &mut by_name {
-        list.sort_by(|a, b| b.version.cmp(&a.version));
+        list.sort_by(|a, b| (&b.version, b.revision).cmp(&(&a.version, a.revision)));
         let as_is = list[0].as_published();
         let changes = if as_is { "as published".into() } else { count(list[0].origin.changes.len(), "change") };
         shelf += &row(
             &format!("/c/{}.html", e(name)),
             &mark("crate", 44),
             name,
-            &list[0].version.to_string(),
+            &list[0].shown(),
             &list[0].description,
             &format!("{changes} · {}", proof(&list[0].proof)),
         );

@@ -603,3 +603,186 @@ fn rat_waits_when_the_den_is_busy() {
     let (good, said) = w.rat_at(&url, "app", &["add", "base", "--grant", "unproved"]);
     assert!(good && said.contains("+ base 1.0.0"), "{said}");
 }
+
+#[test]
+fn what_only_tests_use() {
+    let w = World::new();
+    w.publish("check", "1.0.0", F, "", 30);
+    w.publish("json", "1.0.0", F, "", 30);
+    w.package("app", "1.0.0", F, "json = \"1\"");
+    w.ok("app", &["grant", "json", "unproved"]);
+    let old = w.lock("app");
+    w.fails("app", &["add", "--dev", "check"], "check 1.0.0 wants unproved");
+    assert_eq!(w.lock("app"), old);
+    w.ok("app", &["add", "--dev", "check", "--grant", "unproved"]);
+    let toml = std::fs::read_to_string(w.at("app/rat.toml")).unwrap();
+    assert!(toml.contains("[dev-dependencies]\ncheck = \"1.0.0\""), "{toml}");
+    assert!(w.lock("app").contains("dependencies = [\"json\"]\ndev-dependencies = [\"check\"]"), "{}", w.lock("app"));
+    assert!(w.ok("app", &["tree"]).contains("only for its tests:\n└─ check 1.0.0"));
+    assert!(w.ok("app", &["why", "check"]).contains("app's tests → check 1.0.0"));
+    // Those who use it never see them.
+    w.ok("app", &["publish", "--to", "../den", "--unproved"]);
+    w.sign();
+    assert!(!std::fs::read_to_string(w.at("den/index/app.json")).unwrap().contains("check"));
+    w.package("user", "1.0.0", F, "");
+    w.ok("user", &["grant", "json", "unproved"]);
+    w.ok("user", &["add", "app", "--grant", "unproved"]);
+    assert!(!w.lock("user").contains("check"));
+    // A package is on one list, and a requirement that can't be met names the tests.
+    w.ok("app", &["add", "check"]);
+    assert!(!std::fs::read_to_string(w.at("app/rat.toml")).unwrap().contains("dev-dependencies"));
+    w.ok("app", &["remove", "check"]);
+    let said = w.fails("app", &["add", "--dev", "check@9"], "no set of versions fits");
+    assert!(said.contains("app's tests"), "{said}");
+}
+
+#[test]
+fn a_workspace_has_one_lock_file() {
+    let w = World::new();
+    w.publish("json", "1.0.0", F, "", 30);
+    w.publish("json", "1.1.0", F, "", 20);
+    w.ok(".", &["new", "work", "--workspace"]);
+    for name in ["base", "tool"] {
+        w.ok("work", &["new", name]);
+        w.package(&format!("work/{name}"), "0.1.0", F, "");
+        let toml = std::fs::read_to_string(w.at(&format!("work/{name}/rat.toml"))).unwrap();
+        std::fs::write(w.at(&format!("work/{name}/rat.toml")), toml.replace("work/", "")).unwrap();
+    }
+    w.fails("work", &["new", "base"], "exists");
+    w.fails("work/base", &["new", "tool"], "has a package called `tool`");
+    w.fails("work", &["add", "json"], "Say `-p NAME`");
+    // The grant goes to the top, and the requirement to the package.
+    w.ok("work", &["add", "-p", "base", "json@=1.0.0", "--grant", "unproved"]);
+    // Another member needs no path, and its version is held to.
+    w.ok("work/tool", &["add", "base"]);
+    assert!(std::fs::read_to_string(w.at("work/tool/rat.toml")).unwrap().contains("base = \"0.1.0\""));
+    let top = std::fs::read_to_string(w.at("work/rat.toml")).unwrap();
+    assert!(top.contains("members = [\"base\", \"tool\"]") && top.contains("json = [\"unproved\"]"), "{top}");
+    assert!(!w.at("work/tool/rat.lock").exists() && w.lock("work").contains("members = [\"base\", \"tool\"]"));
+    w.ok("work/tool", &["lock", "--check"]);
+    assert!(w.ok("work/tool", &["why", "json"]).contains("tool → base 0.1.0 → json 1.0.0"));
+    // One build holds one json, so two members can't want two.
+    let said = w.fails("work/tool", &["add", "json@1.1"], "no set of versions fits");
+    assert!(said.contains("rat.toml is unchanged"), "{said}");
+    assert!(!std::fs::read_to_string(w.at("work/tool/rat.toml")).unwrap().contains("json"));
+    // What only the top decides.
+    let tool = std::fs::read_to_string(w.at("work/tool/rat.toml")).unwrap();
+    std::fs::write(w.at("work/tool/rat.toml"), format!("{tool}\n[grants]\njson = [\"io\"]\n")).unwrap();
+    w.fails("work", &["lock"], "for the whole workspace");
+    std::fs::write(w.at("work/tool/rat.toml"), tool).unwrap();
+    // All of it goes out in order, and a second time there is nothing to do.
+    let said = w.ok("work", &["publish", "--to", "../den", "--unproved"]);
+    assert!(said.find("base 0.1.0 is in the den").unwrap() < said.find("tool 0.1.0 is in the den").unwrap(), "{said}");
+    assert!(w.ok("work", &["publish", "--to", "../den", "--unproved"]).contains("tool 0.1.0 is in the den already"));
+    std::fs::write(w.at("work/base/src/lib.rt"), format!("{F}\npub fn g() {{}}")).unwrap();
+    w.fails("work", &["publish", "--to", "../den", "--unproved"], "the den has another base 0.1.0");
+    w.ok("work", &["bazel"]);
+    let build = std::fs::read_to_string(w.at("work/tool/BUILD.bazel")).unwrap();
+    assert!(build.contains("@scutes//tool:defs.bzl") && !w.at("work/tool/rat.bzl").exists(), "{build}");
+    w.ok("work/base", &["bazel", "--check"]);
+    // A package that no list names stands alone.
+    let toml = "[package]\nname = \"other\"\nversion = \"0.1.0\"\n";
+    w.package("work/other", "0.1.0", F, "");
+    std::fs::write(w.at("work/other/rat.toml"), toml).unwrap();
+    assert!(w.ok("work/other", &["lock"]).contains("doesn't list this package"));
+    std::fs::write(w.at("work/rat.toml"), "[workspace]\nmembers = [\"../work\"]\n").unwrap();
+    w.fails("work", &["lock"], "folders below this one");
+}
+
+/// A published copy never changes, so a better one stands beside it, and a project moves to it when it says so.
+#[test]
+fn a_better_copy() {
+    let w = World::new();
+    let write = |path: &str, text: &str| {
+        std::fs::create_dir_all(w.at(path).parent().unwrap()).unwrap();
+        std::fs::write(w.at(path), text).unwrap();
+    };
+    let sum = original::pack(&w.at("some.crate"), "some-crate-1.2.0", &[("src/lib.rs", "pub fn a() {}\n")]);
+    write("some/Cargo.toml", "[package]\nname = \"some-crate\"\nversion = \"1.2.0\"\nedition = \"2021\"\nlicense = \"MIT\"\n");
+    write("some/LICENSE", "MIT");
+    write("some/ROXIFIED.md", "# A changed copy\n");
+    let origin = serde_json::json!({
+        "format": "roxified-1", "rox": "0.1.0", "rattle": "0", "prover": "0", "features": [], "target": "x86_64-unknown-linux-gnu",
+        "original": {"name": "some-crate", "version": "1.2.0", "source": "registry+https://github.com/rust-lang/crates.io-index", "checksum": sum},
+        "changes": [{"file": "src/lib.rs", "line": 1, "kind": "checked", "item": null, "why": "x"}],
+    });
+    write("some/roxified.json", &origin.to_string());
+    let publish = |lib: &str, more: &[&str]| {
+        write("some/src/lib.rs", lib);
+        let words = ["den", "rox", "den", "some", "--original", "some.crate", "--unproved", "--untried"];
+        w.rat(".", &[&words[..], more].concat())
+    };
+    // The records of copies are files, and a test can change when they came.
+    let record = |shelf: &str, change: &dyn Fn(&mut Value)| {
+        let path = w.at(&format!("den/rox/{shelf}copies/some-crate/1.2.0.json"));
+        let mut copy: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        change(&mut copy);
+        std::fs::write(&path, serde_json::to_vec_pretty(&copy).unwrap()).unwrap();
+        copy["sha256"].as_str().unwrap().to_string()
+    };
+    let aged = |days: u64| move |c: &mut Value| c["published"] = (c["published"].as_u64().unwrap() - days * DAY).into();
+
+    let (good, said) = publish("pub fn a() { }\n", &["--revise", "x"]);
+    assert!(!good && said.contains("no copy in the den to revise"), "{said}");
+    assert!(publish("pub fn a() { }\n", &[]).0);
+    let one = record("", &aged(30));
+    w.sign();
+    copy(&w.at("den"), &w.at("base"));
+    w.package("app", "0.1.0", F, "");
+    w.ok("app", &["add", "some-crate", "--rox", "--grant", "io,unproved"]);
+    assert!(w.lock("app").contains(&one));
+
+    let (good, said) = publish("pub fn a() { () }\n", &[]);
+    assert!(!good && said.contains("as revision 2"), "{said}");
+    assert!(!publish("pub fn a() { () }\n", &["--revise", " "]).0);
+    let (good, said) = publish("pub fn a() { () }\n", &["--revise", "Rattle can compile it"]);
+    assert!(good && said.contains("1.2.0 (revision 2)"), "{said}");
+    // The same files again are the same copy, and not a third.
+    assert!(publish("pub fn a() { () }\n", &["--revise", "x"]).1.contains("(revision 2)"));
+    assert!(publish("pub fn a() { }\n", &[]).1.contains("1.2.0, with"));
+    let two = record("r2/", &|_| {});
+    assert_ne!(one, two);
+    w.sign();
+    w.ok(".", &["den", "check", "den", "--base", "base"]);
+
+    // A lock file holds on to its copy, and a new project waits for the cooldown.
+    w.ok("app", &["add", "some-crate", "--rox"]);
+    assert!(w.lock("app").contains(&one));
+    w.package("new", "0.1.0", F, "");
+    w.ok("new", &["add", "some-crate", "--rox", "--grant", "io,unproved"]);
+    assert!(w.lock("new").contains(&one));
+    record("r2/", &aged(9));
+    w.sign();
+    w.ok("app", &["lock"]);
+    assert!(w.lock("app").contains(&one));
+    let said = w.ok("app", &["update", "rox:some-crate"]);
+    assert!(w.lock("app").contains(&two), "{said}");
+    assert!(w.ok("app", &["audit"]).contains("rox:some-crate 1.2.0"));
+    let said = w.ok("app", &["info", "rox:some-crate"]);
+    assert!(said.contains("some-crate 1.2.0,") && said.contains("1.2.0 (revision 2)") && said.contains("Rattle can compile it"), "{said}");
+    w.ok(".", &["den", "site", "den"]);
+    let html = std::fs::read_to_string(w.at("den/c/some-crate.html")).unwrap();
+    assert!(html.contains("rox/r2/\"") && html.contains("registry = \"den-r2\"") && html.contains("registry = \"den\""), "{html}");
+
+    // One that Rattle can't compile gives way to one that it can, however new.
+    record("r2/", &|c| c["published"] = (c["published"].as_u64().unwrap() + 9 * DAY).into());
+    record("", &|c| c["unfit"] = "no".into());
+    w.sign();
+    w.package("third", "0.1.0", F, "");
+    w.ok("third", &["add", "some-crate", "--rox", "--grant", "io,unproved"]);
+    assert!(w.lock("third").contains(&two));
+    // Yanked, it goes the other way.
+    w.fails(".", &["den", "yank", "den", "rox:some-crate", "1.2.0", "bad"], "Say which one with --revision");
+    w.ok(".", &["den", "yank", "den", "rox:some-crate", "1.2.0", "bad", "--revision", "2"]);
+    record("", &|c| {
+        c.as_object_mut().unwrap().remove("unfit");
+    });
+    w.sign();
+    assert!(!w.rat("third", &["audit"]).0);
+    w.ok("third", &["update"]);
+    assert!(w.lock("third").contains(&one));
+
+    // Nobody can put one revision in the place of another.
+    std::fs::copy(w.at("den/rox/r2/copies/some-crate/1.2.0.json"), w.at("den/rox/copies/some-crate/1.2.0.json")).unwrap();
+    w.fails(".", &["den", "check", "den"], "is about some-crate 1.2.0 (revision 2)");
+}
