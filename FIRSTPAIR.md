@@ -37,3 +37,7 @@ publish_rat_guide --no-deploy
 ```
 
 Pushing First Pair deploys it. Compare the public [PDF](https://firstpair.org/rat/pdf/) and [EPUB](https://firstpair.org/rat/epub/) with the build, and open [the reader](https://firstpair.org/read/rat/).
+
+## Published editions
+
+- **0.1.0-70ca1edf**, 2026-12-23: the first edition, with rat 0.1.0. It has nine chapters. First Pair published it in [bbac57a](https://github.com/firstpair/firstpair/commit/bbac57a). The public PDF and EPUB matched the build.
