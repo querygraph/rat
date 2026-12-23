@@ -4,7 +4,7 @@ use crate::den::{Folder, Index, Proof, Prover, Release, archive_path, best};
 use crate::rox::{self, Copy};
 use crate::util;
 use anyhow::Result;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -313,6 +313,53 @@ fn groups(shelves: &[(usize, String); 3]) -> String {
     format!("<p class=\"jump\">{}</p>\n{lists}", links.join(" "))
 }
 
+/// What other sites show of the den, in one small file: how much it has, its latest scutes and its most used.
+/// Nothing in it is signed, so it's for people to look at.
+pub fn status(folder: &Folder) -> Result<()> {
+    let mut indexes = vec![];
+    for name in folder.names()? {
+        indexes.extend(folder.index(&name)?);
+    }
+    let live: Vec<(&Index, &Release)> = indexes.iter().filter_map(|i| Some((i, best(i)?))).collect();
+    let users = |name: &str| live.iter().filter(|(_, r)| r.dependencies.contains_key(name)).count();
+    let shown = |(index, top): &(&Index, &Release)| {
+        json!({
+            "name": index.name,
+            "version": top.version,
+            "description": top.description,
+            "proved": top.proof.as_ref().is_some_and(|p| p.covers_code != Some(false)),
+            "published": top.published,
+            "used_by": users(&index.name),
+        })
+    };
+    // Packages often come out together. The one that uses the others is the one to show.
+    let mut latest = live.clone();
+    latest.sort_by_key(|(i, r)| (std::cmp::Reverse(r.published / 86400), users(&i.name), i.name.clone()));
+    let mut most: Vec<_> = live.iter().filter(|(i, _)| users(&i.name) > 0).copied().collect();
+    most.sort_by_key(|(i, _)| (std::cmp::Reverse(users(&i.name)), i.name.clone()));
+    let copies = rox::copies(&folder.0)?;
+    let mut newest: BTreeMap<(&str, &semver::Version), &Copy> = BTreeMap::new();
+    for copy in &copies {
+        let one = newest.entry((&copy.name, &copy.version)).or_insert(copy);
+        if copy.revision > one.revision {
+            *one = copy;
+        }
+    }
+    let root = folder.root()?;
+    let said = json!({
+        "format": 1,
+        "list": root.as_ref().map_or(0, |r| r.serial),
+        "updated": root.as_ref().map_or(0, |r| r.time),
+        "scutes": live.len(),
+        "scutes_proved": live.iter().filter(|(_, r)| r.proof.as_ref().is_some_and(|p| p.covers_code != Some(false))).count(),
+        "crates": newest.len(),
+        "crates_proved": newest.values().filter(|c| c.best_proof().is_some_and(|p| p.covers_code != Some(false))).count(),
+        "latest": latest.iter().take(6).map(shown).collect::<Vec<_>>(),
+        "most_used": most.iter().take(6).map(shown).collect::<Vec<_>>(),
+    });
+    util::write(&folder.0.join("status.json"), &crate::den::pretty(&said)?)
+}
+
 pub fn write(folder: &Folder) -> Result<usize> {
     let mut indexes = vec![];
     for name in folder.names()? {
@@ -421,6 +468,7 @@ rat new hello --bin && cd hello && rat run</pre>
     for (name, bytes) in assets {
         util::write(&folder.0.join("assets").join(name), bytes)?;
     }
+    status(folder)?;
     Ok(pages)
 }
 

@@ -496,7 +496,9 @@ fn den_command(command: DenCmd) -> Result<()> {
             let folder = den::Folder(den);
             rox::look_for_unsafe(&folder)?;
             release::check_den(&folder, None)?;
-            match folder.sign(&key)? {
+            let signed = folder.sign(&key)?;
+            site::status(&folder)?;
+            match signed {
                 Some(root) => println!(
                     "Signed list {} with {}, by {}",
                     root.serial,

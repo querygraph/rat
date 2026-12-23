@@ -449,6 +449,27 @@ fn files_for_bazel() {
     w.fails("app", &["bazel", "--check"], "rat.bzl isn't up to date");
 }
 
+/// For the home page of another site.
+#[test]
+fn a_den_says_how_it_is() {
+    let w = World::new();
+    let status = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(w.at("den/status.json")).unwrap()).unwrap();
+    w.publish("part", "1.0.0", F, "", 30);
+    w.publish("whole", "1.0.0", F, "part = \"1\"\n[grants]\npart = [\"unproved\"]", 30);
+    w.publish("old", "1.0.0", F, "", 900);
+    w.ok(".", &["den", "site", "den"]);
+    let said = status();
+    let names = |list: &str| said[list].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    // Of two from one day, the one that uses the other comes first.
+    assert_eq!(names("latest"), ["whole", "part", "old"], "{said}");
+    assert_eq!(names("most_used"), ["part"]);
+    assert_eq!((said["scutes"].as_u64(), said["scutes_proved"].as_u64(), said["crates"].as_u64()), (Some(3), Some(0), Some(0)));
+    // A new list brings it up to date by itself.
+    w.publish("new", "1.0.0", F, "", 1);
+    assert_eq!((status()["scutes"].as_u64(), status()["latest"][0]["name"].as_str()), (Some(4), Some("new")));
+    assert!(status()["list"].as_u64() > said["list"].as_u64());
+}
+
 #[test]
 fn build_variables() {
     let w = World::new();
