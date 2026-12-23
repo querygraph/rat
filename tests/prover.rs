@@ -452,18 +452,19 @@ fn a_proof_can_be_stopped() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let wait = |what: &dyn Fn() -> bool| {
-        (0..100).any(|_| {
+    let wait = |seconds: u32, what: &dyn Fn() -> bool| {
+        (0..10 * seconds).any(|_| {
             what() || {
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 false
             }
         })
     };
-    assert!(wait(&|| runs() > 0), "the proof never started");
+    // Others may hold every slot.
+    assert!(wait(120, &|| runs() > 0), "the proof never started");
     rat.kill().unwrap();
     rat.wait().unwrap();
-    assert!(wait(&|| runs() == 0), "the proof goes on with no rat");
+    assert!(wait(10, &|| runs() == 0), "the proof goes on with no rat");
 }
 
 /// A proof is for the features that it was made with. Turning one off can add code too.

@@ -669,6 +669,7 @@ pub fn prove(units: &[&Unit], seconds: u32) -> Result<Vec<Verdict>> {
             steps += &format!("timeout -k 5 {seconds} {}\n", line.join(" "));
         }
         let key = &keys[&unit.name];
+        files.push((format!("{key}.name"), unit.krate().into_bytes()));
         files.push((format!("{key}/steps"), steps.into_bytes()));
         files.push((format!("{key}/needs"), unit.uses.iter().map(|u| format!("{}\n", keys[u])).collect::<String>().into_bytes()));
         files.extend(unit.files.iter().map(|(p, b)| (format!("{key}/{p}"), b.clone())));
@@ -691,7 +692,9 @@ if [ -e $1/proved ]; then touch $1; cd $1; else
   fi
   rm -rf *.cache
 fi
-cp log \"$d/$1.log\"; [ ! -e proved ] || touch \"$d/$1.proved\"
+cp log \"$d/$1.log\"; [ -e proved ] || exit 0
+# Say what was found now, while no other rat can clear it away.
+if LC_ALL=C grep -aqE \"(^|[^A-Za-z0-9_:])$(cat \"$d/$1.name\")::\" *.contracts; then echo proved; else echo empty; fi > \"$d/$1.found\"
 END
 "
     );
@@ -704,11 +707,13 @@ END
     }
     for unit in units {
         let key = &keys[&unit.name];
-        steps += &format!("if [ ! -e {key}.proved ]; then echo '{key} failed'
-elif LC_ALL=C grep -aqE '(^|[^A-Za-z0-9_:]){name}::' /rat/work/{key}/*.contracts; then echo '{key} proved'; else echo '{key} empty'; fi; tail -c 4000 {key}.log | sed 's/^/| /'\n", name = unit.krate());
+        steps += &format!("echo \"{key} $(cat {key}.found 2> /dev/null || echo failed)\"; tail -c 4000 {key}.log | sed 's/^/| /'\n");
     }
-    // Keep the newest few hundred proofs.
-    steps += "cd /rat/work; ls -1t | tail -n +400 | xargs -r rm -rf\n";
+    // Keep the newest few hundred proofs, and those that another rat may be about to use.
+    steps += "cd /rat/work; ls -1t | tail -n +400 | while read -r old; do
+  [ -n \"$(find \"$old\" -maxdepth 0 -mmin +360 2> /dev/null)\" ] || continue
+  (flock -n 8 || exit 0; rm -rf \"$old\") 8> \"/rat/locks/$old\" 2> /dev/null || true
+done\n";
     let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
     let done = script(&container(), &steps, &tar)?;
     if !done.status.success() {
