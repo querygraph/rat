@@ -1,20 +1,19 @@
 //! Rattle, in a container of rat's own. It has no network and mounts nothing: sources go in and results come out as
 //! streams, so it works whatever folders Docker shares with this machine, and with a Docker on another one.
 //!
-//! The image is Rox's prover, which has Rattle with its library and logic already proved. rat adds the library's
-//! sources, which Rattle needs to compile a program.
+//! The image is Rox's prover, which has Rattle with its library and logic already proved. The `ratrox` crate gets and
+//! starts it, for rat and for Rox. rat adds the library's sources, which Rattle needs to compile a program.
 use crate::pack::Files;
 use crate::project::Unit;
 use crate::util;
 use anyhow::{Context, Result, bail};
-use serde_json::Value;
+pub use ratrox::{RECIPE, rattle, told};
+use ratrox::{docker, processors, ran};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::sync::LazyLock;
 
-pub static RECIPE: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../assets/prover.json")).unwrap_or_default());
 const RATTLE: &str = "https://github.com/anthropics/rattle";
 /// The .rt and .rs files of Rattle's library at the recipe's commit, as `digest` sees them.
 const LIBRARY: &str = include_str!("../assets/library.sha256");
@@ -35,41 +34,8 @@ pub const STOPPED: &str = "so rat stopped it";
 /// Part of each proof's name, so a change here proves everything again.
 const STEPS: &str = "1";
 
-pub fn told(key: &str) -> &'static str {
-    RECIPE[key].as_str().unwrap_or_default()
-}
-
-pub fn rattle() -> &'static str {
-    told("rattle")
-}
-
-fn image() -> String {
-    format!("rox-rattle:{}", told("id"))
-}
-
 pub fn container() -> String {
     format!("rat-{}", told("id"))
-}
-
-fn docker(args: &[&str], input: Option<&[u8]>) -> Result<Output> {
-    let mut command = Command::new("docker");
-    command.args(args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn().context("rat runs Rattle in Docker, and can't start `docker`")?;
-    std::thread::scope(|scope| {
-        if let (Some(bytes), Some(mut pipe)) = (input, child.stdin.take()) {
-            // It may stop early, and then its message says more than a broken pipe does.
-            scope.spawn(move || pipe.write_all(bytes));
-        }
-        Ok(child.wait_with_output()?)
-    })
-}
-
-fn ran(args: &[&str], input: Option<&[u8]>) -> Result<Output> {
-    let done = docker(args, input)?;
-    if !done.status.success() {
-        bail!("docker {}: {}", args[0], String::from_utf8_lossy(&done.stderr).trim());
-    }
-    Ok(done)
 }
 
 /// Run a script in the container, with files for it to unpack where it says `$unpack`. Everything that it starts ends
@@ -157,80 +123,27 @@ fn library() -> Result<Files> {
     Ok(files)
 }
 
-fn import() -> Result<()> {
-    let place = util::cache()?.join(told("file"));
-    if !std::fs::read(&place).is_ok_and(|b| util::sha256(&b) == told("sha256")) {
-        let mut whole = vec![];
-        for part in RECIPE["parts"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
-            let from = format!("{}/{part}", told("site").trim_end_matches('/'));
-            eprintln!("Downloading {from}");
-            whole.extend(util::download(&from, 1 << 30)?);
-        }
-        if util::sha256(&whole) != told("sha256") {
-            bail!("the prover that {} gave isn't the one that this rat was made with", told("site"));
-        }
-        util::write(&place, &whole)?;
-    }
-    eprintln!("Unpacking the prover, which takes a minute and 1.4 GB");
-    let path = "ENV PATH=/usr/sbin:/usr/bin:/sbin:/bin";
-    ran(&["import", "--platform", "linux/amd64", "--change", path, "-", &image()], Some(&util::read(&place)?))?;
-    Ok(())
-}
-
 /// Have the container up. Only the first time takes long.
 pub fn start() -> Result<()> {
     let name = container();
     if has_library(&name)? {
         return Ok(());
     }
-    // One rat at a time sets it up. The others wait here, and then find it done.
-    let home = std::env::var("HOME").unwrap_or_default();
-    let place = std::env::temp_dir().join(format!("{name}-{}.lock", &util::sha256(home.as_bytes())[..8]));
-    let lock = std::fs::File::create(&place).with_context(|| format!("can't write {}", place.display()))?;
-    lock.lock()?;
-    let asked = docker(&["container", "inspect", "--format", "{{.State.Running}}", &name], None)?;
-    if asked.status.success() && String::from_utf8_lossy(&asked.stdout).trim() == "true" {
-        return ready(&name);
-    }
-    if asked.status.success() {
-        ran(&["start", &name], None)?;
-        return ready(&name);
-    }
-    ran(&["info", "--format", "{{.ServerVersion}}"], None).context("Docker isn't running")?;
-    if !docker(&["image", "inspect", &image()], None)?.status.success() {
-        import()?;
-    }
     // Half the machine at most, since others may be at work on it.
-    let cpus = processors()?.div_ceil(2).to_string();
-    ran(
-        &[
-            "run",
-            "-d",
-            "--init",
-            "--platform",
-            "linux/amd64",
-            "--network",
-            "none",
-            "--cpus",
-            &cpus,
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--name",
-            &name,
-            &image(),
-            "sleep",
-            "2147483647",
-        ],
-        None,
-    )?;
-    ready(&name)
-}
-
-fn processors() -> Result<usize> {
-    let asked = ran(&["info", "--format", "{{.NCPU}}"], None)?;
-    Ok(String::from_utf8_lossy(&asked.stdout).trim().parse().unwrap_or(2))
+    let cpus = processors().context("Docker isn't running")?.div_ceil(2).to_string();
+    let fetch = |from: &str, to: &mut dyn Write| {
+        let got = util::download(from, 1 << 30).map_err(|e| format!("{e:#}"))?;
+        to.write_all(&got).map_err(|e| e.to_string())
+    };
+    let setup = ratrox::Setup {
+        container: name.clone(),
+        options: ["--cpus", &cpus, "--cap-drop", "ALL", "--security-opt", "no-new-privileges"].map(str::to_string).into(),
+        files: vec![],
+        cache: util::cache()?,
+        site: None,
+        fetch: &fetch,
+    };
+    setup.start(|| ready(&name))?
 }
 
 /// Whether the container runs, with the library whole.
@@ -245,8 +158,8 @@ fn ready(name: &str) -> Result<()> {
     }
     let files = library()?;
     let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
-    ran(&["exec", "-i", name, "sh", "-ec", "mkdir -p /rat/work /rat/run && rm -rf /rat/library && tar xf - -C /rat"], Some(&tar))?;
-    ran(&["exec", "-i", name, "sh", "-ec", "cat > /rat/library.sha256"], Some(LIBRARY.as_bytes()))?;
+    ran(&["exec", "-i", name, "sh", "-ec", "mkdir -p /rat/work /rat/run && rm -rf /rat/library && tar xf - -C /rat"], Some(&mut tar.as_slice()))?;
+    ran(&["exec", "-i", name, "sh", "-ec", "cat > /rat/library.sha256"], Some(&mut LIBRARY.as_bytes()))?;
     Ok(())
 }
 
@@ -326,7 +239,7 @@ pub fn build(units: &[&Unit]) -> Result<(Vec<u8>, String)> {
 pub fn run(program: &[u8], args: &[String]) -> Result<i32> {
     let place = format!("/rat/run/{}-{}", &util::sha256(program)[..16], std::process::id());
     let name = container();
-    ran(&["exec", "-i", &name, "sh", "-ec", &format!("cat > {place} && chmod 755 {place}")], Some(program))?;
+    ran(&["exec", "-i", &name, "sh", "-ec", &format!("cat > {place} && chmod 755 {place}")], Some(&mut &*program))?;
     let mut command = Command::new("docker");
     command.args(["exec", "-i"]);
     if std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
@@ -518,7 +431,7 @@ cat \"$t\"/*.said",
     );
     let ids: String = found.iter().filter(|(k, _)| k.runs).map(|(k, _)| format!("{}\n", k.id)).collect();
     if !ids.is_empty() {
-        let done = ran(&["exec", "-i", "-u", "65534:65534", "-w", "/tmp", container, "sh", "-c", &script], Some(ids.as_bytes()))?;
+        let done = ran(&["exec", "-i", "-u", "65534:65534", "-w", "/tmp", container, "sh", "-c", &script], Some(&mut ids.as_bytes()))?;
         for line in String::from_utf8_lossy(&done.stdout).lines() {
             let words: Vec<&str> = line.split(' ').collect();
             let [own, status, millis, out, err] = words[..] else { bail!("a test's result can't be read") };

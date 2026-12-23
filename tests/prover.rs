@@ -437,7 +437,7 @@ fn many_rats_prove_at_once() {
 fn old_proofs_can_go() {
     let w = World::new();
     let container =
-        format!("rat-{}", serde_json::from_str::<serde_json::Value>(include_str!("../assets/prover.json")).unwrap()["id"].as_str().unwrap());
+        format!("rat-{}", serde_json::from_str::<serde_json::Value>(include_str!("../prover/prover.json")).unwrap()["id"].as_str().unwrap());
     let id = format!("test-clean-{}", std::process::id());
     let inside = |script: &str| {
         let done = Command::new("docker").args(["exec", &container, "sh", "-ec", script]).output().unwrap();
@@ -465,7 +465,7 @@ fn old_proofs_can_go() {
 fn a_proof_can_be_stopped() {
     let w = World::new();
     let container =
-        format!("rat-{}", serde_json::from_str::<serde_json::Value>(include_str!("../assets/prover.json")).unwrap()["id"].as_str().unwrap());
+        format!("rat-{}", serde_json::from_str::<serde_json::Value>(include_str!("../prover/prover.json")).unwrap()["id"].as_str().unwrap());
     let name = format!("slow{}", std::process::id());
     w.ok(".", &["new", &name]);
     let many: String =
