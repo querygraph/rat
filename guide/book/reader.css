@@ -36,3 +36,5 @@ pre, pre code, pre > code.sourceCode > span { white-space: pre-wrap; overflow-wr
 }
 body#cover { margin: 0; padding: 0; max-width: none; text-align: center; }
 #cover-image svg { display: block; width: 100%; height: 100vh; }
+/* The titles have their own numbers, and First Pair's web pages add others. */
+.toc-section-number, .header-section-number { display: none; }
