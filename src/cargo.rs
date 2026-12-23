@@ -178,13 +178,13 @@ fn describe(copy: &Copy, used: &Used) {
     let changes = if copy.as_published() { "as published".into() } else { format!("the den's copy, {}", count(copy.origin.changes.len(), "change")) };
     println!("{} {}: {changes}, {}", copy.name, copy.shown(), if copy.proof.is_some() { "proved safe" } else { "not proved" });
     for r in copy.records.iter().filter(|_| copy.proof.is_none()) {
-        println!(
-            "  Rox: {} of {} functions are safe, and {} more are if the parts that it set aside are.{}",
-            r.safe,
-            r.functions,
-            r.safe_if,
-            r.on_callers()
-        );
+        let more = "if the parts that it set aside are";
+        let said = match (r.safe, r.safe_if) {
+            (safe, 0) => format!("{safe} of {} functions are safe", r.functions),
+            (0, more_if) => format!("{more_if} of {} functions are safe {more}", r.functions),
+            (safe, more_if) => format!("{safe} of {} functions are safe, and {more_if} others {more}", r.functions),
+        };
+        println!("  Rox: {said}.{}", r.on_callers());
     }
     if copy.removed() > 0 {
         println!("  its API is smaller than the original's: {} removed", count(copy.removed(), "item"));
@@ -308,7 +308,13 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         println!("{}", if same { "This project has nothing from the den" } else { "Took the den's copies out. Cargo uses the originals again." });
         return Ok(());
     }
-    for (used, copy) in &chosen {
+    // There is nothing to say about these but their names.
+    let (plain, others_to_tell): (Vec<_>, Vec<_>) = chosen.iter().partition(|(used, copy)| copy.as_published() && fits(copy, used));
+    if !plain.is_empty() {
+        let names: Vec<String> = plain.iter().map(|(_, copy)| format!("{} {}", copy.name, copy.version)).collect();
+        println!("Proved safe as published, with this project's features:\n  {}\n", names.join(", "));
+    }
+    for (used, copy) in others_to_tell {
         describe(copy, used);
     }
     for line in newer.iter() {
