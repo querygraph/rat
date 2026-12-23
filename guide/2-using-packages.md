@@ -1,6 +1,6 @@
 # 2. Using other people's code
 
-*Draft. The output of `rat prove` is still missing.*
+*Draft.*
 
 In this chapter you use a package from a folder and one from the den, decide what each may do, and see what rat writes down about them.
 
@@ -125,6 +125,10 @@ $ rat run
 After 41 comes 42
 The checksum is 300286872
 $ rat prove
+✓ rox:adler2 2.0.1
+✓ counter 0.1.0
+✓ app 0.1.0
+Every proof checks, against these exact versions, in 17.8 s
 ```
 
 ## What rat writes down

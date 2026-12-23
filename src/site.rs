@@ -210,7 +210,7 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
             let what = if copy.proof.is_some() { "there is nothing to prove about it" } else { "it isn’t proved" };
             body += &format!("<p class=\"no\">A Rattle project compiles it with the features {own}, and with those {what}.</p>\n");
         }
-        if copy.best_proof().is_some() || !copy.records.is_empty() {
+        if copy.best_proof().is_some() || copy.standing().next().is_some() {
             let what = if copy.best_proof().is_some() { "proof" } else { "report" };
             body += &match copy.unsafe_code {
                 Some(false) => format!(
@@ -235,6 +235,10 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
             body += &format!("<p class=\"no\">Yanked: {}</p>\n", e(why));
         }
         for r in &copy.records {
+            if let Some(why) = &r.withdrawn {
+                body += &format!("<p class=\"no\">Withdrawn: <a href=\"/rox/reports/{}.json\">a report of Rox</a>. {}</p>\n", e(&r.report), e(why));
+                continue;
+            }
             body += &format!(
                 "<p>Rox read {} functions{}: {} are safe, {} are safe if the parts that it set aside are, and {} never panic.{} Nobody checked the parts that it set aside, and Rattle may not even compile them. <a href=\"/rox/reports/{}.json\">Its report</a></p>\n",
                 r.functions,
@@ -256,7 +260,7 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
             body += &format!(
                 "<h3>As published</h3>\n<p>This is <a href=\"https://crates.io/crates/{}/{version}\">the author’s own archive</a>, byte for byte{}, so Cargo needs nothing from here.</p>\n<h3>From Rattle</h3>\n{from_rattle}\n<p class=\"hash\">sha256 {}</p>\n",
                 e(name),
-                if copy.records.is_empty() { "" } else { ". Rox checked it and didn’t change it" },
+                if copy.standing().next().is_none() { "" } else { ". Rox checked it and didn’t change it" },
                 e(&copy.sha256)
             );
             continue;
@@ -409,7 +413,7 @@ pub fn write(folder: &Folder) -> Result<usize> {
         let (at, known) = match top.best_proof() {
             Some(p) if p.covers_code == Some(false) => (2, String::new()),
             Some(_) => (0, String::new()),
-            None => (1, top.records.last().map(checked).unwrap_or_default()),
+            None => (1, top.standing().last().map(checked).unwrap_or_default()),
         };
         shelves[at].0 += 1;
         shelves[at].1 +=

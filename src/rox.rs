@@ -150,6 +150,12 @@ pub struct Record {
     /// The features that Rox had on, if that is known and isn't what the copy says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
+    /// The hash of the Rox program that made it, if the report says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// Why nobody should rely on it any more. It stays, since the den said it once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -243,8 +249,12 @@ impl Copy {
 
     /// A later record of the same copy says all that this one says.
     pub fn kept_by(&self, later: &Copy) -> Result<()> {
-        // A report may say later which features it was about, and never others.
-        let same = |r: &Record, l: &Record| *l == *r || (r.features.is_none() && Record { features: None, ..l.clone() } == *r);
+        // A report may say later which features it was about, and never others. It can be withdrawn, and not come back.
+        let same = |r: &Record, l: &Record| {
+            let features = if r.features.is_none() { None } else { l.features.clone() };
+            let withdrawn = if r.withdrawn.is_none() { None } else { l.withdrawn.clone() };
+            Record { features, withdrawn, ..l.clone() } == *r
+        };
         if later.path() != self.path()
             || later.sha256 != self.sha256
             || later.origin.features != self.origin.features
@@ -254,6 +264,11 @@ impl Copy {
             bail!("roxified {} {} changed after it was published", self.name, self.shown());
         }
         Ok(())
+    }
+
+    /// Rox's reports that still stand. The newest says the most.
+    pub fn standing(&self) -> impl DoubleEndedIterator<Item = &Record> {
+        self.records.iter().filter(|r| r.withdrawn.is_none())
     }
 
     pub fn removed(&self) -> usize {
@@ -470,6 +485,8 @@ pub struct Given<'a> {
     pub features: &'a [String],
     /// What is better about it than about the copy that the den has.
     pub revise: Option<&'a str>,
+    /// What is wrong with the reports that the den has about it.
+    pub withdraw: Option<&'a str>,
     pub url: &'a str,
     /// How long a step of the proof may take.
     pub seconds: u32,
@@ -674,6 +691,14 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     let registry = shelf.join(shelf_of(revision));
     let mut written = vec![];
     let mut records = known.map_or(vec![], |k| k.records.clone());
+    if let Some(why) = given.withdraw {
+        if why.trim().is_empty() || records.iter().all(|r| r.withdrawn.is_some()) {
+            bail!("{}", if why.trim().is_empty() { "say what is wrong with the reports: --withdraw WHY" } else { "there is no report to withdraw" });
+        }
+        for old in records.iter_mut().filter(|r| r.withdrawn.is_none()) {
+            old.withdrawn = Some(why.trim().to_string());
+        }
+    }
     for path in given.reports {
         let bytes = util::read(path)?;
         let mut report: Value = serde_json::from_slice(&bytes).with_context(|| format!("{} isn't JSON", path.display()))?;
@@ -682,8 +707,10 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         let bytes = pretty(&report)?;
         let record = record(&report, &files, &root, &bytes).with_context(|| format!("in {}", path.display()))?;
         written.push((shelf.join(format!("reports/{}.json", record.report)), bytes));
-        if !records.iter().any(|r| r.report == record.report) {
-            records.push(record);
+        match records.iter().find(|r| r.report == record.report) {
+            Some(old) if old.withdrawn.is_some() => bail!("{} is a report that was withdrawn", path.display()),
+            Some(_) => {}
+            None => records.push(record),
         }
     }
     // A feature turns an optional dependency on with `dep:name` or `name/feature`, but not with `name?/feature`.
@@ -1056,6 +1083,10 @@ fn record(report: &Value, files: &Files, root: &str, bytes: &[u8]) -> Result<Rec
     }
     let functions = report["functions"].as_array().context("it has no `functions`")?;
     let asks = |f: &Value| f["rules"].as_array().is_some_and(|rules| rules.iter().any(|r| r["proved"] == "callers"));
+    let program = report["program"].as_str().map(str::to_string);
+    if program.as_ref().is_some_and(|p| p.len() != 64 || !p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) {
+        bail!("its `program` isn't a SHA-256");
+    }
     let count = |key: &str, word: &str| functions.iter().filter(|f| f[key] == word && !asks(f)).count();
     Ok(Record {
         report: util::sha256(bytes),
@@ -1065,6 +1096,8 @@ fn record(report: &Value, files: &Files, root: &str, bytes: &[u8]) -> Result<Rec
         for_callers: functions.iter().filter(|f| asks(f) && (f["safe"] == "yes" || f["safe"] == "yes, if")).count(),
         never_panics: count("panics", "never"),
         features: report["features"].as_array().map(|l| l.iter().filter_map(|f| f.as_str().map(str::to_string)).collect()),
+        program,
+        withdrawn: None,
     })
 }
 

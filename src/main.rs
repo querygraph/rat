@@ -280,6 +280,9 @@ enum DenCmd {
         /// Put it beside the copy of this version that the den has, and say what is better about it
         #[arg(long, value_name = "WHY")]
         revise: Option<String>,
+        /// Withdraw the reports that the den has about it, and say what is wrong with them
+        #[arg(long, value_name = "WHY")]
+        withdraw: Option<String>,
         /// Shelve it with no proof
         #[arg(long)]
         unproved: bool,
@@ -555,7 +558,7 @@ fn den_command(command: DenCmd) -> Result<()> {
             println!("Yanked {name} {version}. Sign the den to say so.");
         }
         DenCmd::Prove { den, name, version } => release::prove_again(&den::Folder(den), &name, &version)?,
-        DenCmd::Rox { den, copy, report, original, features, revise, unproved, smaller, untried, timeout, url } => {
+        DenCmd::Rox { den, copy, report, original, features, revise, withdraw, unproved, smaller, untried, timeout, url } => {
             let made = rox::publish(
                 &den::Folder(den),
                 &copy,
@@ -567,6 +570,7 @@ fn den_command(command: DenCmd) -> Result<()> {
                     reports: &report,
                     features: &features,
                     revise: revise.as_deref(),
+                    withdraw: withdraw.as_deref(),
                     url: &url,
                     seconds: timeout,
                 },
@@ -1194,6 +1198,10 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
                 println!("  {}: {}: {}", edit.kind, edit.place(), edit.why);
             }
             for record in &copy.records {
+                if let Some(why) = &record.withdrawn {
+                    println!("  A report of Rox was withdrawn: {why}");
+                    continue;
+                }
                 println!(
                     "  Rox read {} functions{}: {} safe, {} safe if the parts set aside are, {} never panic.{}",
                     record.functions,

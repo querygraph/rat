@@ -1,6 +1,6 @@
 # 1. Your first package
 
-*Draft. The output of `rat prove` is still missing.*
+*Draft.*
 
 In this chapter you make a program, then a small library with a promise about what it does. You test the promise, prove it, and break it to see what a failed proof looks like.
 
@@ -92,6 +92,8 @@ A test runs the code on one number. This one passes, and says nothing about the 
 
 ```console
 $ rat prove
+✓ counter 0.1.0
+Every proof checks, against these exact versions, in 8.0 s
 ```
 
 Now `ensures` holds for every `n` below 255, and `next` never panics. Nobody ran it on each of them: Rattle proved it from the code.
@@ -127,11 +129,47 @@ counter 0.1.0
   ✓ tests::after_one
 1 passed, 0 failed, in 2.5 s
 $ rat prove
+✗ counter 0.1.0
+    error: `next` has goals that its tactic doesn't prove
+     --> counter/src/lib.rt:3:1
+      |
+    3 | pub fn next(n: u8) -> u8
+      | ^
+          this-call : ThisCall
+          args : { n : ℕ; }
+          requires : ⟦n < 255⟧ where n = args.n
+          ranges : { n : args.n < (2 ^ 8); }
+          if-n-eq41 : { is : ¬ (args.n ≡ 41); }
+          -- no longer known: if-n-eq41
+          if-n-eq41 : { value : ℕ; branch :
+          | inl way
+            if-n-eq41 : { is : args.n ≡ 41; }
+            value-is : if-n-eq41.value ≡ 0
+          | inr way
+            if-n-eq41 : { is : ¬ (args.n ≡ 41); }
+            value-is : if-n-eq41.value ≡ args.n + 1
+          }
+          ranges-if-n-eq41 : { value : if-n-eq41.value < (2 ^ 8); }
+        goal returns, line 7 : ⟦result ≡ n + 1⟧ where n = args.n, result = if-n-eq41.value
+          -- change the statement, or bring in a hypothesis that rules out the values shown — `grind_qf`: the goal does not follow.
+          -- The hypotheses hold, and the goal fails, where it asks for `Rattle.counter.contracts.next-ensures-as-written {𝓁} record {} known.this-call known.args.n known.if-n-eq41.value`, at `known.args.n`
+          -- = `41`, `known.if-n-eq41.value` = `0`
+        if a goal is false, fix the code, its contract or an invariant
+        otherwise answer each goal in proofs/, like this:
+          from RattleGenerated.Prelude use ThisTarget
+          mod proofs ⦃this_target : ThisTarget⦄ where
+          from Rattle.counter.crate.needs use next-returns-goal
+          pub next-returns {𝓁} : next-returns-goal {𝓁}
+          -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+          next-returns known = grind_qf
+    
+    found 1 error
+error: 1 of 1 package not proved
 ```
 
-The test still passes, since it never asks about 41. The proof fails, and names the promise that the code doesn't keep.
+The test still passes, since it never asks about 41. The proof fails, and names the promise that the code doesn't keep: `result ≡ n + 1`, on line 7. Near the end it even names a case: when `args.n` is 41, the value is 0.
 
-When a proof fails, one of three things is wrong: the code, the contract, or only the proof, because Rattle needs a hint to see why something true is true. The message says which goal is left. Read it as a question about your code before you look for a cleverer proof.
+When a proof fails, one of three things is wrong: the code, the contract, or only the proof, because Rattle needs a hint to see why something true is true. The message says which goal is left, and lists what Rattle knew when it got there. Read it as a question about your code before you look for a cleverer proof.
 
 Put the old line back before the next chapter:
 

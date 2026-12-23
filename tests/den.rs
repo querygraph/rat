@@ -621,6 +621,29 @@ fn a_crate_as_published() {
     assert!(html.contains("It has no <code>unsafe</code> code of its own") && !html.contains("overflow-checks"), "{html}");
     assert!(html.contains("the author’s own archive") && !html.contains("changed copy") && !html.contains("[patch"), "{html}");
 
+    // A report that turned out wrong is withdrawn: it stays, and its counts don't.
+    copy(&w.at("den"), &w.at("base"));
+    let mut better: Value = serde_json::from_str(&std::fs::read_to_string(w.at("report.json")).unwrap()).unwrap();
+    better["functions"].as_array_mut().unwrap().truncate(1);
+    better["program"] = "xyz".into();
+    write("better.json", &better.to_string());
+    refused(&["--report", "better.json", "--withdraw", "Counted <wrong>"], "isn't a SHA-256");
+    better["program"] = "7".repeat(64).into();
+    write("better.json", &better.to_string());
+    refused(&["--report", "better.json", "--withdraw", " "], "say what is wrong");
+    refused(&["--report", "report.json", "--withdraw", "x"], "was withdrawn");
+    let (good, said) = run(&["--report", "better.json", "--withdraw", "Counted <wrong>"]);
+    assert!(good && said.contains("2 records"), "{said}");
+    refused(&["--report", "report.json"], "was withdrawn");
+    w.ok(".", &["den", "check", "den", "--base", "base"]);
+    w.ok(".", &["den", "site", "den"]);
+    let html = std::fs::read_to_string(w.at("den/c/some-crate.html")).unwrap();
+    assert!(html.contains("Counted &lt;wrong&gt;") && html.contains("Rox read 1 function") && !html.contains("Rox read 3"), "{html}");
+    let said = std::fs::read_to_string(w.at("den/rox/copies/some-crate/1.2.0.json")).unwrap();
+    assert!(said.contains(&"7".repeat(64)));
+    copy(&w.at("den"), &w.at("later"));
+    w.fails(".", &["den", "check", "base", "--base", "later"], "");
+
     // It can't pass for a copy that was changed, nor the other way around.
     let place = w.at("den/rox/copies/some-crate/1.2.0.json");
     let text = std::fs::read_to_string(&place).unwrap();

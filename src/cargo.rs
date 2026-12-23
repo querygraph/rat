@@ -307,7 +307,7 @@ fn remarks(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)]) -> Vec<String> {
     }
     if copy.status() != "proved" && !about(copy, used) {
         // The newest report says the most, and an old one is about the features that the copy has.
-        let read = copy.records.last().map(|r| r.features.as_ref().unwrap_or(&copy.origin.features));
+        let read = copy.standing().last().map(|r| r.features.as_ref().unwrap_or(&copy.origin.features));
         let read = read.or(copy.proved_with().next()).unwrap_or(&copy.origin.features);
         let more: Vec<&str> = used.features.iter().filter(|f| !read.contains(f)).map(String::as_str).collect();
         let less: Vec<&str> = read.iter().filter(|f| !used.features.contains(*f)).map(String::as_str).collect();
@@ -335,7 +335,7 @@ fn told(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)], like: bool) -> Valu
     } else {
         "not proved"
     };
-    let read = copy.records.last().map(
+    let read = copy.standing().last().map(
         |r| json!({"functions": r.functions, "safe": r.safe, "safe_if": r.safe_if, "for_callers": r.for_callers, "never_panics": r.never_panics}),
     );
     json!({
@@ -379,13 +379,13 @@ fn show(chosen: &[(&Used, &Copy)]) {
         println!("Not proved. Rox found this many of their functions safe (* if the parts that it set aside are, which nobody checked):");
         for (used, copy) in unproved {
             let mut all = remarks(copy, used, chosen);
-            let asks: usize = copy.records.iter().map(|r| r.for_callers).max().unwrap_or(0);
+            let asks: usize = copy.standing().map(|r| r.for_callers).max().unwrap_or(0);
             if asks > 0 {
                 all.insert(0, format!("{asks} more if callers do what they ask"));
             }
             // The newest report says the most.
             let read = copy
-                .records
+                .standing()
                 .last()
                 .map_or("nobody read it".into(), |r| format!("{:>4} of {}{}", r.safe + r.safe_if, r.functions, if r.safe_if > 0 { "*" } else { "" }));
             println!("{}", format!("  {:wide$}  {read:<14}  {}", named(copy), all.join("; ")).trim_end());
@@ -633,6 +633,13 @@ mod tests {
         let mut other = x.clone();
         other.records[0].features = Some(vec!["std".into()]);
         assert!(x.kept_by(&other).is_ok() && other.kept_by(&x).is_err());
+        // A report that was withdrawn counts for nothing, and doesn't come back.
+        let mut gone = x.clone();
+        gone.records[1].withdrawn = Some("wrong".into());
+        assert!(x.kept_by(&gone).is_ok() && gone.kept_by(&x).is_err());
+        assert!(remarks(&gone, &used(&["std"]), &[]).is_empty());
+        gone.records[1].safe = 0;
+        assert!(x.kept_by(&gone).is_err());
         other.origin.features.clear();
         assert!(x.kept_by(&other).is_err());
     }
