@@ -532,7 +532,7 @@ fn a_crate_as_published() {
     };
     let report = |lib: &str| {
         let hash = original::hash(lib.as_bytes());
-        let text = serde_json::json!({"format": "rox-check-1", "folder": "/secret/place", "sources": {"lib.rs": hash}, "functions": [{"safe": "yes", "panics": "never"}]});
+        let text = serde_json::json!({"format": "rox-check-1", "folder": "/secret/place", "sources": {"lib.rs": hash}, "notes": ["One <b>remark</b>."], "functions": [{"safe": "yes", "panics": "never", "id": "fine"}, {"safe": "no", "id": "S::<T>::bad", "file": "lib.rs", "line": 7}]});
         write("report.json", &text.to_string());
     };
     let url = serve(w.at("io"));
@@ -568,6 +568,11 @@ fn a_crate_as_published() {
     w.ok(".", &["den", "check", "den"]);
     w.ok(".", &["den", "site", "den"]);
     let html = std::fs::read_to_string(w.at("den/c/some-crate.html")).unwrap();
+    assert!(
+        html.contains("1 function that Rox") && html.contains("S::&lt;T&gt;::bad</code>, lib.rs:7") && html.contains("One &lt;b&gt;remark"),
+        "{html}"
+    );
+    assert!(!html.contains("<code>fine"), "{html}");
     assert!(html.contains("the author’s own archive") && !html.contains("changed copy") && !html.contains("[patch"), "{html}");
 
     // It can't pass for a copy that was changed, nor the other way around.

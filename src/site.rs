@@ -4,7 +4,9 @@ use crate::den::{Folder, Index, Proof, Prover, Release, archive_path, best};
 use crate::rox::{self, Copy};
 use crate::util;
 use anyhow::Result;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 fn e(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
@@ -139,7 +141,24 @@ fn scute(index: &Index, users: &BTreeSet<String>) -> String {
     body
 }
 
-fn copies(name: &str, list: &[&Copy]) -> String {
+/// What Rox couldn't confirm, by name, with its remarks. A count alone would hide which ones matter.
+fn unconfirmed(report: &Value) -> String {
+    let list = |key: &str| report[key].as_array().cloned().unwrap_or_default();
+    let word = |v: &Value, key: &str| e(v[key].as_str().unwrap_or_default());
+    let notes: String = list("notes").iter().filter_map(|n| n.as_str()).map(|n| format!("<li>{}</li>\n", e(n))).collect();
+    let open: Vec<Value> = list("functions").into_iter().filter(|f| f["safe"] != "yes" && f["safe"] != "yes, if").collect();
+    let names: String = open.iter().map(|f| format!("<li><code>{}</code>, {}:{}</li>\n", word(f, "id"), word(f, "file"), f["line"])).collect();
+    let mut body = String::new();
+    if !notes.is_empty() {
+        body += &format!("<p>Rox adds:</p>\n<ul>\n{notes}</ul>\n");
+    }
+    if !open.is_empty() {
+        body += &format!("<details><summary>{} that Rox couldn’t confirm</summary>\n<ul>\n{names}</ul>\n</details>\n", count(open.len(), "function"));
+    }
+    body
+}
+
+fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
     let changed = list.iter().any(|c| !c.as_published());
     let warn = if changed { "<p class=\"warn\">A changed copy. This isn’t the author’s crate.</p>\n" } else { "" };
     let mut body = format!("{warn}<h1>{}</h1>\n", e(name));
@@ -192,6 +211,8 @@ fn copies(name: &str, list: &[&Copy]) -> String {
                 r.on_callers(),
                 e(&r.report)
             );
+            let report = util::read(&reports.join(format!("{}.json", r.report)))?;
+            body += &unconfirmed(&serde_json::from_slice(&report)?);
         }
         if copy.as_published() {
             body += &format!(
@@ -222,7 +243,7 @@ fn copies(name: &str, list: &[&Copy]) -> String {
         }
         body += &format!("</ul>\n<p class=\"hash\">sha256 {}<br>original {}</p>\n", e(&copy.sha256), e(&o.original.checksum));
     }
-    body
+    Ok(body)
 }
 
 pub fn write(folder: &Folder) -> Result<usize> {
@@ -237,6 +258,7 @@ pub fn write(folder: &Folder) -> Result<usize> {
         }
     }
     let all = rox::copies(&folder.0)?;
+    let reports = folder.0.join("rox/reports");
     let mut by_name: BTreeMap<&str, Vec<&Copy>> = BTreeMap::new();
     for copy in &all {
         by_name.entry(&copy.name).or_default().push(copy);
@@ -276,9 +298,17 @@ pub fn write(folder: &Folder) -> Result<usize> {
             &format!("{changes} · {}", proof(&list[0].proof)),
         );
         let html = if as_is {
-            page(&format!("{name} · den.rattle.fast"), &format!("{name} as published, checked by Rox"), &copies(name, list))
+            page(
+                &format!("{name} · den.rattle.fast"),
+                &format!("{name} as published, with what was proved or checked about it"),
+                &copies(name, list, &reports)?,
+            )
         } else {
-            page(&format!("Roxified {name} · den.rattle.fast"), &format!("A changed copy of {name} that Rattle can check"), &copies(name, list))
+            page(
+                &format!("Roxified {name} · den.rattle.fast"),
+                &format!("A changed copy of {name} that Rattle can check"),
+                &copies(name, list, &reports)?,
+            )
         };
         util::write(&folder.0.join(format!("c/{name}.html")), html.as_bytes())?;
         pages += 1;
