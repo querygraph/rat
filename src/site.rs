@@ -156,6 +156,13 @@ fn unconfirmed(report: &Value) -> String {
         })
         .collect();
     let mut body = String::new();
+    let set: Vec<String> = list("cfgs").iter().filter_map(|c| c.as_str()).map(|c| format!("<code>{}</code>", e(c))).collect();
+    if !set.is_empty() {
+        body += &format!(
+            "<p>Rox ran the crate’s build script, and read the code with what that set: {}. Where the script sets something else, this doesn’t cover the code. Nobody checked the script itself.</p>\n",
+            set.join(", ")
+        );
+    }
     if !notes.is_empty() {
         body += &format!("<p>Rox adds:</p>\n<ul>\n{notes}</ul>\n");
     }
@@ -415,6 +422,13 @@ rat new hello --bin && cd hello && rat run</pre>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_report_tells_what_a_build_script_set() {
+        let said = unconfirmed(&serde_json::json!({"cfgs": ["no_core_error", "a=\"<b>\""], "functions": []}));
+        assert!(said.contains("<code>no_core_error</code>, <code>a=&quot;&lt;b&gt;&quot;</code>"));
+        assert!(unconfirmed(&serde_json::json!({"cfgs": [], "functions": []})).is_empty());
+    }
+
     #[test]
     fn crates_are_grouped_by_what_is_known() {
         let shelves = [(2, "<li>a</li><li>b</li>".to_string()), (0, String::new()), (1, "<li>c</li>".to_string())];
