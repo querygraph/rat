@@ -185,37 +185,67 @@ fn fits(copy: &Copy, used: &Used) -> bool {
     copy.status() == "proved" && copy.proved_with().any(|set| set.iter().collect::<BTreeSet<_>>() == used.features.iter().collect())
 }
 
-fn describe(copy: &Copy, used: &Used) {
-    let changes = if copy.as_published() { "as published".into() } else { format!("the den's copy, {}", count(copy.origin.changes.len(), "change")) };
-    println!("{} {}: {changes}, {}", copy.name, copy.shown(), copy.status());
-    for r in copy.records.iter().filter(|_| copy.proof.is_none()) {
-        let more = "if the parts that it set aside are";
-        let said = match (r.safe, r.safe_if) {
-            (safe, 0) => format!("{safe} of {} functions are safe", r.functions),
-            (0, more_if) => format!("{more_if} of {} functions are safe {more}", r.functions),
-            (safe, more_if) => format!("{safe} of {} functions are safe, and {more_if} others {more}", r.functions),
-        };
-        println!("  Rox: {said}.{}", r.on_callers());
+/// What somebody should know about a crate beyond its name.
+fn remarks(copy: &Copy, used: &Used) -> Vec<String> {
+    let mut all = vec![];
+    if !copy.as_published() {
+        all.push(format!("the den's copy, {}", count(copy.origin.changes.len(), "change")));
     }
     if copy.removed() > 0 {
-        println!("  its API is smaller than the original's: {} removed", count(copy.removed(), "item"));
+        all.push(format!("{} of its API removed", count(copy.removed(), "item")));
     }
-    let theirs: Vec<&String> = used.features.iter().collect();
     if copy.status() == "proved" && !fits(copy, used) {
         let sets: Vec<String> = copy.proved_with().map(|s| format!("[{}]", s.join(", "))).collect();
-        println!(
-            "  the proof is for the features {}, and this project has [{}]",
-            sets.join(" or "),
-            theirs.iter().map(|f| f.as_str()).collect::<Vec<_>>().join(", ")
-        );
-        println!("  code that depends on the difference isn't proved");
+        let theirs: Vec<&str> = used.features.iter().map(String::as_str).collect();
+        all.push(format!("proved with the features {}, and not with this project's [{}]", sets.join(" or "), theirs.join(", ")));
     }
     let more: Vec<&str> = used.features.iter().filter(|f| !copy.origin.features.contains(f)).map(String::as_str).collect();
     if copy.proof.is_none() && !more.is_empty() {
-        println!("  this project also turns on [{}], and nobody checked what that adds", more.join(", "));
+        all.push(format!("nobody checked what [{}] adds", more.join(", ")));
     }
     if copy.has_build_script {
-        println!("  it has a build script, which no proof covers");
+        all.push("has a build script, which nobody checked".into());
+    }
+    all
+}
+
+/// The crates by what is known about them, a line for each that has something to say.
+fn show(chosen: &[(&Used, &Copy)]) {
+    let named = |c: &Copy| format!("{} {}", c.name, c.shown());
+    let wide = chosen.iter().map(|(_, c)| named(c).len()).max().unwrap_or(0);
+    let list = |title: &str, these: Vec<(&Used, &Copy)>| {
+        if !these.is_empty() {
+            println!("{title}\n  {}\n", these.iter().map(|(_, c)| named(c)).collect::<Vec<_>>().join(", "));
+        }
+    };
+    let (empty, rest): (Vec<_>, Vec<_>) = chosen.iter().partition(|(_, c)| c.proof.is_some() && c.status() != "proved");
+    let (proved, unproved): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(_, c)| c.proof.is_some());
+    let (plain, special): (Vec<_>, Vec<_>) = proved.into_iter().partition(|(u, c)| remarks(c, u).is_empty());
+    list("Proved as published, with this project's features:", plain);
+    if !special.is_empty() {
+        println!("Proved, with something to know:");
+        for (used, copy) in special {
+            println!("  {:wide$}  {}", named(copy), remarks(copy, used).join("; "));
+        }
+        println!();
+    }
+    list("With nothing to prove on Linux:", empty);
+    if !unproved.is_empty() {
+        println!("Not proved. Rox found this many of their functions safe (* if the parts that it set aside are, which nobody checked):");
+        for (used, copy) in unproved {
+            let mut all = remarks(copy, used);
+            let asks: usize = copy.records.iter().map(|r| r.for_callers).max().unwrap_or(0);
+            if asks > 0 {
+                all.insert(0, format!("{asks} more if callers do what they ask"));
+            }
+            // The newest report says the most.
+            let read = copy
+                .records
+                .last()
+                .map_or("nobody read it".into(), |r| format!("{:>4} of {}{}", r.safe + r.safe_if, r.functions, if r.safe_if > 0 { "*" } else { "" }));
+            println!("{}", format!("  {:wide$}  {read:<14}  {}", named(copy), all.join("; ")).trim_end());
+        }
+        println!();
     }
 }
 
@@ -319,22 +349,17 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         println!("{}", if same { "This project has nothing from the den" } else { "Took the den's copies out. Cargo uses the originals again." });
         return Ok(());
     }
-    // There is nothing to say about these but their names.
-    let (plain, others_to_tell): (Vec<_>, Vec<_>) = chosen.iter().partition(|(used, copy)| copy.as_published() && fits(copy, used));
-    if !plain.is_empty() {
-        let names: Vec<String> = plain.iter().map(|(_, copy)| format!("{} {}", copy.name, copy.version)).collect();
-        println!("Proved as published, with this project's features:\n  {}\n", names.join(", "));
-    }
-    for (used, copy) in others_to_tell {
-        describe(copy, used);
-    }
+    show(&chosen.iter().map(|(used, copy)| (used, copy)).collect::<Vec<_>>());
     for line in newer.iter() {
         println!("{line}");
+    }
+    if !newer.is_empty() {
+        println!();
     }
     let proved = chosen.iter().filter(|(used, copy)| fits(copy, used)).count();
     let others_proved = chosen.iter().filter(|c| c.1.status() == "proved").count() - proved;
     println!(
-        "\n{} from the den: {} as published and {}. {proved} proved. {} not in it, or left alone.",
+        "{} from the den: {} as published and {}. {proved} proved. {} not in it, or left alone.",
         count(chosen.len(), "crate"),
         chosen.len() - changed.len(),
         if changed.len() == 1 { "1 changed copy".into() } else { format!("{} changed copies", changed.len()) },
@@ -346,9 +371,10 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     let exposed: Vec<&str> = chosen.iter().filter(|(_, c)| c.unsafe_code != Some(false)).map(|(_, c)| c.name.as_str()).collect();
     if !exposed.is_empty() && !like_rattle(&root)? {
         println!(
-            "\nThese have unsafe code: {}.\nWhat was proved or checked about them doesn't count for this project's release build, nor for a debug build that unwinds. In Rattle an overflow panics,\n`debug_assert!` runs, and a panic ends the program, and unsafe code can rely on that. It would count with this in Cargo.toml:\n\n[profile.release]\n{}\n",
-            exposed.join(", "),
-            rox::LIKE_RATTLE
+            "\n{} of these have unsafe code, and then no proof or report counts for a usual build. In Rattle an overflow panics,\n`debug_assert!` runs, and a panic ends the program. Unsafe code can rely on that. This in Cargo.toml makes it so:\n\n[profile.release]\n{}\n\nThey are {}.\n",
+            exposed.len(),
+            rox::LIKE_RATTLE,
+            exposed.join(", ")
         );
     }
     if proved + others_proved > 0 && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {

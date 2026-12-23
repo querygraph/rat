@@ -249,11 +249,14 @@ fn cargo_projects() {
     assert!(!good && said.contains("Run `rat cargo`"), "{said}");
     // From a member's folder, the workspace gets it.
     let said = w.ok("app/one", &["cargo"]);
-    assert!(said.contains("slab 0.4.12: the den's copy, 1 change, not proved") && said.contains("turns on [default, std]"), "{said}");
+    assert!(
+        said.contains("Not proved.") && said.contains("the den's copy, 1 change") && said.contains("nobody checked what [default, std] adds"),
+        "{said}"
+    );
     assert!(said.contains("1 crate from the den") && said.contains("1 crate not in it"), "{said}");
     let after = files(&w);
     assert!(after[0].starts_with("# mine\n[build]\njobs = 2\n") && after[1].contains(&url) && !after[1].contains(SLAB), "{after:?}");
-    assert!(said.contains("These have unsafe code: slab.") && said.contains("[profile.release]\noverflow-checks = true"), "{said}");
+    assert!(said.contains("They are slab.") && said.contains("[profile.release]\noverflow-checks = true"), "{said}");
     let manifest = std::fs::read_to_string(w.at("app/Cargo.toml")).unwrap();
     w.write("app/Cargo.toml", &format!("{manifest}\n[profile.release]\noverflow-checks = true\ndebug-assertions = true\npanic = \"abort\"\n"));
     assert!(!w.ok("app", &["cargo"]).contains("have unsafe code"));
@@ -277,7 +280,8 @@ fn cargo_projects() {
     w.2 = folder;
     assert!(w.ok("app", &["cargo", "--check"]).contains("the den has revision 2"));
     assert_eq!(files(&w), after);
-    assert!(w.ok("app", &["cargo"]).contains("slab 0.4.12 (revision 2): the den's copy"));
+    let said = w.ok("app", &["cargo"]);
+    assert!(said.contains("slab 0.4.12 (revision 2) ") && said.contains("the den's copy"), "{said}");
     assert!(files(&w)[1].contains(&format!("sparse+{url}/rox/r2/")), "{:?}", files(&w));
     let built = Command::new("cargo").args(["check", "--locked"]).current_dir(w.at("app")).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
@@ -513,7 +517,7 @@ fn a_proof_is_for_its_features() {
     w.write("app/src/lib.rs", "pub fn f() -> u64 { std::hash::Hasher::finish(&fnv::FnvHasher::default()) }\n");
     let folder = w.2.replace(url.clone());
     let said = w.ok("app", &["cargo"]);
-    assert!(said.contains("is for the features [default, std], and this project has []") && said.contains("0 proved"), "{said}");
+    assert!(said.contains("proved with the features [default, std], and not with this project's []") && said.contains("0 proved"), "{said}");
     w.2 = folder;
     w.ok(".", &[&fnv[..], &["--features", "default", "--features", "-"]].concat());
     w.sign();
@@ -523,7 +527,7 @@ fn a_proof_is_for_its_features() {
     assert!(page.contains("default, std; or with off") && !page.contains("Rox checked"), "{page}");
     w.2 = Some(url);
     let said = w.ok("app", &["cargo"]);
-    assert!(!said.contains("is for the features") && said.contains("1 proved"), "{said}");
+    assert!(!said.contains("proved with the features") && said.contains("1 proved"), "{said}");
     assert!(!said.contains("have unsafe code"), "{said}");
 }
 
