@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -53,6 +53,31 @@ pub fn cache() -> Result<PathBuf> {
     }
     let home = std::env::var_os("HOME").context("HOME is not set")?;
     Ok(PathBuf::from(home).join(".cache/rat"))
+}
+
+/// Get a file. A den allows an address so many requests a while, so rat waits when it is told to.
+pub fn download(from: &str, most: u64) -> Result<Vec<u8>> {
+    static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+        let config = ureq::Agent::config_builder()
+            .user_agent(concat!("rat/", env!("CARGO_PKG_VERSION")))
+            .timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .http_status_as_error(false);
+        config.build().into()
+    });
+    for turn in 1.. {
+        let mut answer = AGENT.get(from).call().with_context(|| format!("can't get {from}"))?;
+        let status = answer.status().as_u16();
+        if status == 200 {
+            return answer.body_mut().with_config().limit(most).read_to_vec().with_context(|| format!("can't get {from}"));
+        }
+        if !matches!(status, 429 | 502 | 503 | 504) || turn == 5 {
+            bail!("can't get {from}: the server answers {status}");
+        }
+        let asked = answer.headers().get("retry-after").and_then(|v| v.to_str().ok()?.trim().parse().ok());
+        std::thread::sleep(Duration::from_secs(asked.unwrap_or(if status == 429 { 10 } else { turn }).clamp(1, 60)));
+    }
+    unreachable!()
 }
 
 pub fn read(path: &Path) -> Result<Vec<u8>> {

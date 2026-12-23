@@ -232,11 +232,7 @@ fn original(of: &Original, given: Option<&Path>) -> Result<Vec<u8>> {
     let bytes = match (given, std::fs::read(&place)) {
         (Some(path), _) => util::read(path)?,
         (None, Ok(bytes)) => bytes,
-        (None, Err(_)) => {
-            let from = format!("https://static.crates.io/crates/{0}/{0}-{1}.crate", of.name, of.version);
-            let mut answer = ureq::get(&from).call().with_context(|| format!("can't get the original from {from}"))?;
-            answer.body_mut().with_config().limit(64 << 20).read_to_vec()?
-        }
+        (None, Err(_)) => util::download(&format!("https://static.crates.io/crates/{0}/{0}-{1}.crate", of.name, of.version), 64 << 20)?,
     };
     if util::sha256(&bytes) != of.checksum {
         bail!("the original of {} {} isn't the one that roxified.json names", of.name, of.version);
@@ -341,8 +337,7 @@ fn published(spec: &str) -> Result<Origin> {
     let version = Version::parse(version).with_context(|| format!("{version} isn't a whole version"))?;
     let index = std::env::var("RAT_CRATES_IO").unwrap_or("https://index.crates.io".into());
     let from = format!("{}/{}", index.trim_end_matches('/'), index_path(name));
-    let mut answer = ureq::get(&from).call().with_context(|| format!("can't read {from}"))?;
-    let lines = String::from_utf8(answer.body_mut().with_config().limit(64 << 20).read_to_vec()?)?;
+    let lines = String::from_utf8(util::download(&from, 64 << 20)?)?;
     let entries = lines.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
     let entry = entries.into_iter().find(|e| e["name"] == name && e["vers"] == version.to_string());
     let entry = entry.with_context(|| format!("crates.io has no {name} {version}"))?;

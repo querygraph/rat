@@ -144,9 +144,7 @@ impl Client {
         if !self.url.starts_with("http") {
             return util::read(&Path::new(self.url.trim_start_matches("file://")).join(path));
         }
-        let from = format!("{}/{path}", self.url);
-        let mut answer = ureq::get(&from).call().with_context(|| format!("can't get {from}"))?;
-        answer.body_mut().with_config().limit(MOST_BYTES).read_to_vec().with_context(|| format!("can't get {from}"))
+        util::download(&format!("{}/{path}", self.url), MOST_BYTES)
     }
 
     fn known(&self) -> Option<Root> {

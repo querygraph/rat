@@ -129,8 +129,7 @@ fn import() -> Result<()> {
         for part in RECIPE["parts"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
             let from = format!("{}/{part}", told("site").trim_end_matches('/'));
             eprintln!("Downloading {from}");
-            let mut answer = ureq::get(&from).call().with_context(|| format!("can't get {from}"))?;
-            whole.extend(answer.body_mut().with_config().limit(1 << 30).read_to_vec()?);
+            whole.extend(util::download(&from, 1 << 30)?);
         }
         if util::sha256(&whole) != told("sha256") {
             bail!("the prover that {} gave isn't the one that this rat was made with", told("site"));

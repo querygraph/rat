@@ -559,3 +559,32 @@ fn a_crate_as_published() {
     std::fs::write(&place, text.replace("as-published-1", "roxified-1")).unwrap();
     w.fails(".", &["den", "check", "den"], "whether it was changed");
 }
+
+/// The den's host limits how often one address may ask.
+#[test]
+fn rat_waits_when_the_den_is_busy() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let folder = w.at("den");
+    std::thread::spawn(move || {
+        for (n, mut stream) in listener.incoming().flatten().enumerate() {
+            let mut request = [0; 4096];
+            let size = stream.read(&mut request).unwrap_or(0);
+            let text = String::from_utf8_lossy(&request[..size]).to_lowercase();
+            let path = text.split(' ').nth(1).unwrap_or("/").trim_start_matches('/').to_string();
+            let (status, body) = match std::fs::read(folder.join(path)) {
+                _ if !text.contains("user-agent: rat/") => ("403 Forbidden", vec![]),
+                _ if n % 2 == 0 => ("429 Too Many Requests\r\nRetry-After: 1", vec![]),
+                Ok(body) => ("200 OK", body),
+                Err(_) => ("404 Not Found", vec![]),
+            };
+            let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    w.package("app", "0.1.0", F, "");
+    let (good, said) = w.rat_at(&url, "app", &["add", "base", "--grant", "unproved"]);
+    assert!(good && said.contains("+ base 1.0.0"), "{said}");
+}
