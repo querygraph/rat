@@ -264,7 +264,14 @@ fn lost(origin: &Origin, original: &Files, copy: &Files, root: &str) -> Result<V
         let name = last(name);
         told.iter().any(|t| *t == name || (name.ends_with('!') && t.starts_with(&name)))
     };
-    let gone = old.items.iter().filter(|(name, _)| !new.items.contains_key(*name) && !said(name));
+    // The members of an impl or a trait go with it. A module can have the name of something else, so it has to be exact.
+    let with_it = |name: &str| {
+        let Some((whole, _)) = name.rsplit_once("::") else { return false };
+        let is_impl = last(whole).starts_with("impl") && whole.contains("impl ");
+        let was_item = old.items.get(whole).is_some_and(|i| i.kind != "mod");
+        (is_impl || was_item) && !new.items.contains_key(whole) && said(whole)
+    };
+    let gone = old.items.iter().filter(|(name, _)| !new.items.contains_key(*name) && !said(name) && !with_it(name));
     Ok(gone.map(|(name, item)| format!("{} {name}", item.kind)).collect())
 }
 

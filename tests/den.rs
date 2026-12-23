@@ -487,6 +487,21 @@ fn a_copy_tells_what_it_lost() {
         origin(&sum, &["mine"]);
         w.fails(".", &publish, says);
     }
+    // A listed impl or trait takes its members along, but one that stays doesn't.
+    let more = "pub trait Two { const ONE: u8; const TWO: u8 = 2; }\nimpl Two for S { const ONE: u8 = 1; }\npub mod two { pub fn d() {} }\n";
+    let whole = format!("{full}{more}");
+    let two = original::pack(&w.at("some.crate"), "some-crate-1.2.0", &[("src/lib.rs", &whole), ("src/far/off.rs", "pub fn c() {}\n")]);
+    write("some/src/lib.rs", full);
+    origin(&two, &["Two", "impl Two for S", "two"]);
+    w.fails(".", &publish, "two::d");
+    write("some/src/lib.rs", &whole.replace("const TWO: u8 = 2;", ""));
+    origin(&two, &["impl Two for S"]);
+    w.fails(".", &publish, "Two::TWO");
+    write("some/src/lib.rs", &format!("{full}pub mod two {{ pub fn d() {{}} }}\n"));
+    origin(&two, &["Two", "impl Two for S"]);
+    let said = w.ok(".", &["den", "rox", "other", "some", "--original", "some.crate", "--unproved", "--untried"]);
+    assert!(said.contains("2 changes"), "{said}");
+    original::pack(&w.at("some.crate"), "some-crate-1.2.0", &[("src/lib.rs", full), ("src/far/off.rs", "pub fn c() {}\n")]);
     origin(&"a".repeat(64), &["mine"]);
     w.fails(".", &publish, "isn't the one that roxified.json names");
     let less = cases.iter().fold(full.to_string(), |text, (gone, ..)| text.replace(gone, ""));
