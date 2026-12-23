@@ -1,3 +1,4 @@
+mod bazel;
 mod den;
 mod iface;
 mod manifest;
@@ -92,6 +93,15 @@ enum Cmd {
     },
     /// Copy the sources of all that this project uses into vendor/
     Vendor,
+    /// Set the project up for Bazel, which then reads rat.lock by itself
+    Bazel {
+        /// A checkout of Rattle's folder `rattle`, rather than a download of its sources
+        #[arg(long)]
+        rattle: Option<String>,
+        /// Only say whether the files are up to date
+        #[arg(long)]
+        check: bool,
+    },
     /// Say which releases in rat.lock were yanked, and what each package may do
     Audit {
         #[arg(long)]
@@ -275,6 +285,11 @@ fn go(cli: Cli) -> Result<()> {
                 println!("vendor/{}  {}", unit.krate(), unit.manifest.package.version);
             }
             Ok(())
+        }
+        Cmd::Bazel { rattle, check } => {
+            let project = open()?;
+            project.settle(if check { Mode::Locked } else { Mode::Usual }, &[])?;
+            bazel::write(&project, rattle.as_deref(), check)
         }
         Cmd::Audit { json } => audit(&open()?, json),
         Cmd::Search { words, json } => search(offline, &words, json),

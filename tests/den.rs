@@ -419,3 +419,26 @@ fn cargo_takes_a_feature_of_a_dev_dependency() {
     std::fs::write(&entry, format!("{line}\n")).unwrap();
     w.fails(".", &["den", "check", "den"], "which its index entry doesn't explain");
 }
+
+#[test]
+fn files_for_bazel() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    w.package("app", "0.1.0", F, "");
+    std::fs::write(w.at("app/MODULE.bazel"), "module(name = \"mine\")\n").unwrap();
+    w.ok("app", &["bazel", "--rattle", "../rattle"]);
+    let module = || std::fs::read_to_string(w.at("app/MODULE.bazel")).unwrap();
+    assert!(module().starts_with("module(name = \"mine\")\n") && module().contains("path = \"../rattle\""), "{}", module());
+    std::fs::write(w.at("app/BUILD.bazel"), "# mine\n").unwrap();
+    // Bazel reads the lock, so a new dependency changes no other file.
+    let before = module();
+    w.ok("app", &["add", "base", "--grant", "unproved"]);
+    w.ok("app", &["bazel", "--check"]);
+    assert!(w.lock("app").contains("dependencies = [\"base\"]") && w.lock("app").contains("root = \"src/lib.rt\""));
+    // A second run keeps the choice of Rattle, and the project's own build file.
+    w.ok("app", &["bazel"]);
+    assert_eq!(module(), before);
+    assert_eq!(std::fs::read_to_string(w.at("app/BUILD.bazel")).unwrap(), "# mine\n");
+    std::fs::write(w.at("app/rat.bzl"), "").unwrap();
+    w.fails("app", &["bazel", "--check"], "rat.bzl isn't up to date");
+}

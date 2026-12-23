@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::LazyLock;
 
-static RECIPE: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../assets/prover.json")).unwrap_or_default());
+pub static RECIPE: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../assets/prover.json")).unwrap_or_default());
 const RATTLE: &str = "https://github.com/anthropics/rattle";
 /// The .rt and .rs files of Rattle's library at the recipe's commit, as `digest` sees them.
 const LIBRARY: &str = include_str!("../assets/library.sha256");
@@ -30,7 +30,7 @@ const LIBRARY_CRATES: &[(&str, &str)] = &[
 /// Part of each proof's name, so a change here proves everything again.
 const STEPS: &str = "1";
 
-fn told(key: &str) -> &'static str {
+pub fn told(key: &str) -> &'static str {
     RECIPE[key].as_str().unwrap_or_default()
 }
 

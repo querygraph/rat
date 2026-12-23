@@ -1,0 +1,35 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  rat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+  # Real proofs in rat's own container. The Cargo test needs a copy that Rox made, so it stays out.
+  prover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --test prover -- --ignored --skip cargo_takes_a_copy
+  # The same proofs by Bazel with Rattle's rules, and the verdict on a program.
+  bazel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release
+      - run: df -h /; nproc; free -g
+      - run: tests/bazel.sh target/release/rat "$RUNNER_TEMP/try"

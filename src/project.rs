@@ -22,6 +22,9 @@ pub struct Lock {
     pub rattle: String,
     /// A hash of every requirement that led to these versions.
     pub inputs: String,
+    /// What rat.toml itself lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<String>,
     #[serde(default, rename = "package", skip_serializing_if = "Vec::is_empty")]
     pub packages: Vec<Locked>,
 }
@@ -35,6 +38,16 @@ pub struct Locked {
     pub source: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sha256: String,
+    /// The file that the compiler starts from. This and the lists below are for Bazel, which reads nothing but the lock.
+    pub root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub axioms: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unproved: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -76,6 +89,23 @@ impl Unit {
 
     pub fn api(&self) -> Result<iface::Api> {
         iface::read(&self.manifest, &self.root, &self.files).with_context(|| format!("in `{}`", self.name))
+    }
+}
+
+fn lock_unit(unit: &Unit, source: String, sha256: String, caps: BTreeSet<Cap>) -> Locked {
+    let package = &unit.manifest.package;
+    Locked {
+        name: unit.name.clone(),
+        version: package.version.clone(),
+        source,
+        sha256,
+        root: unit.root.clone(),
+        edition: unit.edition.clone(),
+        features: unit.features.clone(),
+        axioms: package.axioms.clone(),
+        unproved: package.unproved.clone(),
+        dependencies: unit.uses.clone(),
+        caps,
     }
 }
 
@@ -295,19 +325,12 @@ impl Project {
             }
         }
         for (name, version) in &versions {
-            let locked = if let Some(n) = near.get(name) {
+            packages.push(if let Some(n) = near.get(name) {
                 let mut caps = n.unit.api()?.caps;
                 if n.source.starts_with("git:") {
                     caps.insert(Cap::Unproved);
                 }
-                Locked {
-                    name: name.clone(),
-                    version: version.clone(),
-                    source: n.source.clone(),
-                    sha256: n.sha256.clone(),
-                    dependencies: n.unit.uses.clone(),
-                    caps,
-                }
+                lock_unit(&n.unit, n.source.clone(), n.sha256.clone(), caps)
             } else {
                 let client = client.as_mut().context("no den")?;
                 let is_rox = name.starts_with(ROX);
@@ -320,30 +343,28 @@ impl Project {
                 }
                 // The den's word on capabilities is only a hint. The files decide.
                 let mut caps = release.caps.clone();
-                if !is_rox {
+                let unit = if is_rox {
+                    let copy = client.copy(&name[ROX.len()..], version)?;
+                    rox_unit(&copy, client.copy_files(&copy)?)
+                } else {
                     let files = client.files(name, version, &release.sha256)?;
                     let manifest = manifest::parse(std::str::from_utf8(&files[manifest::FILE])?).with_context(|| format!("in {name} {version}"))?;
                     let theirs: BTreeMap<String, VersionReq> = manifest.dependencies.iter().map(|(n, d)| (d.key(n), d.req())).collect();
                     if manifest.package.name != *name || manifest.package.version != *version || theirs != release.dependencies {
                         bail!("the den's index says other things about {name} {version} than its own rat.toml");
                     }
-                    caps.extend(Unit::new(manifest, files)?.api()?.caps);
-                }
+                    let unit = Unit::new(manifest, files)?;
+                    caps.extend(unit.api()?.caps);
+                    unit
+                };
                 if release.proof.is_none() {
                     caps.insert(Cap::Unproved);
                 }
-                Locked {
-                    name: name.clone(),
-                    version: version.clone(),
-                    source: if is_rox { "rox" } else { "den" }.to_string(),
-                    sha256: release.sha256,
-                    dependencies: release.dependencies.into_keys().collect(),
-                    caps,
-                }
-            };
-            packages.push(locked);
+                lock_unit(&unit, if is_rox { "rox" } else { "den" }.to_string(), release.sha256, caps)
+            });
         }
-        let lock = Lock { format: 1, rattle: crate::prover::rattle().to_string(), inputs, packages };
+        let dependencies = self.manifest.dependencies.iter().map(|(n, d)| d.key(n)).collect();
+        let lock = Lock { format: 1, rattle: crate::prover::rattle().to_string(), inputs, dependencies, packages };
         self.check_grants(&lock)?;
         if old.as_ref() != Some(&lock) {
             let text = format!("# rat writes this file. Commit it, and don't edit it.\n{}", toml::to_string(&lock)?);
