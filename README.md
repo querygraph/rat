@@ -96,7 +96,18 @@ Then upload the folder, with `den.signed` last.
 puts such a copy in the den, with the original's checksum and a list of what changed. rat gets the original and refuses a copy
 that lacks a public item, impl or macro call without saying so. If Rox finds nothing to change, `rat den rox DEN NAME@VERSION
 --report REPORT` takes the author's own archive, and the den says "as published". Some crates are for Cargo only, because Rattle
-can't compile all of Rust yet. The den says which. Cargo reads the same shelf:
+can't compile all of Rust yet. The den says which.
+
+In an ordinary Cargo project or workspace, one command puts them to use:
+
+```
+rat cargo              # and `rat cargo --remove` goes back
+cargo build
+```
+
+It finds the exact versions in Cargo.lock that the den has, and says for each what changed, what is proved and what isn't. It
+writes .cargo/config.toml and no Cargo.toml. Then it holds the checksums in Cargo.lock against the list that the den signed,
+which Cargo can't do. In CI, `rat cargo --check` does that again. By hand, the same is:
 
 ```toml
 # .cargo/config.toml
@@ -117,4 +128,4 @@ cargo test --test prover -- --ignored                            # needs Docker,
 RATTLE_HOME=../rattle/rattle cargo test upstream -- --ignored    # reads every crate in a Rattle checkout
 ```
 
-Apache-2.0. den.rattle.fast isn't open yet: until then, set `RAT_DEN` and `RAT_DEN_KEY`.
+Apache-2.0. rat uses den.rattle.fast. For another den, set `RAT_DEN` and `RAT_DEN_KEY`.

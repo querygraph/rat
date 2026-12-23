@@ -137,6 +137,10 @@ impl Client {
         Ok(Client { url: url.trim_end_matches('/').to_string(), key, state, offline, root: None })
     }
 
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     fn get(&self, path: &str) -> Result<Vec<u8>> {
         if self.offline {
             bail!("{path} isn't in the cache, and rat is offline");

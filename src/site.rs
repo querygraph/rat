@@ -185,7 +185,7 @@ fn copies(name: &str, list: &[&Copy]) -> String {
             continue;
         }
         body += &format!(
-            "<h3>With Cargo</h3>\n<pre># .cargo/config.toml\n[registries.den]\nindex = \"sparse+https://den.rattle.fast/rox/\"\n\n# Cargo.toml\n[patch.crates-io]\n{} = {{ registry = \"den\", version = \"={version}\" }}</pre>\n<h3>From Rattle</h3>\n{from_rattle}\n",
+            "<h3>With Cargo</h3>\n<p>Run <code>rat cargo</code> in the project, or write this:</p>\n<pre># .cargo/config.toml\n[registries.den]\nindex = \"sparse+https://den.rattle.fast/rox/\"\n\n# Cargo.toml\n[patch.crates-io]\n{} = {{ registry = \"den\", version = \"={version}\" }}</pre>\n<h3>From Rattle</h3>\n{from_rattle}\n",
             e(name)
         );
         body += &format!(

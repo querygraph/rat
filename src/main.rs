@@ -1,4 +1,5 @@
 mod bazel;
+mod cargo;
 mod den;
 mod iface;
 mod manifest;
@@ -101,6 +102,18 @@ enum Cmd {
         /// Only say whether the files are up to date
         #[arg(long)]
         check: bool,
+    },
+    /// Use the den's crates in an ordinary Cargo project, and say what is proved about each
+    Cargo {
+        /// Only say whether the project has what the den signed, for CI
+        #[arg(long)]
+        check: bool,
+        /// Go back to the originals
+        #[arg(long, conflicts_with = "check")]
+        remove: bool,
+        /// Leave this crate as it is
+        #[arg(long, value_name = "NAME")]
+        except: Vec<String>,
     },
     /// Say which releases in rat.lock were yanked, and what each package may do
     Audit {
@@ -297,6 +310,7 @@ fn go(cli: Cli) -> Result<()> {
             project.settle(if check { Mode::Locked } else { Mode::Usual }, &[])?;
             bazel::write(&project, rattle.as_deref(), check)
         }
+        Cmd::Cargo { check, remove, except } => cargo::run(some_client(offline)?, &cargo::Asked { check, remove, except: &except, offline }),
         Cmd::Audit { json } => audit(&open()?, json),
         Cmd::Search { words, json } => search(offline, &words, json),
         Cmd::Info { name, json } => info(offline, &name, json),

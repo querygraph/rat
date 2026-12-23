@@ -67,7 +67,8 @@ an import feature:
 - A copy keeps the original's name and version, since Cargo's `[patch]` takes nothing else. So it is on a shelf of its own,
   says `rox:` in every Rattle project, and its page says first that it isn't the author's crate.
 - The den keeps the original's checksum, each change with its reason, and Rox's report about these very files.
-- The shelf is a sparse Cargo registry. Rust projects use it with no rat at all.
+- The shelf is a sparse Cargo registry. Rust projects use it with no rat at all. `rat cargo` sets one up, and holds
+  Cargo.lock against the signed list. Without it, a project trusts the den's server the first time that it locks.
 - The den refuses a copy that lost part of the original's public interface without a word in its list of changes. A copy
   can build alone and still fail its users. This compares names, not types or what a macro writes, so a test with a real
   project is still worth its time.
