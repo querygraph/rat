@@ -1,7 +1,4 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/rat-on-dark.svg">
-  <img src="assets/logo/rat-on-light.svg" alt="A rat that holds a scute" width="140" height="140">
-</picture>
+![A rat flies over Basel with a parcel for Bazel, while a rattlesnake, a robot, a man and an alien look on](cover/rat-headboard.png)
 
 # rat
 
