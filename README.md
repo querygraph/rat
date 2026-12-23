@@ -17,6 +17,8 @@ rat clean               # free the disk that old proofs take
 
 `rat completions zsh` writes completions for zsh, and for other shells by their names.
 
+[The Rat Guide](guide/README.md) takes you through all of it, one short chapter at a time.
+
 It needs Docker and Git. The first build downloads a pinned prover of 158 MB, which unpacks to 1.4 GB. Rattle compiles
 for x86-64 Linux only, so programs run in rat's container, on a Mac too.
 

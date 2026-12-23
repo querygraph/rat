@@ -1,0 +1,29 @@
+{
+  "$schema": "../firstpair/publishing/book.build.schema.json",
+  "schemaVersion": 1,
+  "bookRoot": "guide/book",
+  "manuscript": "guide/book/build/rat-guide.md",
+  "metadata": "guide/book/metadata.yaml",
+  "css": "guide/book/reader.css",
+  "headboardImage": "cover/rat-headboard.png",
+  "stem": "rat",
+  "version": { "source": "cargo", "file": "Cargo.toml" },
+  "edition": "full",
+  "dist": "guide/book/dist",
+  "buildDir": "guide/book/build",
+  "primaryFormat": "typst",
+  "mobi": false,
+  "pandoc": { "reader": "gfm+smart", "tocDepth": 2, "numberSections": false },
+  "pdf": {
+    "coverImage": "cover/rat-cover.png",
+    "coverWidth": "7.333333in",
+    "coverHeight": "11in",
+    "args": ["--template=guide/book/layout.typ"]
+  },
+  "epub": {
+    "args": ["--epub-cover-image", "${repoRoot}/cover/rat-cover.png"],
+    "imprint": { "publisher": "First Pair Press", "publisherUrl": "https://firstpair.press" }
+  },
+  "html": { "splitLevel": 1 },
+  "hooks": { "prepare": "python3 guide/book/assemble.py" }
+}

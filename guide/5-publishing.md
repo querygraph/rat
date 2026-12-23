@@ -1,0 +1,82 @@
+# 5. Publishing a scute
+
+A published release can't be changed or taken back, because other people's proofs stand on it. So try it in a den of your own first. This chapter does that.
+
+```console
+$ mkdir -p den/index
+$ export RAT_DEN=$PWD/den
+$ export RAT_DEN_KEY=$(rat den keygen den.key)
+$ rat new counter
+Made counter. Try: cd counter && rat prove
+$ cd counter
+```
+
+## What a package needs
+
+Try it as it is:
+
+```console
+$ rat publish --to ../den
+error: `description` and `license` in rat.toml have to say something
+```
+
+rat wants to know what the package is and under which license. Say so in `rat.toml`:
+
+```toml rat.toml
+[package]
+name = "counter"
+version = "0.1.0"
+description = "Counts up"
+license = "MIT"
+
+[dependencies]
+```
+
+```console
+$ rat publish --to ../den
+error: there is no LICENSE file
+```
+
+The license has to be there in full too, so that everybody who gets the package gets it:
+
+```console
+$ echo "MIT License, Copyright 2026 A. Reader (the whole text goes here)" > LICENSE
+$ rat publish --to ../den
+Proving counter 0.1.0 and what it uses
+counter 0.1.0 is in the den at ../den, proved
+sha256 0f894d123c22a27305a9bb3aee650a9923570727d5923ad68ad31945e715d5d1
+Commit it there and open a pull request. The den's keeper checks it again and signs.
+```
+
+rat proved the package before it took it. What it put in the den is an archive with your sources, specs and proofs, and an entry that says what the package may do.
+
+```console
+$ rat pack
+counter/.rat/counter-0.1.0.tar.gz
+sha256 0f894d123c22a27305a9bb3aee650a9923570727d5923ad68ad31945e715d5d1
+```
+
+`rat pack` makes the same archive without publishing it, if you want to look inside.
+
+## Names
+
+A name has small letters, digits and `_`. It is the name of a Rattle crate too, so it can't be a word that Rattle keeps for itself, such as `std`, `native` or `lemmas`. The first to publish a name keeps it.
+
+## If something was wrong
+
+A release stays. Publish a better one, and have the keeper of the den *yank* the old one:
+
+```console
+$ rat den yank ../den counter 0.1.0 "Counts wrong on Mondays"
+Yanked counter 0.1.0. Sign the den to say so.
+$ rat den sign ../den --key ../den.key
+Signed list 1 with 1 package and 0 Rust crates, by 572924c10f79623466424479dd60e2e76f69eed8c9ad0992c3761c861a3678b6
+```
+
+New projects no longer get it. A project that has it in `rat.lock` can still build, and `rat audit` tells it why it should move.
+
+## The public den
+
+[den.rattle.fast](https://den.rattle.fast) is young, and one keeper looks after it. There is no upload button yet. Open an issue in [rat's repository](https://github.com/querygraph/rat/issues) with a link to your source and the commit. The keeper proves the package again before it goes in.
+
+Next: [Rust crates in Rattle projects](6-rust-crates.md).
