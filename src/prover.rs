@@ -29,6 +29,9 @@ const LIBRARY_CRATES: &[(&str, &str)] = &[
 ];
 /// How long one step of a proof may take, unless somebody says otherwise. Most take seconds.
 pub const PATIENCE: u32 = 1800;
+
+/// What rat writes into a log when time was up, which says nothing about the proof.
+pub const STOPPED: &str = "so rat stopped it";
 /// Part of each proof's name, so a change here proves everything again.
 const STEPS: &str = "1";
 
@@ -684,7 +687,7 @@ if [ -e $1/proved ]; then touch $1; cd $1; else
   # A proof can take 5 GB, so only a few run at once, whoever asked for them.
   while :; do for slot in 1 2 3 4; do exec 7> /rat/locks/slot$slot; flock -n 7 && break 2; done; sleep 1; done
   if sh -e steps > log 2>&1; then touch proved; else
-    case $? in 124|137|143) echo 'error: a step took more than {seconds} s, so rat stopped it' >> log;; esac
+    case $? in 124|137|143) echo 'error: a step took more than {seconds} s, {STOPPED}' >> log;; esac
   fi
   rm -rf *.cache
 fi
@@ -702,7 +705,7 @@ END
     for unit in units {
         let key = &keys[&unit.name];
         steps += &format!("if [ ! -e {key}.proved ]; then echo '{key} failed'
-elif grep -aqF '{name}::' /rat/work/{key}/*.contracts; then echo '{key} proved'; else echo '{key} empty'; fi; tail -c 4000 {key}.log | sed 's/^/| /'\n", name = unit.krate());
+elif LC_ALL=C grep -aqE '(^|[^A-Za-z0-9_:]){name}::' /rat/work/{key}/*.contracts; then echo '{key} proved'; else echo '{key} empty'; fi; tail -c 4000 {key}.log | sed 's/^/| /'\n", name = unit.krate());
     }
     // Keep the newest few hundred proofs.
     steps += "cd /rat/work; ls -1t | tail -n +400 | xargs -r rm -rf\n";

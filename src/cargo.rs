@@ -5,7 +5,7 @@
 use crate::count;
 use crate::den::Client;
 use crate::manifest::ROX;
-use crate::rox::{self, Copy};
+use crate::rox::{self, Again, Copy};
 use crate::util;
 use anyhow::{Context, Result, bail};
 use semver::Version;
@@ -13,6 +13,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use toml_edit::{DocumentMut, InlineTable, Item, Table};
 
 const REGISTRY: &str = "den";
@@ -172,20 +173,45 @@ impl Drop for Undo {
     }
 }
 
-/// Whether the project's release build does what Rattle assumes.
+/// Whether the project's release build does what Rattle assumes. Cargo's own settings go over the manifest's, the nearest
+/// folder's over the others, and the environment over all.
 fn like_rattle(root: &Path) -> Result<bool> {
-    let text = std::fs::read_to_string(root.join("Cargo.toml")).context("can't read Cargo.toml")?;
-    let manifest: toml::Table = toml::from_str(&text).context("Cargo.toml has a mistake")?;
-    let release = manifest.get("profile").and_then(|p| p.get("release"));
-    let is = |key: &str, want: toml::Value| release.and_then(|r| r.get(key)) == Some(&want);
-    // A setting for one package can turn a check off again.
-    let own = release.is_some_and(|r| r.get("package").is_some());
-    Ok(is("overflow-checks", true.into()) && is("debug-assertions", true.into()) && is("panic", "abort".into()) && !own)
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".cargo")));
+    let mut places: Vec<PathBuf> = home.into_iter().collect();
+    let above: Vec<&Path> = root.ancestors().collect();
+    places.extend(above.iter().rev().map(|dir| dir.join(".cargo")));
+    let mut texts = vec![std::fs::read_to_string(root.join("Cargo.toml")).context("can't read Cargo.toml")?];
+    texts.extend(
+        places.iter().filter_map(|p| std::fs::read_to_string(p.join("config")).or_else(|_| std::fs::read_to_string(p.join("config.toml"))).ok()),
+    );
+    let given = |key: &str| std::env::var(format!("CARGO_PROFILE_RELEASE_{}", key.replace('-', "_").to_uppercase())).ok();
+    assumes(&texts, given)
+}
+
+fn assumes(texts: &[String], given: impl Fn(&str) -> Option<String>) -> Result<bool> {
+    let mut release = toml::Table::new();
+    for text in texts {
+        let table: toml::Table = toml::from_str(text).context("Cargo.toml or .cargo/config.toml has a mistake")?;
+        if let Some(theirs) = table.get("profile").and_then(|p| p.get("release")).and_then(|r| r.as_table()) {
+            // A setting for one package can turn a check off again, so that one stays.
+            release.extend(theirs.clone());
+        }
+    }
+    let is = |key: &str, want: &str| {
+        let set = release.get(key).map(|v| v.as_str().map_or(v.to_string(), str::to_string));
+        given(key).or(set).as_deref() == Some(want)
+    };
+    Ok(is("overflow-checks", "true") && is("debug-assertions", "true") && is("panic", "abort") && !release.contains_key("package"))
 }
 
 /// Whether the proof is about the features that this project has.
 fn fits(copy: &Copy, used: &Used) -> bool {
-    copy.status() == "proved" && copy.proved_with().any(|set| set.iter().collect::<BTreeSet<_>>() == used.features.iter().collect())
+    copy.status() == "proved" && about(copy, used)
+}
+
+/// Whether Rattle saw it with the features that this project has.
+fn about(copy: &Copy, used: &Used) -> bool {
+    copy.proved_with().any(|set| set.iter().collect::<BTreeSet<_>>() == used.features.iter().collect())
 }
 
 /// What a proof took for granted about the crates below, and this project doesn't have.
@@ -218,7 +244,8 @@ fn prove_again(client: &mut Client, chosen: &[(&Used, &Copy)], seconds: u32) -> 
     }
     println!("Doing {} again on this machine:", count(todo.len(), "proof"));
     crate::prover::start()?;
-    let (next, bad) = (std::sync::Mutex::new((todo.iter(), client)), std::sync::atomic::AtomicUsize::new(0));
+    let next = std::sync::Mutex::new((todo.iter(), client));
+    let (bad, unclear) = (AtomicUsize::new(0), AtomicUsize::new(0));
     std::thread::scope(|all| -> Result<()> {
         let work = || -> Result<()> {
             loop {
@@ -230,10 +257,14 @@ fn prove_again(client: &mut Client, chosen: &[(&Used, &Copy)], seconds: u32) -> 
                     (rox::units_again(held.1, copy, &features)?, copy)
                 };
                 match rox::prove_again(copy, &made, seconds)? {
-                    None => println!("  ✓ {} {}", copy.name, copy.shown()),
-                    Some(why) => {
-                        bad.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Again::Holds => println!("  ✓ {} {}", copy.name, copy.shown()),
+                    Again::Wrong(why) => {
+                        bad.fetch_add(1, Relaxed);
                         println!("  ✗ {} {}\n{why}", copy.name, copy.shown());
+                    }
+                    Again::Unclear(why) => {
+                        unclear.fetch_add(1, Relaxed);
+                        println!("  ? {} {}\n{why}", copy.name, copy.shown());
                     }
                 }
             }
@@ -244,9 +275,10 @@ fn prove_again(client: &mut Client, chosen: &[(&Used, &Copy)], seconds: u32) -> 
         }
         Ok(())
     })?;
-    match bad.into_inner() {
-        0 => Ok(()),
-        n => bail!(
+    match (bad.into_inner(), unclear.into_inner()) {
+        (0, 0) => Ok(()),
+        (0, n) => bail!("{} couldn't be done here, which says nothing against the den", count(n, "proof")),
+        (n, _) => bail!(
             "{} that the den calls proved {} not proved here. Please tell whoever keeps the den.",
             count(n, "crate"),
             if n == 1 { "is" } else { "are" }
@@ -272,9 +304,18 @@ fn remarks(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)]) -> Vec<String> {
     if copy.status() == "proved" && !below.is_empty() {
         all.push(format!("proved on top of {}, which this project doesn't have as it was then", below.join(" and ")));
     }
-    let more: Vec<&str> = used.features.iter().filter(|f| !copy.origin.features.contains(f)).map(String::as_str).collect();
-    if copy.proof.is_none() && !more.is_empty() {
-        all.push(format!("nobody checked what [{}] adds", more.join(", ")));
+    if copy.status() != "proved" && !about(copy, used) {
+        // The newest report says the most, and an old one is about the features that the copy has.
+        let read = copy.records.last().map(|r| r.features.as_ref().unwrap_or(&copy.origin.features));
+        let read = read.or(copy.proved_with().next()).unwrap_or(&copy.origin.features);
+        let more: Vec<&str> = used.features.iter().filter(|f| !read.contains(f)).map(String::as_str).collect();
+        let less: Vec<&str> = read.iter().filter(|f| !used.features.contains(*f)).map(String::as_str).collect();
+        if !more.is_empty() {
+            all.push(format!("nobody checked what [{}] adds", more.join(", ")));
+        }
+        if !less.is_empty() {
+            all.push(format!("read with [{}] too, which this project doesn't have", less.join(", ")));
+        }
     }
     if copy.has_build_script {
         all.push("has a build script, which nobody checked".into());
@@ -291,8 +332,8 @@ fn show(chosen: &[(&Used, &Copy)]) {
             println!("{title}\n  {}\n", these.iter().map(|(_, c)| named(c)).collect::<Vec<_>>().join(", "));
         }
     };
-    let (empty, rest): (Vec<_>, Vec<_>) = chosen.iter().partition(|(_, c)| c.proof.is_some() && c.status() != "proved");
-    let (proved, unproved): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(_, c)| c.proof.is_some());
+    let (empty, rest): (Vec<_>, Vec<_>) = chosen.iter().partition(|(u, c)| c.proof.is_some() && c.status() != "proved" && about(c, u));
+    let (proved, unproved): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(_, c)| c.status() == "proved");
     let (plain, special): (Vec<_>, Vec<_>) = proved.into_iter().partition(|(u, c)| remarks(c, u, chosen).is_empty());
     list("Proved as published, with this project's features:", plain);
     if !special.is_empty() {
@@ -496,6 +537,54 @@ mod tests {
         assert!(remarks(&top, &own, &[(&own, &top)])[1].contains("on top of low 1.0.0"));
         top.proof = serde_json::from_value(proof(2)).unwrap();
         assert!(!ok(&old, &[], &top));
+    }
+
+    #[test]
+    fn the_last_word_on_a_release() {
+        let like = "[profile.release]\noverflow-checks = true\ndebug-assertions = true\npanic = \"abort\"\n".to_string();
+        let no = |_: &str| None;
+        let set = |key: &'static str, to: &'static str| move |k: &str| (k == key).then(|| to.to_string());
+        assert!(assumes(std::slice::from_ref(&like), no).unwrap() && !assumes(&[String::new()], no).unwrap());
+        assert!(assumes(&["[package]\nname = \"a\"\n".into(), like.clone()], no).unwrap());
+        assert!(!assumes(&[like.clone(), "[profile.release]\noverflow-checks = false\n".into()], no).unwrap());
+        assert!(!assumes(&[like.clone(), "[profile.release.package.a]\ndebug-assertions = false\n".into()], no).unwrap());
+        assert!(!assumes(std::slice::from_ref(&like), set("panic", "unwind")).unwrap());
+        assert!(assumes(&[like.clone(), "[profile.release]\npanic = \"unwind\"\n".into()], set("panic", "abort")).unwrap());
+    }
+
+    #[test]
+    fn features_that_nobody_read() {
+        let used = |features: &[&str]| Used {
+            name: "x".into(),
+            version: Version::new(1, 0, 0),
+            ours: None,
+            features: features.iter().map(|f| f.to_string()).collect(),
+        };
+        // Nothing to prove with no features says nothing about code behind one.
+        let mut x = copy("x", "1.0.0");
+        x.origin.format = "as-published-1".into();
+        x.proof = serde_json::from_value(serde_json::json!({"by": "publisher", "rattle": "", "with": {}, "covers_code": false})).unwrap();
+        assert!(about(&x, &used(&[])) && !about(&x, &used(&["std"])) && !fits(&x, &used(&[])));
+        assert_eq!(remarks(&x, &used(&["std"]), &[]), ["nobody checked what [std] adds"]);
+        // A report is about the features that Rox had on.
+        x.proof = None;
+        x.origin.features = vec!["std".into()];
+        let record = |features: Option<&[&str]>| {
+            serde_json::from_value(
+                serde_json::json!({"report": "", "functions": 1, "safe": 1, "safe_if": 0, "never_panics": 0, "features": features}),
+            )
+            .unwrap()
+        };
+        x.records = vec![record(None)];
+        assert!(remarks(&x, &used(&["std"]), &[]).is_empty());
+        x.records.push(record(Some(&[])));
+        assert_eq!(remarks(&x, &used(&["std"]), &[]), ["nobody checked what [std] adds"]);
+        assert!(x.kept_by(&x.clone()).is_ok());
+        let mut other = x.clone();
+        other.records[0].features = Some(vec!["std".into()]);
+        assert!(x.kept_by(&other).is_ok() && other.kept_by(&x).is_err());
+        other.origin.features.clear();
+        assert!(x.kept_by(&other).is_err());
     }
 
     #[test]

@@ -191,7 +191,15 @@ fn publish_one(project: &Project, lock: &Lock, member: &Member, folder: &Folder,
                     revisions.insert(copy.name.clone(), of);
                 }
             }
-            proof = Some(Proof { by: Prover::Publisher, rattle: prover::rattle().to_string(), with, revisions, also: vec![], covers_code: None });
+            proof = Some(Proof {
+                by: Prover::Publisher,
+                rattle: prover::rattle().to_string(),
+                with,
+                revisions,
+                features: None,
+                also: vec![],
+                covers_code: None,
+            });
         }
     }
     let release = Release {
@@ -360,7 +368,15 @@ pub fn prove_again(folder: &Folder, name: &str, version: &Version) -> Result<()>
     if units.iter().any(|u| !u.manifest.package.unproved.is_empty()) {
         bail!("it leaves modules unproved");
     }
-    release.proof = Some(Proof { by: Prover::Den, rattle: prover::rattle().to_string(), with: named, revisions, also: vec![], covers_code: None });
+    release.proof = Some(Proof {
+        by: Prover::Den,
+        rattle: prover::rattle().to_string(),
+        with: named,
+        revisions,
+        features: None,
+        also: vec![],
+        covers_code: None,
+    });
     folder.save(&index)?;
     println!("Proved {name} {version} here. Sign the den to say so.");
     Ok(())

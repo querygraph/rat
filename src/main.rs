@@ -1074,7 +1074,13 @@ fn audit(project: &Project, as_json: bool) -> Result<()> {
 
 fn some_client(offline: bool, only: &[String]) -> Result<den::Client> {
     match Project::open(offline, only) {
-        Ok(project) => project.client(),
+        Ok(project) => match project.lock() {
+            Ok(_) => project.client(),
+            Err(error) => {
+                eprintln!("warning: {error:#}, so rat can't hold the den to what it says");
+                project.client_alone()
+            }
+        },
         Err(_) => den::Client::new(None, offline),
     }
 }
@@ -1158,8 +1164,9 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
             }
             for record in &copy.records {
                 println!(
-                    "  Rox read {} functions: {} safe, {} safe if the parts set aside are, {} never panic.{}",
+                    "  Rox read {} functions{}: {} safe, {} safe if the parts set aside are, {} never panic.{}",
                     record.functions,
+                    record.features.as_ref().map_or(String::new(), |f| format!(" with features [{}]", f.join(", "))),
                     record.safe,
                     record.safe_if,
                     record.never_panics,

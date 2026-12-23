@@ -969,3 +969,45 @@ fn outdated_agrees_with_update() {
     w.ok("work", &["add", "-p", "one", "base@1", "--grant", "unproved"]);
     assert!(w.ok("work", &["outdated"]).contains("base 1.0.0\n  2.0.0 is out, but one wants ^1"));
 }
+
+/// What is locked was yanked, and rat.toml asks for that very version.
+#[test]
+fn outdated_with_nothing_that_fits() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 90);
+    w.publish("base", "1.1.0", F, "", 80);
+    w.package("app", "0.1.0", F, "base = \"=1.0.0\"\n\n[grants]\nbase = [\"unproved\"]");
+    w.ok("app", &["lock"]);
+    w.ok(".", &["den", "yank", "den", "base", "1.0.0", "wrong"]);
+    w.sign();
+    let said = w.ok("app", &["outdated"]);
+    assert!(
+        said.contains("base 1.0.0, which was yanked\n  1.1.0 is out, but app wants =1.0.0") && said.contains("No set of versions fits"),
+        "{said}"
+    );
+    assert!(w.ok("app", &["outdated", "--json"]).contains("\"yanked\": true"));
+
+    // A damaged lock file stops only what needs it.
+    std::fs::write(w.at("app/rat.lock"), "<<<<<<< mine\n").unwrap();
+    let said = w.ok("app", &["info", "base"]);
+    assert!(said.contains("1.1.0"), "{said}");
+    w.fails("app", &["outdated"], "rat.lock has a mistake");
+}
+
+/// Offline, a lock file names the list that its versions came from, even if another project fetched that.
+#[test]
+fn offline_locks_name_the_list_they_used() {
+    let w = World::new();
+    let grants = "[grants]\nbase = [\"unproved\"]\nmore = [\"unproved\"]";
+    w.publish("base", "1.0.0", F, "", 90);
+    w.package("app", "0.1.0", F, &format!("base = \"1\"\n\n{grants}"));
+    w.ok("app", &["lock"]);
+    let serial = |lock: &str| lock.lines().find_map(|l| l.strip_prefix("den = ")).unwrap().split(' ').nth(1).unwrap().parse::<u64>().unwrap();
+    let first = serial(&w.lock("app"));
+    w.publish("more", "1.0.0", F, "", 90);
+    w.package("other", "0.1.0", F, &format!("more = \"1\"\n\n{grants}").replace("base = [\"unproved\"]\n", ""));
+    w.ok("other", &["lock"]);
+    w.package("app", "0.1.0", F, &format!("base = \"1\"\nmore = \"1\"\n\n{grants}"));
+    w.ok("app", &["lock", "--offline"]);
+    assert!(serial(&w.lock("app")) > first && serial(&w.lock("app")) == serial(&w.lock("other")));
+}

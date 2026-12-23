@@ -617,14 +617,41 @@ fn proofs_know_what_is_below() {
     let (good, said) = shelve("features", &["--report", "features.json", "--unproved"]);
     assert!(good, "{said}");
     assert_eq!(record()["dependencies"], serde_json::json!({"scripted": "^1"}));
+    // Rattle projects compile it with the features that it has here, so a proof can't change them.
     let (good, said) = shelve("features", &["--features", "-"]);
+    assert!(!good && said.contains("turn on other dependencies"), "{said}");
+
+    // The same with no such dependency. The proof says which features it is about, and the crate keeps its own.
+    crate_("choices", "[features]\ndefault = [\"raw\"]\nraw = []\n", &[("src/lib.rs", two)]);
+    report("choices", two);
+    let record = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(w.at("den/rox/copies/choices/1.0.0.json")).unwrap()).unwrap();
+    let (good, said) = shelve("choices", &["--report", "choices.json", "--unproved"]);
     assert!(good, "{said}");
-    let now = record();
-    assert_eq!((&now["features"], &now["dependencies"]), (&serde_json::json!([]), &serde_json::json!({})));
-    assert_eq!(now["records"][0]["features"], serde_json::json!(["default", "raw"]));
-    // Another report changes nothing about what was proved.
-    let (good, said) = shelve("features", &["--report", "features.json", "--unproved"]);
+    let (good, said) = shelve("choices", &["--features", "-"]);
+    assert!(good && said.contains(", proved"), "{said}");
+    assert_eq!((&record()["features"], &record()["proof"]["features"]), (&serde_json::json!(["default", "raw"]), &serde_json::json!([])));
+    // The same report again adds nothing.
+    let (good, said) = shelve("choices", &["--report", "choices.json", "--unproved"]);
     assert!(good, "{said}");
-    assert_eq!(record()["dependencies"], serde_json::json!({}));
-    assert!(record()["proof"].is_object());
+    assert_eq!(record()["records"].as_array().unwrap().len(), 1);
+
+    // All its code is behind a feature. The proof of nothing gives way, and can't come back beside the other.
+    crate_("behind", "[features]\nstd = []\n", &[("src/lib.rs", "#[cfg(feature = \"std\")]\npub fn f() -> u8 { 1 }\n")]);
+    let record = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(w.at("den/rox/copies/behind/1.0.0.json")).unwrap()).unwrap();
+    let (good, said) = shelve("behind", &["--features", "-", "--features", "std"]);
+    assert!(good && said.contains(", proved"), "{said}");
+    assert_eq!(
+        (&record()["features"], &record()["proof"]["features"], &record()["proof"]["also"]),
+        (&serde_json::json!([]), &serde_json::json!(["std"]), &serde_json::Value::Null)
+    );
+    let (good, said) = shelve("behind", &["--features", "-"]);
+    assert!(!good && said.contains("no code of its own on Linux"), "{said}");
+
+    // A crate that passes on another whose name ends with its own.
+    crate_("my-part", "", &[("src/lib.rs", lib)]);
+    crate_("part", "[dependencies]\nmy-part = \"1\"\n", &[("src/lib.rs", "pub use my_part::f;\n")]);
+    let (good, said) = shelve("my-part", &[]);
+    assert!(good && said.contains(", proved"), "{said}");
+    let (good, said) = shelve("part", &[]);
+    assert!(good && said.contains("nothing to prove on Linux"), "{said}");
 }

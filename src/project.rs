@@ -72,6 +72,9 @@ pub struct Locked {
 /// Who asks, for what, and for which versions of it.
 pub type Ask = (String, String, VersionReq);
 
+/// The version of each package.
+pub type Versions = BTreeMap<String, Version>;
+
 /// One crate, ready for the compiler.
 #[derive(Clone, Debug)]
 pub struct Unit {
@@ -338,12 +341,18 @@ impl Project {
     }
 
     pub fn client(&self) -> Result<Client> {
-        let mut client = Client::new(self.den.as_ref(), self.offline)?;
-        client.taste.seconds = self.policy.cooldown_hours * 3600;
-        client.taste.at_once = self.policy.no_cooldown.clone();
+        let mut client = self.client_alone()?;
         if let Some(seen) = self.lock()?.and_then(|l| l.den) {
             client.hold_to(seen.parse().context("in rat.lock")?);
         }
+        Ok(client)
+    }
+
+    /// A client that doesn't look at rat.lock.
+    pub fn client_alone(&self) -> Result<Client> {
+        let mut client = Client::new(self.den.as_ref(), self.offline)?;
+        client.taste.seconds = self.policy.cooldown_hours * 3600;
+        client.taste.at_once = self.policy.no_cooldown.clone();
         Ok(client)
     }
 
@@ -504,8 +513,8 @@ impl Project {
         resolve::resolve(&Inputs { name, root, fixed, locked, asked, policy: &self.policy }, client)
     }
 
-    /// What `rat update` would choose now, and who asks for what. It writes nothing.
-    pub fn newest(&self, client: &mut Client) -> Result<(BTreeMap<String, Version>, Vec<Ask>)> {
+    /// What `rat update` would choose now, if anything fits, and who asks for what. It writes nothing.
+    pub fn newest(&self, client: &mut Client) -> Result<(Result<Versions>, Vec<Ask>)> {
         let near = self.near()?;
         let mut asks = vec![];
         for member in &self.members {
@@ -515,7 +524,9 @@ impl Project {
         for (who, n) in near.iter().filter(|(who, _)| !self.members.iter().any(|m| m.name() == *who)) {
             asks.extend(n.unit.manifest.dependencies.iter().map(|(name, dep)| (who.clone(), dep.key(name), dep.req())));
         }
-        Ok((self.pick(&near, BTreeMap::new(), client)?.versions, asks))
+        // What the den says has to be right, whatever fits.
+        client.root()?;
+        Ok((self.pick(&near, BTreeMap::new(), client).map(|p| p.versions), asks))
     }
 
     /// Settle every version, bring the lock file up to date, and check the project's grants.
@@ -547,6 +558,7 @@ impl Project {
         if let Some(client) = &mut client {
             let kept = old.iter().flat_map(|l| &l.packages).filter(|p| locked.contains_key(&p.name) && p.name.starts_with(ROX));
             client.taste.keep = kept.map(|p| p.sha256.clone()).collect();
+            client.taste.had = old.iter().flat_map(|l| &l.packages).map(|p| p.sha256.clone()).collect();
             let picked = self.pick(&near, locked, client)?;
             for held in &picked.held {
                 eprintln!("note: {held}, so rat took an older release");
@@ -617,9 +629,15 @@ impl Project {
         if lock.packages.iter().any(|p| ["den", "rox"].contains(&p.source.as_str())) {
             lock.den = old.as_ref().and_then(|l| l.den.clone());
             // A newer list alone is no reason to change the file.
-            // Offline, rat only has the list that this machine saw last, which can be older.
-            if lock.den.is_none() || (old.as_ref() != Some(&lock) && !self.offline) {
-                lock.den = client.as_mut().map(|c| c.seen()).transpose()?.map(|s| s.to_string());
+            if (lock.den.is_none() || old.as_ref() != Some(&lock))
+                && let Some(client) = &mut client
+            {
+                let now = client.seen()?;
+                // Offline, rat only has the list that this machine saw last, which can be older.
+                let then: Option<crate::den::Seen> = lock.den.as_deref().map(str::parse).transpose()?;
+                if !(self.offline && then.is_some_and(|t| t.key == now.key && t.serial >= now.serial)) {
+                    lock.den = Some(now.to_string());
+                }
             }
         }
         if old.as_ref() != Some(&lock) {

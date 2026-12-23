@@ -205,7 +205,7 @@ impl Copy {
 
     /// The sets of features that its proof is about.
     pub fn proved_with(&self) -> impl Iterator<Item = &Vec<String>> {
-        self.proof.iter().flat_map(|p| std::iter::once(&self.origin.features).chain(&p.also))
+        self.proof.iter().flat_map(|p| std::iter::once(p.features.as_ref().unwrap_or(&self.origin.features)).chain(&p.also))
     }
 
     /// In a word. Rattle also accepts a crate that has no code of its own on Linux, and that proves nothing.
@@ -219,9 +219,13 @@ impl Copy {
 
     /// A later record of the same copy says all that this one says.
     pub fn kept_by(&self, later: &Copy) -> Result<()> {
+        // A report may say later which features it was about, and never others.
+        let same = |r: &Record, l: &Record| *l == *r || (r.features.is_none() && Record { features: None, ..l.clone() } == *r);
         if later.path() != self.path()
             || later.sha256 != self.sha256
-            || !self.records.iter().all(|r| later.records.iter().any(|l| Record { features: r.features.clone(), ..l.clone() } == *r))
+            || later.origin.features != self.origin.features
+            || later.dependencies != self.dependencies
+            || !self.records.iter().all(|r| later.records.iter().any(|l| same(r, l)))
         {
             bail!("roxified {} {} changed after it was published", self.name, self.shown());
         }
@@ -637,11 +641,8 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     }
     let revision = known.map_or(last + 1, |k| k.revision);
     if let Some(known) = known {
-        let theirs = &known.origin.features;
-        // What was said about the crate was said with its features. A first proof may choose others.
-        if known.proof.is_some() || given.unproved || given.features.is_empty() {
-            origin.features = theirs.clone();
-        }
+        // Rattle projects compile it with these, and nothing in rat.lock would tell them of others.
+        origin.features = known.origin.features.clone();
         if given.features.is_empty() {
             sets.clear();
         }
@@ -657,16 +658,10 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         let bytes = pretty(&report)?;
         let record = record(&report, &files, &root, &bytes).with_context(|| format!("in {}", path.display()))?;
         written.push((shelf.join(format!("reports/{}.json", record.report)), bytes));
-        if !records.contains(&record) {
+        if !records.iter().any(|r| r.report == record.report) {
             records.push(record);
         }
     }
-    if let Some(known) = known.filter(|k| k.origin.features != origin.features) {
-        for record in records.iter_mut().filter(|r| r.features.is_none() && known.records.contains(r)) {
-            record.features = Some(known.origin.features.clone());
-        }
-    }
-
     // A feature turns an optional dependency on with `dep:name` or `name/feature`, but not with `name?/feature`.
     let optional = |set: &[String]| -> BTreeSet<&str> {
         let on = with_theirs(&package["features"], set);
@@ -733,32 +728,29 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     };
     if let Some(old) = known {
         // The same archive, with more records. What was said before stands.
-        copy = Copy {
-            unsafe_code: copy.unsafe_code,
-            records: copy.records,
-            dependencies: copy.dependencies,
-            origin: Origin { features: copy.origin.features, ..old.origin.clone() },
-            ..old.clone()
-        };
+        copy = Copy { unsafe_code: copy.unsafe_code, records: copy.records, ..old.clone() };
     }
     if !given.unproved && copy.has_build_script {
         bail!(
             "it has a build script, which can change what Cargo compiles, so a proof might be about other code. --unproved shelves it, and says so."
         );
     }
-    if !given.unproved && copy.proof.is_none() {
-        copy.proof = Some(prove(folder, &copy, files.clone(), given.seconds)?);
-        copy.origin.target = TARGET.into();
-        copy.unfit = None;
-    } else if copy.proof.is_none() && !given.untried {
-        copy.unfit = unfit(folder, &copy, files.clone())?;
-    }
-    // Proofs from before anybody counted.
-    if !given.unproved && copy.proof.as_ref().is_some_and(|p| p.covers_code.is_none()) {
-        let made = prove(folder, &copy, files.clone(), given.seconds)?;
-        copy.proof.as_mut().context("it has no proof")?.covers_code = made.covers_code;
-    }
-    if !given.unproved {
+    if given.unproved {
+        if copy.proof.is_none() && !given.untried {
+            copy.unfit = unfit(folder, &copy, files.clone())?;
+        }
+    } else {
+        // Proofs from before anybody counted.
+        let first = copy.proved_with().next().cloned();
+        if let Some(first) = first.filter(|_| copy.proof.as_ref().is_some_and(|p| p.covers_code.is_none())) {
+            let mut same = copy.clone();
+            same.origin.features = first;
+            let made = prove(folder, &same, files.clone(), given.seconds)?;
+            copy.proof.as_mut().context("it has no proof")?.covers_code = made.covers_code;
+        }
+        if sets.is_empty() && copy.proof.is_none() {
+            sets.push(copy.origin.features.clone());
+        }
         for set in sets {
             if copy.proved_with().any(|known| *known == set) {
                 continue;
@@ -769,14 +761,25 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
             let mut other = copy.clone();
             other.origin.features = set.clone();
             let made = prove(folder, &other, files.clone(), given.seconds)?;
-            let proof = copy.proof.as_mut().context("it has no proof")?;
-            if (&made.rattle, &made.with, &made.revisions) != (&proof.rattle, &proof.with, &proof.revisions) {
-                bail!("its first proof was made with other versions, so this one can't go beside it");
+            let own = (set != copy.origin.features).then(|| set.clone());
+            match copy.proof.as_mut() {
+                // A proof of nothing gives way to one of something.
+                Some(old) if old.covers_code == Some(false) && made.covers_code == Some(true) => *old = Proof { features: own, ..made },
+                None => {
+                    copy.proof = Some(Proof { features: own, ..made });
+                    copy.origin.target = TARGET.into();
+                    copy.unfit = None;
+                }
+                Some(old) => {
+                    if (&made.rattle, &made.with, &made.revisions) != (&old.rattle, &old.with, &old.revisions) {
+                        bail!("its first proof was made with other versions, so this one can't go beside it");
+                    }
+                    if made.covers_code != old.covers_code {
+                        bail!("with the features [{}] it has no code of its own on Linux, so there is nothing to say about them", set.join(", "));
+                    }
+                    old.also.push(set);
+                }
             }
-            if made.covers_code == Some(true) {
-                proof.covers_code = Some(true);
-            }
-            proof.also.push(set);
         }
     }
     copy.check()?;
@@ -827,25 +830,86 @@ fn units(folder: &Folder, copy: &Copy, files: Files) -> Result<(Vec<crate::proje
 /// a panic ends the program with no unwinding. Unsafe code can rely on each of these. A usual release has none, and a debug build unwinds.
 pub const LIKE_RATTLE: &str = "overflow-checks = true\ndebug-assertions = true\npanic = \"abort\"";
 
-/// Whether a word that lets code go wrong is anywhere but in a comment of its own line. It also sees them in strings.
+/// Rust with each comment replaced by a space. Strings stay, so what looks like a comment in one isn't.
+fn without_comments(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let (mut out, mut i) = (String::with_capacity(text.len()), 0);
+    let at = |i: usize| c.get(i).copied().unwrap_or('\0');
+    let is_word = |x: char| x.is_alphanumeric() || x == '_';
+    while i < c.len() {
+        let from = i;
+        match c[i] {
+            '/' if at(i + 1) == '/' => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+                out.push(' ');
+                continue;
+            }
+            '/' if at(i + 1) == '*' => {
+                let mut depth = 1;
+                i += 2;
+                while i < c.len() && depth > 0 {
+                    match (c[i], at(i + 1)) {
+                        ('/', '*') => (depth, i) = (depth + 1, i + 2),
+                        ('*', '/') => (depth, i) = (depth - 1, i + 2),
+                        _ => i += 1,
+                    }
+                }
+                out.push(' ');
+                continue;
+            }
+            '"' => i = after_quote(&c, i, '"'),
+            // A lifetime has no second quote.
+            '\'' if at(i + 1) == '\\' || at(i + 2) == '\'' => i = after_quote(&c, i, '\''),
+            // r"", br"" and cr"", with any number of #. In r#name there is no quote.
+            'r' if i == 0 || !is_word(at(i - 1)) || (['b', 'c'].contains(&at(i - 1)) && (i == 1 || !is_word(at(i - 2)))) => {
+                let hashes = c[i + 1..].iter().take_while(|x| **x == '#').count();
+                i += 1;
+                if at(i + hashes) == '"' {
+                    i += hashes + 1;
+                    while i < c.len() && !(c[i] == '"' && c[i + 1..].iter().take_while(|x| **x == '#').count() >= hashes) {
+                        i += 1;
+                    }
+                    i = (i + 1 + hashes).min(c.len());
+                }
+            }
+            _ => i += 1,
+        }
+        out.extend(&c[from..i]);
+    }
+    out
+}
+
+/// Where a string or a character that starts here ends.
+fn after_quote(c: &[char], start: usize, quote: char) -> usize {
+    let mut i = start + 1;
+    while i < c.len() && c[i] != quote {
+        i += if c[i] == '\\' { 2 } else { 1 };
+    }
+    (i + 1).min(c.len())
+}
+
+/// Whether a word that lets code go wrong is anywhere but in a comment. It also sees them in strings.
 /// Exported names can clash with another function's, so they count too. A source can read any other file with `include!`
 /// or `#[path]`, and then every file counts.
 fn has_unsafe(files: &Files, root: &str) -> bool {
     let aside = |p: &str| ["tests/", "benches/", "examples/"].iter().any(|d| p.starts_with(d)) || p.ends_with(".md") || p == "build.rs";
     let has = |bytes: &[u8]| {
-        let text = String::from_utf8_lossy(bytes);
-        let code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
-        let mut words = code.flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_'));
-        words.any(|w| ["unsafe", "no_mangle", "export_name", "link_section"].contains(&w))
+        let code = without_comments(&String::from_utf8_lossy(bytes));
+        let mut words = code.split(|c: char| !c.is_alphanumeric() && c != '_');
+        words.any(|w| ["unsafe", "no_mangle", "export_name", "link_section", "global_asm"].contains(&w))
     };
     let reads_more = |bytes: &[u8]| {
-        let squeezed: String = String::from_utf8_lossy(bytes).chars().filter(|c| !c.is_whitespace()).collect();
+        let squeezed: String = without_comments(&String::from_utf8_lossy(bytes)).chars().filter(|c| !c.is_whitespace()).collect();
         squeezed.contains("include!") || squeezed.contains("path=\"") || squeezed.contains("path=r")
     };
     // Cargo's own files have such words too, and aren't sources.
     let source = |p: &str| !aside(p) && !p.starts_with("Cargo.");
     let far = aside(root) || files.iter().any(|(p, b)| source(p) && reads_more(b));
-    files.iter().any(|(p, b)| (far || !aside(p)) && has(b))
+    // A library at the top of its crate can call any of these folders a module.
+    let near = |p: &str| !root.contains('/') && p.ends_with(".rs");
+    files.iter().any(|(p, b)| (far || near(p) || !aside(p)) && has(b))
 }
 
 /// Look at each copy on a shelf. Some were put there before anybody looked, or when rat saw less.
@@ -899,14 +963,35 @@ pub fn units_again(client: &mut crate::den::Client, copy: &Copy, features: &[Str
     Ok(units)
 }
 
-/// Do that proof on this machine. What Rattle says about it, if it fails.
-pub fn prove_again(copy: &Copy, units: &[crate::project::Unit], seconds: u32) -> Result<Option<String>> {
+/// What came of doing a proof again.
+pub enum Again {
+    Holds,
+    /// Rattle says that it is wrong.
+    Wrong(String),
+    /// It says nothing about the den's proof.
+    Unclear(String),
+}
+
+/// What it means that a proof by their Rattle failed with ours.
+fn failed(theirs: &str, ours: &str, name: &str, log: &str) -> Again {
+    if theirs != ours {
+        Again::Unclear(format!("the den's proof is by Rattle {theirs}, and this is {ours}. {name}: {log}"))
+    } else if log.contains(crate::prover::STOPPED) {
+        Again::Unclear(format!("{name}: {log}\n--timeout gives it more"))
+    } else {
+        Again::Wrong(format!("{name}: {log}"))
+    }
+}
+
+/// Do that proof on this machine.
+pub fn prove_again(copy: &Copy, units: &[crate::project::Unit], seconds: u32) -> Result<Again> {
+    let theirs = &copy.proof.as_ref().context("the den has no proof of it")?.rattle;
     let verdicts = crate::prover::prove(&crate::project::sort(units)?, seconds)?;
     if let Some(bad) = verdicts.iter().find(|v| !v.proved) {
-        return Ok(Some(format!("{}: {}", bad.name, bad.log.trim())));
+        return Ok(failed(theirs, crate::prover::rattle(), &bad.name, bad.log.trim()));
     }
     let own = verdicts.iter().find(|v| v.name == format!("{ROX}{}", copy.name));
-    Ok(own.is_none_or(|v| !v.covers_code).then(|| "Rattle found no code in it to prove".into()))
+    Ok(if own.is_some_and(|v| v.covers_code) { Again::Holds } else { Again::Wrong("Rattle found no code in it to prove".into()) })
 }
 
 /// Prove a copy here, on top of the copies that it uses.
@@ -924,7 +1009,7 @@ fn prove(folder: &Folder, copy: &Copy, files: Files, seconds: u32) -> Result<Pro
     if let Some(bad) = verdicts.into_iter().find(|v| !v.proved) {
         bail!("rat can't prove `{}` as it stands. --unproved shelves it anyway, and says so.\n{}", bad.name, bad.log.trim());
     }
-    Ok(Proof { by: Prover::Publisher, rattle: crate::prover::rattle().to_string(), with, revisions, also: vec![], covers_code })
+    Ok(Proof { by: Prover::Publisher, rattle: crate::prover::rattle().to_string(), with, revisions, features: None, also: vec![], covers_code })
 }
 
 /// Rox's report has to be about these very files.
@@ -983,11 +1068,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn not_every_failure_is_the_dens() {
+        assert!(matches!(failed("a", "a", "x", "error: no rule proves this"), Again::Wrong(_)));
+        assert!(matches!(failed("a", "b", "x", "error: no rule proves this"), Again::Unclear(_)));
+        let log = format!("error: a step took more than 60 s, {}", crate::prover::STOPPED);
+        assert!(matches!(failed("a", "a", "x", &log), Again::Unclear(_)));
+    }
+
+    #[test]
     fn unsafe_code_is_never_missed() {
         let has = |path: &str, text: &str| has_unsafe(&Files::from([(path.to_string(), text.as_bytes().to_vec())]), "src/lib.rs");
         assert!(has("src/lib.rs", "fn f() { let s = \"//\"; unsafe { g(s) } }"));
         assert!(has("src/a.rs", "let q = '\"'; unsafe{}"));
         assert!(has("src/table.in", "unsafe fn f() {}"));
+        assert!(has("src/lib.rs", "/*\n// */ fn f() { unsafe {} }") && has("src/lib.rs", "global_asm!(\"ret\");"));
+        assert!(has_unsafe(&Files::from([("tests/mod.rs".to_string(), b"unsafe {}".to_vec())]), "lib.rs"));
+        assert!(!has_unsafe(&Files::from([("README.md".to_string(), b"unsafe".to_vec())]), "lib.rs"));
+        assert!(has("lib.rs", "mod tests;\nconst A: char = '\"'; /* \" */ fn f() { unsafe {} }"));
+        assert!(has("src/lib.rs", "const A: &str = r#\"\"/*\"#; fn f<'a>(x: &'a u8) { unsafe {} } // */"));
+        assert!(has("src/lib.rs", "const A: &[u8] = b\"\\\"/*\"; const B: char = '\\''; fn f() { unsafe {} } /* */"));
+        assert!(!has("src/lib.rs", "/* unsafe /* */ unsafe */ fn r#f<'a>() {} // unsafe"));
         assert!(!has("src/lib.rs", "#![forbid(unsafe_code)]\n    // unsafe is not here\n/// nor unsafe here\nfn f() {}"));
         assert!(!has("tests/a.rs", "unsafe {}") && !has("README.md", "unsafe"));
         assert!(has("src/lib.rs", "#[no_mangle]\npub extern \"C\" fn malloc() {}"));

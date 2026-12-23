@@ -28,10 +28,15 @@ fn from_den(package: &&Locked) -> bool {
 pub fn run(project: &Project, as_json: bool) -> Result<()> {
     let lock = project.settle(Mode::Locked, &[])?;
     let packages: Vec<&Locked> = lock.packages.iter().filter(from_den).collect();
-    let mut found = vec![];
+    let (mut found, mut trouble) = (vec![], None);
     if !packages.is_empty() {
         let mut client = project.client()?;
+        client.taste.had = packages.iter().map(|p| p.sha256.clone()).collect();
         let (picked, mut asks) = project.newest(&mut client)?;
+        let picked = picked.unwrap_or_else(|error| {
+            trouble = Some(format!("{error:#}"));
+            Default::default()
+        });
         let mut all: Vec<Vec<Release>> = vec![];
         for package in &packages {
             let name = &package.name;
@@ -64,7 +69,9 @@ pub fn run(project: &Project, as_json: bool) -> Result<()> {
                     held.push(format!("it is {} old, and this project waits {} h", util::age(age), policy.cooldown_hours));
                 }
                 if held.is_empty() {
-                    held.push("something that it uses doesn't fit here".into());
+                    held.push(
+                        if trouble.is_some() { "no set of versions fits together now" } else { "something that it uses doesn't fit here" }.into(),
+                    );
                 }
             }
             // The client has no copies to keep, so it takes the one that `rat update` would.
@@ -96,6 +103,10 @@ pub fn run(project: &Project, as_json: bool) -> Result<()> {
         if let Some(n) = r.revision {
             println!("  revision {n} of the same version fits");
         }
+    }
+    if let Some(why) = &trouble {
+        println!("\nNo set of versions fits together now, so `rat update` can't move:\n{why}");
+        return Ok(());
     }
     let ready = found.iter().filter(|r| r.fits.is_some() || r.revision.is_some()).count();
     match (found.len(), ready) {

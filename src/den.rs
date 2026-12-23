@@ -149,11 +149,14 @@ pub struct Proof {
     /// Which copies of the roxified ones, where that isn't the first.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub revisions: BTreeMap<String, u32>,
+    /// The features that a crate was proved with, if they aren't those that its record has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Vec<String>>,
     /// Other sets of features that a crate was proved with too. A proof covers its own set and no other: code can be
     /// there because a feature is off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<Vec<String>>,
-    /// Whether the crate has any code of its own there. One that is only for another system, or only macros, has none, and
+    /// Whether the crate has any code of its own there, with each of these sets. One that is only for another system, or only macros, has none, and
     /// then its proof says nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covers_code: Option<bool>,
@@ -205,6 +208,8 @@ pub struct Client {
 pub struct Taste {
     /// The hashes of those that a project has already.
     pub keep: BTreeSet<String>,
+    /// The hashes of those that a project has now, even if it may leave them. It never goes back to an older copy.
+    pub had: BTreeSet<String>,
     /// How old one has to be, unless there is nothing older, and the crates for which that doesn't count.
     pub seconds: u64,
     pub at_once: BTreeSet<String>,
@@ -220,7 +225,8 @@ impl Taste {
         let old = |c: &&&Copy| !waits(c) || util::now().saturating_sub(c.published) >= self.seconds;
         let newest = || good.iter().max_by_key(|c| c.revision);
         let kept = copies.iter().find(|c| self.keep.contains(&c.sha256));
-        kept.or_else(|| good.iter().filter(old).max_by_key(|c| c.revision).or_else(newest).copied())
+        let had = |c: &&&Copy| self.had.contains(&c.sha256);
+        kept.or_else(|| good.iter().filter(|c| old(c) || had(c)).max_by_key(|c| c.revision).or_else(newest).copied())
     }
 }
 
