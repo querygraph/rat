@@ -195,8 +195,9 @@ fn copies(name: &str, list: &[&Copy]) -> String {
         }
         if copy.as_published() {
             body += &format!(
-                "<h3>As published</h3>\n<p>This is <a href=\"https://crates.io/crates/{}/{version}\">the author’s own archive</a>, byte for byte. Rox checked it and didn’t change it, so Cargo needs nothing from here.</p>\n<h3>From Rattle</h3>\n{from_rattle}\n<p class=\"hash\">sha256 {}</p>\n",
+                "<h3>As published</h3>\n<p>This is <a href=\"https://crates.io/crates/{}/{version}\">the author’s own archive</a>, byte for byte{}, so Cargo needs nothing from here.</p>\n<h3>From Rattle</h3>\n{from_rattle}\n<p class=\"hash\">sha256 {}</p>\n",
                 e(name),
+                if copy.records.is_empty() { "" } else { ". Rox checked it and didn’t change it" },
                 e(&copy.sha256)
             );
             continue;
@@ -293,7 +294,7 @@ rat new hello --bin && cd hello && rat run</pre>
 <ul class="list">
 {}</ul></section>
 <section id="rox"><h2>{}Roxified crates</h2>
-<p>Each is a copy of a published Rust crate that <a href="https://github.com/querygraph/rox">Rox</a> changed. It keeps its name and version, so that Cargo can put it in place of the original. One marked “as published” is the author’s own archive, which Rox checked and had no need to change.</p>
+<p>One marked “as published” is the author’s own archive, byte for byte, which rat proved or Rox checked. Each other one is a copy that <a href="https://github.com/querygraph/rox">Rox</a> changed. It keeps its name and version, so that Cargo can put it in place of the original.</p>
 <ul class="list">
 {}</ul></section>"#,
         mark("scutes", 44),

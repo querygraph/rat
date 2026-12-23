@@ -182,7 +182,7 @@ impl Copy {
         format!("{}{}", self.version, if self.revision == 1 { String::new() } else { format!(" (revision {})", self.revision) })
     }
 
-    /// The author's own archive, which Rox checked and had no reason to change.
+    /// The author's own archive, which rat proved or Rox checked.
     pub fn as_published(&self) -> bool {
         self.origin.format == AS_PUBLISHED
     }
@@ -490,7 +490,7 @@ fn roxified(dir: &Path) -> Result<Origin> {
     Ok(origin)
 }
 
-/// Put a folder that `rox roxify` made on the shelf, or an original that Rox checked: NAME@VERSION.
+/// Put a folder that `rox roxify` made on the shelf, or an original: NAME@VERSION.
 pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     let as_is = !dir.is_dir();
     let mut origin = if as_is { published(&dir.to_string_lossy())? } else { roxified(dir)? };

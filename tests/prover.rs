@@ -514,7 +514,8 @@ fn a_proof_is_for_its_features() {
     w.sign();
     w.ok(".", &["den", "check", "den"]);
     w.ok(".", &["den", "site", "den"]);
-    assert!(std::fs::read_to_string(w.at("den/c/fnv.html")).unwrap().contains("default, std; or with off"));
+    let page = std::fs::read_to_string(w.at("den/c/fnv.html")).unwrap();
+    assert!(page.contains("default, std; or with off") && !page.contains("Rox checked"), "{page}");
     w.2 = Some(url);
     let said = w.ok("app", &["cargo"]);
     assert!(!said.contains("is for the features") && said.contains("1 proved"), "{said}");
