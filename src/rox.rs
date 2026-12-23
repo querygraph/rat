@@ -140,6 +140,9 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub for_callers: usize,
     pub never_panics: usize,
+    /// The features that Rox had on, if that is known and isn't what the copy says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Vec<String>>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -200,6 +203,17 @@ impl Copy {
     /// The sets of features that its proof is about.
     pub fn proved_with(&self) -> impl Iterator<Item = &Vec<String>> {
         self.proof.iter().flat_map(|p| std::iter::once(&self.origin.features).chain(&p.also))
+    }
+
+    /// A later record of the same copy says all that this one says.
+    pub fn kept_by(&self, later: &Copy) -> Result<()> {
+        if later.path() != self.path()
+            || later.sha256 != self.sha256
+            || !self.records.iter().all(|r| later.records.iter().any(|l| Record { features: r.features.clone(), ..l.clone() } == *r))
+        {
+            bail!("roxified {} {} changed after it was published", self.name, self.shown());
+        }
+        Ok(())
     }
 
     pub fn removed(&self) -> usize {
@@ -610,6 +624,16 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         bail!("{}", if last == 0 { "there is no copy in the den to revise" } else { "say what is better about it: --revise WHY" });
     }
     let revision = known.map_or(last + 1, |k| k.revision);
+    if let Some(known) = known {
+        let theirs = &known.origin.features;
+        // What was said about the crate was said with its features. A first proof may choose others.
+        if known.proof.is_some() || given.unproved || given.features.is_empty() {
+            origin.features = theirs.clone();
+        }
+        if given.features.is_empty() {
+            sets.clear();
+        }
+    }
     let registry = shelf.join(shelf_of(revision));
     let mut written = vec![];
     let mut records = known.map_or(vec![], |k| k.records.clone());
@@ -623,6 +647,11 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         written.push((shelf.join(format!("reports/{}.json", record.report)), bytes));
         if !records.contains(&record) {
             records.push(record);
+        }
+    }
+    if let Some(known) = known.filter(|k| k.origin.features != origin.features) {
+        for record in records.iter_mut().filter(|r| r.features.is_none() && known.records.contains(r)) {
+            record.features = Some(known.origin.features.clone());
         }
     }
 
@@ -691,7 +720,12 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     };
     if let Some(old) = known {
         // The same archive, with more records. What was said before stands.
-        copy = Copy { records: copy.records, dependencies: copy.dependencies, ..old.clone() };
+        copy = Copy {
+            records: copy.records,
+            dependencies: copy.dependencies,
+            origin: Origin { features: copy.origin.features, ..old.origin.clone() },
+            ..old.clone()
+        };
     }
     if !given.unproved && copy.has_build_script {
         bail!(
@@ -736,9 +770,10 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
 }
 
 /// A copy with the copies that it uses, and the versions of those.
-fn units(folder: &Folder, copy: &Copy, files: Files) -> Result<(Vec<crate::project::Unit>, With)> {
+fn units(folder: &Folder, copy: &Copy, files: Files) -> Result<(Vec<crate::project::Unit>, With, Vec<String>)> {
     let mut units = vec![crate::project::rox_unit(copy, files)];
     let (mut with, mut revisions, shelf) = (BTreeMap::new(), BTreeMap::new(), copies(&folder.0)?);
+    let mut scripts = vec![];
     let mut open: Vec<(String, VersionReq)> = copy.dependencies.clone().into_iter().collect();
     while let Some((used, req)) = open.pop() {
         let key = format!("{ROX}{used}");
@@ -754,13 +789,16 @@ fn units(folder: &Folder, copy: &Copy, files: Files) -> Result<(Vec<crate::proje
             found.with_context(|| format!("it uses `{used}`, and the den has no copy that fits {req}. Publish that first, or use --unproved."))?;
         let bytes = util::read(&folder.0.join("rox").join(archive_path(&found.name, &found.version, &found.sha256)))?;
         units.push(crate::project::rox_unit(found, unpack(&bytes, &found.name, &found.version)?));
+        if found.has_build_script {
+            scripts.push(found.name.clone());
+        }
         if found.revision > 1 {
             revisions.insert(key.clone(), found.revision);
         }
         with.insert(key, found.version.clone());
         open.extend(found.dependencies.clone());
     }
-    Ok((units, (with, revisions)))
+    Ok((units, (with, revisions), scripts))
 }
 
 /// The versions that something was proved with, and which copies of them if not the first.
@@ -769,7 +807,7 @@ type With = (BTreeMap<String, Version>, BTreeMap<String, u32>);
 /// Why Rattle can't compile a program that uses this copy, if so. rustc accepts more than Rattle does.
 fn unfit(folder: &Folder, copy: &Copy, files: Files) -> Result<Option<String>> {
     // Without what it uses there is nothing to try, and rat says so to whoever adds it.
-    let Ok((mut units, _)) = units(folder, copy, files) else { return Ok(None) };
+    let Ok((mut units, ..)) = units(folder, copy, files) else { return Ok(None) };
     let mut user = crate::project::rox_unit(copy, Files::from([("src/main.rt".into(), b"#![dialect(Rust)]\nfn main() {}\n".to_vec())]));
     user.name = "rats_try".into();
     user.manifest.package.name = user.name.clone();
@@ -787,7 +825,13 @@ fn unfit(folder: &Folder, copy: &Copy, files: Files) -> Result<Option<String>> {
 
 /// Prove a copy here, on top of the copies that it uses.
 fn prove(folder: &Folder, copy: &Copy, files: Files, seconds: u32) -> Result<Proof> {
-    let (units, (with, revisions)) = units(folder, copy, files)?;
+    let (units, (with, revisions), scripts) = units(folder, copy, files)?;
+    if !scripts.is_empty() {
+        bail!(
+            "it uses {}, which has a build script, so a proof might be about other code than Cargo compiles. --unproved shelves it, and says so.",
+            scripts.join(" and ")
+        );
+    }
     crate::prover::start()?;
     if let Some(bad) = crate::prover::prove(&crate::project::sort(&units)?, seconds)?.into_iter().find(|v| !v.proved) {
         bail!("rat can't prove `{}` as it stands. --unproved shelves it anyway, and says so.\n{}", bad.name, bad.log.trim());
@@ -824,6 +868,7 @@ fn record(report: &Value, files: &Files, root: &str, bytes: &[u8]) -> Result<Rec
         safe_if: count("safe", "yes, if"),
         for_callers: functions.iter().filter(|f| asks(f) && (f["safe"] == "yes" || f["safe"] == "yes, if")).count(),
         never_panics: count("panics", "never"),
+        features: report["features"].as_array().map(|l| l.iter().filter_map(|f| f.as_str().map(str::to_string)).collect()),
     })
 }
 

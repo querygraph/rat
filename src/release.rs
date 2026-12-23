@@ -299,18 +299,18 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
         let now = rox::copies(&folder.0)?;
         for old in rox::copies(&base.0)? {
             let kept = now.iter().find(|c| c.path() == old.path());
-            if !kept.is_some_and(|c| c.sha256 == old.sha256 && old.records.iter().all(|r| c.records.contains(r))) {
-                bail!("roxified {} {} changed after it was published", old.name, old.shown());
-            }
+            old.kept_by(kept.with_context(|| format!("roxified {} {} is gone", old.name, old.shown()))?)?;
         }
     }
     if let Some(root) = folder.root()? {
         let lists = folder.log(&root)?;
-        for (serial, hash) in &lists {
+        for (n, (serial, hash)) in lists.iter().enumerate() {
             let bytes = util::read(&folder.0.join(den::by_hash(hash)))?;
-            if util::sha256(&bytes) != *hash || serde_json::from_slice::<den::Root>(&bytes)?.serial != *serial {
+            let then: den::Root = serde_json::from_slice(&bytes)?;
+            if util::sha256(&bytes) != *hash || then.serial != *serial {
                 bail!("the log's list {serial} isn't the one that was signed");
             }
+            then.after(&lists[..n])?;
         }
         if let Some(old) = base.map(|b| b.root()).transpose()?.flatten() {
             old.kept_by(&root)?;

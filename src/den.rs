@@ -80,6 +80,15 @@ impl std::str::FromStr for Seen {
 }
 
 impl Root {
+    /// This list names the log of exactly these lists before it.
+    pub fn after(&self, before: &[(u64, String)]) -> Result<()> {
+        let text: String = before.iter().map(|(serial, hash)| format!("{serial} {hash}\n")).collect();
+        if self.log != (!before.is_empty()).then(|| util::sha256(text.as_bytes())) {
+            bail!("the den has two histories: its list {} names another log than the one that the den has now", self.serial);
+        }
+        Ok(())
+    }
+
     /// A later list still has all that this one has.
     pub fn kept_by(&self, later: &Root) -> Result<()> {
         if let Some(gone) = self.packages.keys().find(|name| !later.packages.contains_key(*name)) {
@@ -182,6 +191,8 @@ pub struct Client {
     root: Option<Root>,
     /// The hash of the list that `root` is.
     list: String,
+    /// The list that a rat.lock has, for the den to stand by.
+    witness: Option<Seen>,
     pub taste: Taste,
 }
 
@@ -227,7 +238,16 @@ impl Client {
         }
         let key = parse_key(&key)?;
         let state = util::cache()?.join("dens").join(&util::sha256(key.as_bytes())[..16]);
-        Ok(Client { url: url.trim_end_matches('/').to_string(), key, state, offline, root: None, list: String::new(), taste: Taste::default() })
+        Ok(Client {
+            url: url.trim_end_matches('/').to_string(),
+            key,
+            state,
+            offline,
+            root: None,
+            list: String::new(),
+            witness: None,
+            taste: Taste::default(),
+        })
     }
 
     pub fn url(&self) -> &str {
@@ -242,6 +262,31 @@ impl Client {
             return util::read(&Path::new(self.url.trim_start_matches("file://")).join(path));
         }
         util::download(&format!("{}/{path}", self.url), MOST_BYTES)
+    }
+
+    fn list_at(&self, hash: &str) -> Result<Root> {
+        match &self.root {
+            Some(now) if self.list == hash => Ok(now.clone()),
+            _ => Ok(serde_json::from_slice(&self.blob(&by_hash(hash), hash)?)?),
+        }
+    }
+
+    /// No release that the older list has went or changed. Only files with another hash have to be read.
+    fn grew(&self, old: &Root, new: &Root) -> Result<()> {
+        let read = |hash: &str| self.blob(&by_hash(hash), hash);
+        for (name, was) in &old.packages {
+            let is = &new.packages[name];
+            if was.index != is.index {
+                only_grew(&serde_json::from_slice(&read(&was.index)?)?, &serde_json::from_slice(&read(&is.index)?)?)?;
+            }
+        }
+        for (path, was) in old.rox.iter().filter(|(p, _)| rox::record_path(p).is_some()) {
+            let is = &new.rox[path];
+            if was != is {
+                serde_json::from_slice::<Copy>(&read(was)?)?.kept_by(&serde_json::from_slice(&read(is)?)?)?;
+            }
+        }
+        Ok(())
     }
 
     /// The last list that this machine saw, and its hash.
@@ -260,18 +305,16 @@ impl Client {
         Ok(Seen { key: self.key_start(), serial, sha256: self.list.clone() })
     }
 
-    /// Hold the den to a list that somebody saw. `who` has it.
-    pub fn agree(&mut self, seen: &Seen, who: &str) -> Result<()> {
-        if seen.key != self.key_start() || self.offline {
-            return Ok(());
+    /// Hold the den to a list that rat.lock has. It counts from the first time that this client reads the den's list.
+    pub fn hold_to(&mut self, seen: Seen) {
+        if seen.key == self.key_start() {
+            self.witness = Some(seen);
         }
-        let root = self.root()?.clone();
-        let list = self.list.clone();
-        self.fits(&root, &list, seen, who)
     }
 
-    /// Whether a list is the one that somebody saw, or comes after it.
-    fn fits(&self, root: &Root, list: &str, seen: &Seen, who: &str) -> Result<()> {
+    /// Whether a list is the one that somebody saw, or comes after it. `who` saw it. Only this machine can know that the
+    /// list which it saw is from before there were logs.
+    fn fits(&self, root: &Root, list: &str, seen: &Seen, who: &str, before_logs: bool) -> Result<()> {
         if root.serial < seen.serial {
             bail!(
                 "the den went back in time: {who} has its list {}, and it now shows {}. A mirror is stale, or someone is hiding a release.",
@@ -285,20 +328,33 @@ impl Client {
             }
             return Ok(());
         }
-        // Dens before there were logs have none, and a log starts with the list that was there.
-        let Some(log) = &root.log else { return Ok(()) };
-        let lists = read_log(&self.blob(&by_hash(log), log)?)?;
-        if lists.last().is_some_and(|(last, _)| *last >= root.serial) {
+        let log = match &root.log {
+            Some(log) => read_log(&self.blob(&by_hash(log), log)?)?,
+            None => vec![],
+        };
+        if log.last().is_some_and(|(last, _)| *last >= root.serial) {
             bail!("the den's log has lists that come after its newest");
         }
-        if lists.first().is_some_and(|(first, _)| *first <= seen.serial) && !lists.contains(&(seen.serial, seen.sha256.clone())) {
+        let Some(at) = log.iter().position(|(serial, _)| *serial == seen.serial) else {
+            if before_logs && log.first().is_none_or(|(first, _)| *first > seen.serial) {
+                return Ok(());
+            }
+            bail!(
+                "{who} has the den's list {}, and the den's log doesn't. Someone may have been shown another den, or its keeper signs with an old rat that knows no log.",
+                seen.serial
+            );
+        };
+        if log[at].1 != seen.sha256 {
             bail!(
                 "the den has two histories: {who} has its list {} with the hash {}, and its log says otherwise. Someone was shown another den. Keep both, and tell people.",
                 seen.serial,
                 seen.sha256
             );
         }
-        Ok(())
+        // That list named the log before it, so the lines from then can't have changed either.
+        let then: Root =
+            serde_json::from_slice(&self.blob(&by_hash(&seen.sha256), &seen.sha256).context("the den no longer has a list in its log")?)?;
+        then.after(&log[..at])
     }
 
     /// The den's log, with the list that it shows now as the last line. Every list is read again: its hash has to be
@@ -311,19 +367,16 @@ impl Client {
         };
         lists.push((now.serial, self.list.clone()));
         let mut all: Vec<(u64, String, Root)> = vec![];
-        for (serial, hash) in lists {
-            let root = if hash == self.list {
-                now.clone()
-            } else {
-                serde_json::from_slice(&self.blob(&by_hash(&hash), &hash).with_context(|| format!("can't get list {serial}"))?)?
-            };
+        for (n, (serial, hash)) in lists.iter().enumerate() {
+            let (serial, root) = (*serial, self.list_at(hash).with_context(|| format!("can't get list {serial}"))?);
             if root.serial != serial {
                 bail!("the den's log calls a list {serial} that says it is {}", root.serial);
             }
+            root.after(&lists[..n])?;
             if let Some((before, _, old)) = all.last() {
-                old.kept_by(&root).with_context(|| format!("between the lists {before} and {serial}"))?;
+                old.kept_by(&root).and_then(|()| self.grew(old, &root)).with_context(|| format!("between the lists {before} and {serial}"))?;
             }
-            all.push((serial, hash, root));
+            all.push((serial, hash.clone(), root));
         }
         Ok(all)
     }
@@ -346,8 +399,12 @@ impl Client {
                 let list = util::sha256(bytes);
                 if let Some((known, hash)) = known {
                     let seen = Seen { key: self.key_start(), serial: known.serial, sha256: hash };
-                    self.fits(&root, &list, &seen, "this machine")?;
+                    self.fits(&root, &list, &seen, "this machine", known.log.is_none())?;
                     known.kept_by(&root)?;
+                }
+                // Before it is saved, or a false den would stand in the way of the true one.
+                if let Some(seen) = &self.witness {
+                    self.fits(&root, &list, seen, "rat.lock", false)?;
                 }
                 util::write(&self.state.join("den.json"), bytes)?;
                 (root, list)

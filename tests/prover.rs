@@ -520,3 +520,70 @@ fn a_proof_is_for_its_features() {
     let said = w.ok("app", &["cargo"]);
     assert!(!said.contains("is for the features") && said.contains("1 proved"), "{said}");
 }
+
+/// A build script below a crate changes what the crate is proved against, and a first proof can choose its features.
+#[test]
+#[ignore = "needs Docker"]
+fn proofs_know_what_is_below() {
+    let w = World::new();
+    let crate_ = |name: &str, toml: &str, more: &[(&str, &str)]| {
+        let toml = format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\nedition = \"2021\"\nlicense = \"MIT\"\n{toml}");
+        let sum = original::pack(
+            &w.at(&format!("{name}.crate")),
+            &format!("{name}-1.0.0"),
+            &[&[("Cargo.toml", toml.as_str()), ("LICENSE", "MIT")], more].concat(),
+        );
+        let line = serde_json::json!({"name": name, "vers": "1.0.0", "deps": [], "cksum": sum, "features": {}, "yanked": false});
+        w.write(&format!("io/{}/{}/{name}", &name[..2], &name[2..4]), &format!("{line}\n"));
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let io = format!("http://{}", listener.local_addr().unwrap());
+    serve(listener, w.at("io"));
+    let shelve = |name: &str, more: &[&str]| {
+        let done = Command::new(env!("CARGO_BIN_EXE_rat"))
+            .args(["den", "rox", "den", &format!("{name}@1.0.0"), "--original", &format!("{name}.crate")])
+            .args(more)
+            .current_dir(w.at("."))
+            .envs([("RAT_CACHE", w.at("cache")), ("RAT_CRATES_IO", PathBuf::from(&io))])
+            .output()
+            .unwrap();
+        (done.status.success(), String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr))
+    };
+    let report = |name: &str, lib: &str| {
+        let sources = serde_json::json!({"lib.rs": original::hash(lib.as_bytes())});
+        let text =
+            serde_json::json!({"format": "rox-check-1", "folder": "/x", "sources": sources, "functions": [{"safe": "yes", "panics": "never"}]});
+        w.write(&format!("{name}.json"), &text.to_string());
+    };
+    let lib = "pub fn f() -> u8 { 1 }\n";
+    crate_("scripted", "", &[("src/lib.rs", lib), ("build.rs", "fn main() {}\n")]);
+    crate_("above-it", "[dependencies]\nscripted = \"1\"\n", &[("src/lib.rs", "pub fn g() -> u8 { scripted::f() }\n")]);
+    report("scripted", lib);
+    let (good, said) = shelve("scripted", &["--report", "scripted.json", "--unproved"]);
+    assert!(good, "{said}");
+    let (good, said) = shelve("above-it", &[]);
+    assert!(!good && said.contains("it uses scripted, which has a build script"), "{said}");
+
+    // Shelved with its default features, which can't be proved and need another crate. Then proved with none.
+    let two = "#[cfg(feature = \"raw\")]\npub fn read(p: *const u8) -> u8 { unsafe { *p } }\npub fn f() -> u8 { 1 }\n";
+    crate_(
+        "features",
+        "[dependencies]\nscripted = { version = \"1\", optional = true }\n[features]\ndefault = [\"raw\"]\nraw = [\"dep:scripted\"]\n",
+        &[("src/lib.rs", two)],
+    );
+    report("features", two);
+    let record = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(w.at("den/rox/copies/features/1.0.0.json")).unwrap()).unwrap();
+    let (good, said) = shelve("features", &["--report", "features.json", "--unproved"]);
+    assert!(good, "{said}");
+    assert_eq!(record()["dependencies"], serde_json::json!({"scripted": "^1"}));
+    let (good, said) = shelve("features", &["--features", "-"]);
+    assert!(good, "{said}");
+    let now = record();
+    assert_eq!((&now["features"], &now["dependencies"]), (&serde_json::json!([]), &serde_json::json!({})));
+    assert_eq!(now["records"][0]["features"], serde_json::json!(["default", "raw"]));
+    // Another report changes nothing about what was proved.
+    let (good, said) = shelve("features", &["--report", "features.json", "--unproved"]);
+    assert!(good, "{said}");
+    assert_eq!(record()["dependencies"], serde_json::json!({}));
+    assert!(record()["proof"].is_object());
+}

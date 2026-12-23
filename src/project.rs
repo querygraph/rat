@@ -69,6 +69,9 @@ pub struct Locked {
     pub caps: BTreeSet<Cap>,
 }
 
+/// Who asks, for what, and for which versions of it.
+pub type Ask = (String, String, VersionReq);
+
 /// One crate, ready for the compiler.
 #[derive(Clone, Debug)]
 pub struct Unit {
@@ -338,6 +341,9 @@ impl Project {
         let mut client = Client::new(self.den.as_ref(), self.offline)?;
         client.taste.seconds = self.policy.cooldown_hours * 3600;
         client.taste.at_once = self.policy.no_cooldown.clone();
+        if let Some(seen) = self.lock()?.and_then(|l| l.den) {
+            client.hold_to(seen.parse().context("in rat.lock")?);
+        }
         Ok(client)
     }
 
@@ -460,6 +466,58 @@ impl Project {
         util::sha256(said.as_bytes())[..32].to_string()
     }
 
+    /// What the manifests here ask for, tests included.
+    fn direct(&self) -> impl Iterator<Item = (&String, &Dep)> {
+        self.members.iter().flat_map(|m| m.manifest.dependencies.iter().chain(&m.manifest.dev_dependencies))
+    }
+
+    /// Choose a version of everything. `locked` ones stay if they fit.
+    fn pick(&self, near: &BTreeMap<String, Near>, locked: BTreeMap<String, Version>, client: &mut Client) -> Result<resolve::Picked> {
+        let mut fixed: BTreeMap<String, Fixed> = near
+            .iter()
+            .map(|(name, n)| {
+                let dependencies = n.unit.manifest.dependencies.iter().map(|(k, d)| (d.key(k), d.req())).collect();
+                (name.clone(), Fixed { version: n.unit.manifest.package.version.clone(), dependencies })
+            })
+            .collect();
+        let (mut asked, mut root) =
+            (BTreeMap::<String, Vec<VersionReq>>::new(), Fixed { version: Version::new(0, 0, 0), dependencies: BTreeMap::new() });
+        for (name, dep) in self.direct() {
+            asked.entry(dep.key(name)).or_default().push(dep.req());
+        }
+        let mut name = "this workspace".to_string();
+        for member in &self.members {
+            if self.is_workspace {
+                root.dependencies.insert(member.name().to_string(), VersionReq::STAR);
+            } else {
+                name = member.name().to_string();
+                root.version = member.manifest.package.version.clone();
+                root.dependencies.extend(member.manifest.dependencies.iter().map(|(n, d)| (d.key(n), d.req())));
+            }
+            // The tests stand as a package of their own, so a message can say who needs what.
+            if !member.manifest.dev_dependencies.is_empty() {
+                let (tests, theirs) = (format!("{}{TESTS}", member.name()), member.manifest.dev_dependencies.iter());
+                root.dependencies.insert(tests.clone(), VersionReq::STAR);
+                fixed.insert(tests, Fixed { version: Version::new(0, 0, 0), dependencies: theirs.map(|(n, d)| (d.key(n), d.req())).collect() });
+            }
+        }
+        resolve::resolve(&Inputs { name, root, fixed, locked, asked, policy: &self.policy }, client)
+    }
+
+    /// What `rat update` would choose now, and who asks for what. It writes nothing.
+    pub fn newest(&self, client: &mut Client) -> Result<(BTreeMap<String, Version>, Vec<Ask>)> {
+        let near = self.near()?;
+        let mut asks = vec![];
+        for member in &self.members {
+            let all = member.manifest.dependencies.iter().chain(&member.manifest.dev_dependencies);
+            asks.extend(all.map(|(name, dep)| (member.name().to_string(), dep.key(name), dep.req())));
+        }
+        for (who, n) in near.iter().filter(|(who, _)| !self.members.iter().any(|m| m.name() == *who)) {
+            asks.extend(n.unit.manifest.dependencies.iter().map(|(name, dep)| (who.clone(), dep.key(name), dep.req())));
+        }
+        Ok((self.pick(&near, BTreeMap::new(), client)?.versions, asks))
+    }
+
     /// Settle every version, bring the lock file up to date, and check the project's grants.
     /// `update` names packages whose locked versions don't count, and an empty name means all of them.
     pub fn settle(&self, mode: Mode, update: &[String]) -> Result<Lock> {
@@ -472,13 +530,6 @@ impl Project {
         if mode == Mode::Locked {
             bail!("rat.lock doesn't fit rat.toml. Run `rat lock`, and commit what it writes.");
         }
-        let mut fixed: BTreeMap<String, Fixed> = near
-            .iter()
-            .map(|(name, n)| {
-                let dependencies = n.unit.manifest.dependencies.iter().map(|(k, d)| (d.key(k), d.req())).collect();
-                (name.clone(), Fixed { version: n.unit.manifest.package.version.clone(), dependencies })
-            })
-            .collect();
         let all = update.iter().any(String::is_empty);
         let locked: BTreeMap<String, Version> =
             old.iter().flat_map(|l| &l.packages).filter(|p| !all && !update.contains(&p.name)).map(|p| (p.name.clone(), p.version.clone())).collect();
@@ -489,38 +540,14 @@ impl Project {
         }
         let mut packages = vec![];
         // A project that needs nothing from a den never asks one.
-        let direct = || self.members.iter().flat_map(|m| m.manifest.dependencies.iter().chain(&m.manifest.dev_dependencies));
-        let closed = direct().all(|(n, d)| near.contains_key(&d.key(n))) && near.values().all(|n| n.unit.uses.iter().all(|k| near.contains_key(k)));
+        let closed =
+            self.direct().all(|(n, d)| near.contains_key(&d.key(n))) && near.values().all(|n| n.unit.uses.iter().all(|k| near.contains_key(k)));
         let mut versions: BTreeMap<String, Version> = near.iter().map(|(n, x)| (n.clone(), x.unit.manifest.package.version.clone())).collect();
         let mut client = if closed { None } else { Some(self.client()?) };
         if let Some(client) = &mut client {
-            if let Some(seen) = old.as_ref().and_then(|l| l.den.as_ref()) {
-                client.agree(&seen.parse().context("in rat.lock")?, "rat.lock")?;
-            }
             let kept = old.iter().flat_map(|l| &l.packages).filter(|p| locked.contains_key(&p.name) && p.name.starts_with(ROX));
             client.taste.keep = kept.map(|p| p.sha256.clone()).collect();
-            let (mut asked, mut root) =
-                (BTreeMap::<String, Vec<VersionReq>>::new(), Fixed { version: Version::new(0, 0, 0), dependencies: BTreeMap::new() });
-            for (name, dep) in direct() {
-                asked.entry(dep.key(name)).or_default().push(dep.req());
-            }
-            let mut name = "this workspace".to_string();
-            for member in &self.members {
-                if self.is_workspace {
-                    root.dependencies.insert(member.name().to_string(), VersionReq::STAR);
-                } else {
-                    name = member.name().to_string();
-                    root.version = member.manifest.package.version.clone();
-                    root.dependencies.extend(member.manifest.dependencies.iter().map(|(n, d)| (d.key(n), d.req())));
-                }
-                // The tests stand as a package of their own, so a message can say who needs what.
-                if !member.manifest.dev_dependencies.is_empty() {
-                    let (tests, theirs) = (format!("{}{TESTS}", member.name()), member.manifest.dev_dependencies.iter());
-                    root.dependencies.insert(tests.clone(), VersionReq::STAR);
-                    fixed.insert(tests, Fixed { version: Version::new(0, 0, 0), dependencies: theirs.map(|(n, d)| (d.key(n), d.req())).collect() });
-                }
-            }
-            let picked = resolve::resolve(&Inputs { name, root, fixed, locked, asked, policy: &self.policy }, client)?;
+            let picked = self.pick(&near, locked, client)?;
             for held in &picked.held {
                 eprintln!("note: {held}, so rat took an older release");
             }
@@ -590,7 +617,8 @@ impl Project {
         if lock.packages.iter().any(|p| ["den", "rox"].contains(&p.source.as_str())) {
             lock.den = old.as_ref().and_then(|l| l.den.clone());
             // A newer list alone is no reason to change the file.
-            if old.as_ref() != Some(&lock) || lock.den.is_none() {
+            // Offline, rat only has the list that this machine saw last, which can be older.
+            if lock.den.is_none() || (old.as_ref() != Some(&lock) && !self.offline) {
                 lock.den = client.as_mut().map(|c| c.seen()).transpose()?.map(|s| s.to_string());
             }
         }

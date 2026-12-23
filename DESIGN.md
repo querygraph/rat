@@ -119,8 +119,9 @@ registry of Bazel modules.
 
 rattlery's witnesses look at each new entry of its log before anybody uses it. rat's look afterwards: each signed list names the
 hash of a log of all lists before it, and each rat.lock keeps the number and the hash of the list that its versions came from. A
-den that shows two people two lists has to keep the two histories apart for ever, and the first person to use the other's lock
-file finds out. That costs no server and nobody has to volunteer, but it catches a lie later than a witness who signs first.
+den that shows two people two lists has to keep the two histories apart for ever, and the first person to run `rat update`,
+`rat outdated` or `rat audit` with the other's lock file finds out. A build alone doesn't ask the den, and takes only files with the
+hashes in the lock. That costs no server and nobody has to volunteer, but it catches a lie later than a witness who signs first.
 `rat den history` reads every list again, and sees that nothing ever went.
 
 ## What it can't do

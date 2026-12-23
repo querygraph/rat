@@ -532,7 +532,7 @@ fn a_crate_as_published() {
     };
     let report = |lib: &str| {
         let hash = original::hash(lib.as_bytes());
-        let text = serde_json::json!({"format": "rox-check-1", "folder": "/secret/place", "sources": {"lib.rs": hash}, "notes": ["One <b>remark</b>."], "functions": [{"safe": "yes", "panics": "never", "id": "fine"}, {"safe": "no", "id": "S::<T>::bad", "file": "lib.rs", "line": 7}]});
+        let text = serde_json::json!({"format": "rox-check-1", "folder": "/secret/place", "sources": {"lib.rs": hash}, "notes": ["One <b>remark</b>."], "functions": [{"safe": "yes", "panics": "never", "id": "fine"}, {"safe": "no", "id": "S::<T>::bad", "file": "lib.rs", "line": 7}, {"safe": "no", "id": "x", "file": "lib.rs", "line": "<img>"}]});
         write("report.json", &text.to_string());
     };
     let url = serve(w.at("io"));
@@ -569,7 +569,10 @@ fn a_crate_as_published() {
     w.ok(".", &["den", "site", "den"]);
     let html = std::fs::read_to_string(w.at("den/c/some-crate.html")).unwrap();
     assert!(
-        html.contains("1 function that Rox") && html.contains("S::&lt;T&gt;::bad</code>, lib.rs:7") && html.contains("One &lt;b&gt;remark"),
+        html.contains("2 functions that Rox")
+            && !html.contains("<img>")
+            && html.contains("S::&lt;T&gt;::bad</code>, lib.rs:7")
+            && html.contains("One &lt;b&gt;remark"),
         "{html}"
     );
     assert!(!html.contains("<code>fine"), "{html}");
@@ -881,6 +884,35 @@ fn a_lock_file_is_a_witness() {
     w.fails("app", &["update"], "two histories: rat.lock has its list 3");
     w.ok(".", &["den", "history"]);
 
+    // Nor can it leave the log out, or start a new one after what people saw.
+    let forged = |serial: u64| {
+        let mut root: Value = serde_json::from_slice(&std::fs::read(w.at("den/den.json")).unwrap()).unwrap();
+        root["serial"] = serial.into();
+        root.as_object_mut().unwrap().remove("log");
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        let signed = std::fs::read_to_string(w.at("den/den.signed")).unwrap();
+        std::fs::write(w.at("den/den.signed"), format!("{}\n{text}", signed.lines().next().unwrap())).unwrap();
+        std::fs::write(w.at("den/den.json"), text).unwrap();
+    };
+    copy(&w.at("den"), &w.at("kept"));
+    forged(7);
+    w.publish("base", "1.4.0", F, "", 30);
+    std::fs::remove_dir_all(w.at("cache")).unwrap();
+    for command in ["update", "outdated", "audit"] {
+        w.fails("app", &[command], "rat.lock has the den's list 3, and the den's log doesn't");
+    }
+    // The false list isn't kept, so the true den still works.
+    std::fs::rename(w.at("den"), w.at("false")).unwrap();
+    copy(&w.at("shown"), &w.at("den"));
+    w.ok("app", &["update"]);
+    // Offline, the lock file keeps what it had.
+    let line = w.lock("app").lines().find(|l| l.starts_with("den = ")).unwrap().to_string();
+    w.package("app", "0.1.0", F, &format!("base = \"1\"\n\n{grants}"));
+    w.ok("app", &["lock", "--offline"]);
+    assert!(w.lock("app").contains(&line));
+    std::fs::remove_dir_all(w.at("den")).unwrap();
+    std::fs::rename(w.at("kept"), w.at("den")).unwrap();
+
     // A log that somebody changed isn't the one that was signed.
     let root: Value = serde_json::from_slice(&std::fs::read(w.at("den/den.json")).unwrap()).unwrap();
     let log = w.at("den/by-hash").join(root["log"].as_str().unwrap());
@@ -890,4 +922,49 @@ fn a_lock_file_is_a_witness() {
     std::fs::remove_dir_all(w.at("cache")).unwrap();
     w.fails(".", &["den", "history"], "isn't what was signed");
     w.fails(".", &["den", "check", "den"], "isn't the one that was signed");
+}
+
+/// A release that goes is noticed by whoever reads all lists, even on a machine that never saw it.
+#[test]
+fn history_misses_nothing() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 90);
+    w.publish("base", "1.1.0", F, "", 80);
+    w.ok(".", &["den", "history"]);
+    w.edit("base", |index| {
+        index["versions"].as_array_mut().unwrap().remove(0);
+    });
+    w.sign();
+    std::fs::remove_dir_all(w.at("cache")).unwrap();
+    w.fails(".", &["den", "history"], "base 1.0.0 is gone");
+}
+
+#[test]
+fn outdated_agrees_with_update() {
+    let w = World::new();
+    let grants = "[grants]\nbase = [\"unproved\"]\nmid = [\"unproved\"]\nnew = [\"unproved\"]";
+    w.publish("base", "1.0.0", F, "", 90);
+    w.publish("mid", "1.0.0", F, &format!("base = \"1\"\n\n{grants}"), 80);
+    w.publish("new", "1.0.0", F, "", 1);
+    w.package("app", "0.1.0", F, &format!("base = \"1\"\nmid = \">=1\"\nnew = \"1\"\n\n{grants}"));
+    w.ok("app", &["lock"]);
+    // mid 2.0.0 is allowed by its number and not by what it uses. `new` is all young, so nothing waits.
+    w.publish("base", "2.0.0", F, "", 70);
+    w.publish("mid", "2.0.0", F, &format!("base = \"2\"\n\n{grants}"), 60);
+    w.publish("new", "1.0.1", F, "", 0);
+    let said = w.ok("app", &["outdated"]);
+    assert!(said.contains("mid 1.0.0\n  2.0.0 is out, but something that it uses doesn't fit here"), "{said}");
+    assert!(said.contains("new 1.0.0\n  1.0.1 fits") && said.contains("2.0.0 is out, but app wants ^1, and mid wants ^1"), "{said}");
+    w.ok("app", &["update"]);
+    let lock = w.lock("app");
+    assert!(lock.contains("name = \"new\"\nversion = \"1.0.1\"") && lock.contains("name = \"mid\"\nversion = \"1.0.0\""), "{lock}");
+
+    // Packages whose tests use each other.
+    w.ok(".", &["new", "work", "--workspace"]);
+    w.ok("work", &["new", "one"]);
+    w.ok("work", &["new", "two"]);
+    w.ok("work", &["add", "-p", "one", "--dev", "two"]);
+    w.ok("work", &["add", "-p", "two", "--dev", "one"]);
+    w.ok("work", &["add", "-p", "one", "base@1", "--grant", "unproved"]);
+    assert!(w.ok("work", &["outdated"]).contains("base 1.0.0\n  2.0.0 is out, but one wants ^1"));
 }

@@ -147,7 +147,13 @@ fn unconfirmed(report: &Value) -> String {
     let word = |v: &Value, key: &str| e(v[key].as_str().unwrap_or_default());
     let notes: String = list("notes").iter().filter_map(|n| n.as_str()).map(|n| format!("<li>{}</li>\n", e(n))).collect();
     let open: Vec<Value> = list("functions").into_iter().filter(|f| f["safe"] != "yes" && f["safe"] != "yes, if").collect();
-    let names: String = open.iter().map(|f| format!("<li><code>{}</code>, {}:{}</li>\n", word(f, "id"), word(f, "file"), f["line"])).collect();
+    let names: String = open
+        .iter()
+        .map(|f| {
+            let line = f["line"].as_u64().map_or(String::new(), |l| format!(":{l}"));
+            format!("<li><code>{}</code>, {}{line}</li>\n", word(f, "id"), word(f, "file"))
+        })
+        .collect();
     let mut body = String::new();
     if !notes.is_empty() {
         body += &format!("<p>Rox adds:</p>\n<ul>\n{notes}</ul>\n");
@@ -203,8 +209,13 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
         }
         for r in &copy.records {
             body += &format!(
-                "<p>Rox read {} functions: {} are safe, {} are safe if the parts that it set aside are, and {} never panic.{} Nobody checked the parts that it set aside, and Rattle may not even compile them. <a href=\"/rox/reports/{}.json\">Its report</a></p>\n",
+                "<p>Rox read {} functions{}: {} are safe, {} are safe if the parts that it set aside are, and {} never panic.{} Nobody checked the parts that it set aside, and Rattle may not even compile them. <a href=\"/rox/reports/{}.json\">Its report</a></p>\n",
                 r.functions,
+                match r.features.as_ref().filter(|f| **f != o.features) {
+                    Some(f) if f.is_empty() => " with the features off".into(),
+                    Some(f) => format!(" with the features {}", e(&f.join(", "))),
+                    None => String::new(),
+                },
                 r.safe,
                 r.safe_if,
                 r.never_panics,
