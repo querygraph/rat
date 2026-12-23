@@ -1194,6 +1194,12 @@ mod tests {
         assert_eq!(serde_json::to_value(serde_json::from_value::<Record>(old.clone()).unwrap()).unwrap(), old);
     }
 
+    /// The den's files are known by their hashes. A dependency that turns on serde_json's `preserve_order` would change them.
+    #[test]
+    fn json_has_one_order() {
+        assert_eq!(json!({"b": 1, "a": 2}).to_string(), r#"{"a":2,"b":1}"#);
+    }
+
     #[test]
     fn licences_and_paths() {
         for ok in

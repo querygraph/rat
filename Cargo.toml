@@ -13,7 +13,7 @@ clap_complete = "4"
 ed25519-dalek = "3"
 flate2 = "1"
 getrandom = "0.3"
-grotto-prover = { git = "https://github.com/querygraph/grotto", rev = "b0ed404851135ffab0f6268860c92c54a970ae6d" }
+grotto-prover = { git = "https://github.com/querygraph/grotto", rev = "f25b105dffc3bfc989da8ccabe5c7e3da21f8519" }
 pubgrub = "0.4"
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
