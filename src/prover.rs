@@ -636,7 +636,7 @@ pub fn prove(units: &[&Unit]) -> Result<Vec<Verdict>> {
     }
     // The recipe's paths start at /rattle, and rat's own work is beside them.
     let mut script = String::from(
-        "mkdir -p /rat/view /rat/work; for p in /rattle/bazel-out /rattle/external /rat/work; do ln -sfn $p /rat/view/$(basename $p); done
+        "mkdir -p /rat/work
 n=$(mktemp -d /rat/run/XXXXXX); trap 'rm -rf \"$n\"' EXIT; tar xf - -C \"$n\"
 cat > \"$n/one\" <<'END'
 cd /rat/work/$1 && touch . && [ ! -e proved ] || exit 0
@@ -644,6 +644,7 @@ for each in $(cat needs); do [ -e ../$each/proved ] || { echo 'error: a package 
 if sh -e steps > log 2>&1; then rm -rf *.cache; touch proved; else rm -rf *.cache; fi
 END
 exec 9> /rat/lock; flock 9
+mkdir -p /rat/view; for p in /rattle/bazel-out /rattle/external /rat/work; do [ -e /rat/view/${p##*/} ] || ln -s $p /rat/view/${p##*/}; done
 (cd \"$n\"; for k in */; do [ -e /rat/work/$k/proved ] || { rm -rf /rat/work/$k; mv $k /rat/work/; }; done)
 ",
     );

@@ -396,3 +396,23 @@ mod tests {
     }
     assert!(!good);
 }
+
+/// Two at once share a container, and neither may move what the other reads.
+#[test]
+#[ignore = "needs Docker"]
+fn many_rats_prove_at_once() {
+    let w = World::new();
+    std::thread::scope(|scope| {
+        for n in 0..4 {
+            let w = &w;
+            scope.spawn(move || {
+                let name = format!("many{n}");
+                w.ok(".", &["new", &name]);
+                for turn in 0..3 {
+                    w.write(&format!("{name}/src/lib.rt"), &format!("// {name} {turn} {}\npub fn f() {{ }}\n", std::process::id()));
+                    w.ok(&name, &["prove"]);
+                }
+            });
+        }
+    });
+}
