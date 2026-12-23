@@ -388,6 +388,11 @@ fn a_test_has_limits() {
 #[cfg(test)]
 mod tests {
     #[test] fn forever() { loop {} }
+    #[test] fn has_a_folder() {
+        let at = format!("{}/x", std::env::var("TEST_TMPDIR").unwrap());
+        std::fs::write(&at, env!("SAID")).unwrap();
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "it's $HOME");
+    }
     #[test] fn forges() { assert!(std::fs::write("/rat/work/forged", "x").is_err()); }
     #[test] #[should_panic(expected = "too big")] fn says() { panic!("it is too big"); }
     #[test] #[should_panic(expected = "too big")] fn says_else() { panic!("small"); }
@@ -395,6 +400,8 @@ mod tests {
 }
 "#,
     );
+    let manifest = std::fs::read_to_string(w.0.path().join("wild/rat.toml")).unwrap();
+    w.write("wild/rat.toml", &manifest.replacen("[package]\n", "[package]\nenv = { SAID = \"it's $HOME\" }\n", 1));
     let (good, said) = w.rat("wild", &["test", "--timeout", "2"]);
     let timed: serde_json::Value =
         serde_json::from_str(w.rat("wild", &["test", "forever", "--timeout", "1", "--json"]).1.split("error:").next().unwrap()).unwrap();
@@ -403,6 +410,7 @@ mod tests {
     for line in [
         "✗ tests::forever: it took more than 2 s",
         "✓ tests::forges",
+        "✓ tests::has_a_folder",
         "✓ tests::says\n",
         "✗ tests::says_else: it panicked without the message `too big`",
         "✗ tests::fails: it returned an error\n      a word before",

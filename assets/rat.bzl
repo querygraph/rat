@@ -192,7 +192,7 @@ def _rat_impl(mctx):
                 root = p["root"],
                 axioms = repr(p.get("axioms", [])),
                 edition = p.get("edition", ""),
-                environment = repr(_environment(p)) if is_rox else "{}",
+                environment = repr(_environment(p) if is_rox else dict([e.split("=", 1) for e in p.get("env", [])])),
                 features = repr(p.get("features", [])),
                 unproved = repr(p.get("unproved", [])),
                 deps = repr([_STD] + [label(d) for d in p.get("dependencies", [])]),

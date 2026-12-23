@@ -58,6 +58,9 @@ pub struct Locked {
     pub features: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub axioms: Vec<String>,
+    /// Each as `KEY=value`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unproved: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -107,13 +110,13 @@ impl Unit {
         let root = manifest::root(&manifest, &files)?;
         Ok(Unit {
             name: manifest.package.name.clone(),
+            environment: manifest.package.env.clone(),
             root,
             manifest,
             files,
             uses,
             edition: None,
             features: vec![],
-            environment: BTreeMap::new(),
             tests: false,
         })
     }
@@ -149,6 +152,7 @@ fn lock_unit(unit: &Unit, source: String, sha256: String, caps: BTreeSet<Cap>) -
         edition: unit.edition.clone(),
         features: unit.features.clone(),
         axioms: package.axioms.clone(),
+        env: package.env.iter().map(|(k, v)| format!("{k}={v}")).collect(),
         unproved: package.unproved.clone(),
         dependencies: unit.uses.clone(),
         dev_dependencies: vec![],
@@ -793,6 +797,7 @@ pub fn rox_unit(copy: &crate::rox::Copy, files: Files) -> Unit {
         repository: String::new(),
         root: None,
         axioms: vec![],
+        env: BTreeMap::new(),
         unproved: vec![],
     };
     // Cargo sets these for rustc. Few crates read them, and the others keep the proofs that they have.

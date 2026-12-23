@@ -79,6 +79,9 @@ pub struct Package {
     /// Axioms that its proofs may use, such as `Prim.Axiom.lem`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub axioms: Vec<String>,
+    /// What `env!` and `option_env!` find when it is compiled.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     /// Modules that its theorem leaves out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unproved: Vec<String>,
@@ -249,6 +252,16 @@ pub fn parse(text: &str) -> Result<Manifest> {
         let first = word.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_');
         if !first || !word.chars().all(|c| c.is_alphanumeric() || "_.:-".contains(c)) {
             bail!("`{word}` names no axiom or module");
+        }
+    }
+    for (key, value) in &package.env {
+        let first = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+        if !first || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            bail!("`{key}` in `env` can't name a variable");
+        }
+        // Bazel reads it from rat.lock, and knows only the plainest strings there.
+        if value.len() > 1000 || !value.bytes().all(|b| (b' '..=b'~').contains(&b) && !b"\"\\".contains(&b)) {
+            bail!("`{key}` in `env` has to be plain ASCII on one line, at most 1,000 characters, with no `\"` or `\\`");
         }
     }
     if let Some(name) = manifest.dev_dependencies.keys().find(|n| manifest.dependencies.contains_key(*n)) {

@@ -112,6 +112,8 @@ counter = ["io"]
 "rox:slab" = ["io", "unproved"]
 ```
 
+`[package]` can also have `root`, `axioms`, `unproved`, and `env = { KEY = "value" }` for what `env!` finds.
+
 Commit rat.lock. Use `rat lock --check` in CI.
 
 ## Publish

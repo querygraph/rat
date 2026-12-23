@@ -9,6 +9,8 @@ RAT_CACHE="$here/cache"; RAT_DEN="$here/den"; RAT_DEN_KEY="$("$rat" den keygen k
 # One package from a den, that nobody proved yet.
 "$rat" new counter; echo MIT > counter/LICENSE
 sed -i 's/description = ""/description = "Counts"/; s/license = ""/license = "MIT"/' counter/rat.toml
+sed -i 's/^\[package\]$/[package]\nenv = { SAID = "yes" }/' counter/rat.toml
+echo 'pub fn said() -> &'"'"'static str { env!("SAID") }' >> counter/src/lib.rt
 (cd counter && "$rat" publish --to ../den --unproved)
 
 # One that Rox changed.

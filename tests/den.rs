@@ -449,6 +449,27 @@ fn files_for_bazel() {
     w.fails("app", &["bazel", "--check"], "rat.bzl isn't up to date");
 }
 
+#[test]
+fn build_variables() {
+    let w = World::new();
+    w.package("said", "0.1.0", "pub fn f() -> usize { env!(\"SAID\").len() }", "");
+    let plain = std::fs::read_to_string(w.at("said/rat.toml")).unwrap();
+    let with = |env: &str| std::fs::write(w.at("said/rat.toml"), plain.replacen("[package]\n", &format!("[package]\nenv = {env}\n"), 1)).unwrap();
+    with("{ SAID = 'it is $HOME = c' }");
+    w.package("app", "0.1.0", F, "said = { path = \"../said\" }\n");
+    w.ok("app", &["lock"]);
+    assert!(w.lock("app").contains("env = [\"SAID=it is $HOME = c\"]"), "{}", w.lock("app"));
+    w.ok("said", &["bazel"]);
+    let build = std::fs::read_to_string(w.at("said/BUILD.bazel")).unwrap();
+    assert!(build.contains(r#"crate_env = {"SAID": "it is $HOME = c"},"#), "{build}");
+    with("{ SAID = 'a \"b\"' }");
+    w.fails("said", &["lock"], "with no `\"`");
+    with("{ 'NOT ONE' = 'x' }");
+    w.fails("said", &["lock"], "can't name a variable");
+    with("{ SAID = \"two\\nlines\" }");
+    w.fails("said", &["lock"], "plain ASCII on one line");
+}
+
 /// A copy that builds alone can still lack what its users need.
 #[test]
 fn a_copy_tells_what_it_lost() {

@@ -418,6 +418,8 @@ cat > \"$t/one\" <<'END'
 # BusyBox has no finer clock. This one counts hundredths of a second.
 clock() {{ read up rest < /proc/uptime; echo \"${{up%.*}}${{up#*.}}\"; }}
 from=$(clock); o=$1/$2
+# A folder of its own, empty, under the name that Bazel gives it.
+TEST_TMPDIR=$o.tmp; export TEST_TMPDIR; mkdir \"$TEST_TMPDIR\"
 for h in plain with_io; do
   s=0; {{ timeout -k 5 {} /rat/run/{id}/$h $2 < /dev/null > $o.out 2> $o.err; }} 2> /dev/null || s=$?
   [ $s = 52 ] || break

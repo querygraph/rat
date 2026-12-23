@@ -69,6 +69,7 @@ fn build_file(project: &Project, member: &Member, lock: &Lock) -> Result<String>
     let rule = if own.is_program() { "rattle_binary" } else { "rattle_library" };
     let root = if package.root.is_some() { format!("    root = {:?},\n", own.root) } else { String::new() };
     let unproved = if package.unproved.is_empty() { String::new() } else { format!("    unproved = {:?},\n", package.unproved) };
+    let environment = if package.env.is_empty() { String::new() } else { format!("    crate_env = {:?},\n", package.env) };
     let axioms = if package.axioms.is_empty() { "AXIOMS".to_string() } else { format!("AXIOMS + {:?}", package.axioms) };
     let has_tests = own.files.iter().any(|(p, b)| p.starts_with("src/") && String::from_utf8_lossy(b).contains("#[test]"));
     let (mut rules, mut test) = (format!("\"{rule}\""), String::new());
@@ -80,7 +81,7 @@ fn build_file(project: &Project, member: &Member, lock: &Lock) -> Result<String>
         test = format!("\nrattle_test(\n    name = \"{0}_test\",\n    axioms = {axioms},\n    crate = \":{0}\",\n{proved})\n", own.krate());
     }
     Ok(format!(
-        "load(\"@rattle//bazel:rules.bzl\", {rules})\nload(\"@scutes//{hub}:defs.bzl\", \"AXIOMS\", \"DEPS\", \"TEST_DEPS\")\n\n{rule}(\n    name = {:?},\n    axioms = {axioms},\n    const_eval = True,\n{root}{unproved}    test_deps = TEST_DEPS,\n    deps = DEPS,\n)\n{test}",
+        "load(\"@rattle//bazel:rules.bzl\", {rules})\nload(\"@scutes//{hub}:defs.bzl\", \"AXIOMS\", \"DEPS\", \"TEST_DEPS\")\n\n{rule}(\n    name = {:?},\n    axioms = {axioms},\n    const_eval = True,\n{environment}{root}{unproved}    test_deps = TEST_DEPS,\n    deps = DEPS,\n)\n{test}",
         own.krate()
     ))
 }
