@@ -802,9 +802,16 @@ fn a_better_copy() {
     w.ok(".", &["den", "check", "den", "--base", "base"]);
 
     // A lock file holds on to its copy, and a new project waits for the cooldown.
+    // The name that `search` shows works too, and a bare one gets a hint.
+    w.fails("app", &["add", "some-crate"], "it has the Rust crate: rat add rox:some-crate");
+    w.fails("app", &["add", "rox:some-crate", "--path", "../x"], "comes from the den");
+    w.ok("app", &["add", "rox:some-crate"]);
     w.ok("app", &["add", "some-crate", "--rox"]);
     assert!(w.lock("app").contains(&one));
     w.package("new", "0.1.0", F, "");
+    w.ok("new", &["add", "rox:some-crate", "--grant", "io,unproved"]);
+    w.ok("new", &["remove", "rox:some-crate"]);
+    assert!(!std::fs::read_to_string(w.at("new/rat.toml")).unwrap().contains("some-crate"));
     w.ok("new", &["add", "some-crate", "--rox", "--grant", "io,unproved"]);
     assert!(w.lock("new").contains(&one));
     record("r2/", &aged(9));

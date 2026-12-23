@@ -51,7 +51,7 @@ enum Cmd {
     },
     /// Give this folder a rat.toml
     Init { name: Option<String> },
-    /// Add packages, as NAME or NAME@REQUIREMENT
+    /// Add packages, as NAME or NAME@REQUIREMENT. A Rust crate is rox:NAME
     Add(Add),
     /// Remove packages
     Remove {
@@ -317,6 +317,7 @@ fn go(cli: Cli) -> Result<()> {
         Cmd::Init { name } => init(name),
         Cmd::Add(add) => self::add(&open()?, &add),
         Cmd::Remove { names } => {
+            let names: Vec<String> = names.iter().map(|n| n.strip_prefix(ROX).unwrap_or(n).to_string()).collect();
             let project = open()?;
             let own = project.one()?;
             let of_others = |name: &String| {
@@ -755,35 +756,42 @@ fn add(project: &Project, add: &Add) -> Result<()> {
             Some((name, req)) => (name, Some(VersionReq::parse(req).with_context(|| format!("`{req}` isn't a version requirement"))?.to_string())),
             None => (word.as_str(), None),
         };
+        // As `search` and `tree` write it.
+        let (name, rox) = name.strip_prefix(ROX).map_or((name, add.rox), |bare| (bare, true));
         let near = add.path.is_some() || add.git.is_some();
+        if near && rox {
+            bail!("a roxified crate comes from the den, and not from --path or --git");
+        }
         let req = match req {
             Some(req) => Some(req),
             None if near => None,
             // Another package of this workspace, which the version finds with no path.
-            None if !add.rox && project.members.iter().any(|m| m.name() == name) => {
+            None if !rox && project.members.iter().any(|m| m.name() == name) => {
                 project.members.iter().find(|m| m.name() == name).map(|m| m.manifest.package.version.to_string())
             }
             None => {
                 let mut client = project.client()?;
-                let index = if add.rox { client.fit_copies(name)? } else { client.index(name)? };
-                let index = index.with_context(|| {
-                    if add.rox {
-                        format!("the den has no roxified `{name}`. `rox roxify {name}` can make one.")
-                    } else {
-                        format!("the den has no package `{name}`")
+                let index = if rox { client.fit_copies(name)? } else { client.index(name)? };
+                let Some(index) = index else {
+                    if rox {
+                        bail!("the den has no roxified `{name}`. `rox roxify {name}` can make one.");
                     }
-                })?;
+                    if client.fit_copies(name)?.is_some() {
+                        bail!("the den has no Rattle package `{name}`, but it has the Rust crate: rat add {ROX}{name}");
+                    }
+                    bail!("the den has no package `{name}`");
+                };
                 let limit = if project.policy.no_cooldown.contains(name) { 0 } else { project.policy.cooldown_hours * 3600 };
                 let old = |r: &den::Release| util::now().saturating_sub(r.published) >= limit;
                 let settled = den::Index { versions: index.versions.iter().filter(|r| old(r)).cloned().collect(), ..index.clone() };
                 let best = den::best(&settled).or(den::best(&index)).with_context(|| format!("every release of `{name}` was yanked"))?;
-                Some(if add.rox { format!("={}", best.version) } else { best.version.to_string() })
+                Some(if rox { format!("={}", best.version) } else { best.version.to_string() })
             }
         };
-        wanted.push((name.to_string(), req));
+        wanted.push((name.to_string(), req, rox));
     }
     let list = |doc: &mut DocumentMut| {
-        for (name, req) in &wanted {
+        for (name, req, rox) in &wanted {
             let mut inline = InlineTable::new();
             let mut set = |key: &str, value: &str| {
                 inline.insert(key, Value::from(value));
@@ -795,9 +803,9 @@ fn add(project: &Project, add: &Add) -> Result<()> {
                 set("git", git);
                 set("rev", rev);
             }
-            let bare = add.path.is_none() && add.git.is_none() && !add.rox;
+            let bare = add.path.is_none() && add.git.is_none() && !rox;
             if let Some(req) = req.as_ref().filter(|_| !bare) {
-                set(if add.rox { "rox" } else { "version" }, req);
+                set(if *rox { "rox" } else { "version" }, req);
             }
             let value = if bare { Value::from(req.clone().unwrap_or_default()) } else { Value::InlineTable(inline) };
             // It is on one of the two lists.
@@ -813,8 +821,8 @@ fn add(project: &Project, add: &Add) -> Result<()> {
         Ok(())
     };
     let allow = |doc: &mut DocumentMut| {
-        for (name, _) in wanted.iter().filter(|_| !add.grant.is_empty()) {
-            let key = if add.rox { format!("{ROX}{name}") } else { name.clone() };
+        for (name, _, rox) in wanted.iter().filter(|_| !add.grant.is_empty()) {
+            let key = if *rox { format!("{ROX}{name}") } else { name.clone() };
             grant(doc, &key, &add.grant)?;
         }
         Ok(())
@@ -1130,7 +1138,7 @@ fn search(mut client: den::Client, words: &[String], as_json: bool) -> Result<()
         println!("{name} {}  {description}", latest.as_ref().map_or("(yanked)".to_string(), |v| v.to_string()));
     }
     if found.is_empty() {
-        println!("Nothing in the den fits");
+        println!("Nothing in the den fits. Rust crates are found only by their names.");
     }
     Ok(())
 }
