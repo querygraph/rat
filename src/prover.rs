@@ -1,14 +1,14 @@
 //! Rattle, in a container of rat's own. It has no network and mounts nothing: sources go in and results come out as
 //! streams, so it works whatever folders Docker shares with this machine, and with a Docker on another one.
 //!
-//! The image is Rox's prover, which has Rattle with its library and logic already proved. The `ratrox` crate gets and
+//! The image is Rox's prover, which has Rattle with its library and logic already proved. The `grotto-prover` crate gets and
 //! starts it, for rat and for Rox. rat adds the library's sources, which Rattle needs to compile a program.
 use crate::pack::Files;
 use crate::project::Unit;
 use crate::util;
 use anyhow::{Context, Result, bail};
-pub use ratrox::{RECIPE, rattle, told};
-use ratrox::{docker, processors, ran};
+pub use grotto_prover::{RECIPE, rattle, told};
+use grotto_prover::{docker, processors, ran};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
@@ -135,7 +135,7 @@ pub fn start() -> Result<()> {
         let got = util::download(from, 1 << 30).map_err(|e| format!("{e:#}"))?;
         to.write_all(&got).map_err(|e| e.to_string())
     };
-    let setup = ratrox::Setup {
+    let setup = grotto_prover::Setup {
         container: name.clone(),
         options: ["--cpus", &cpus, "--cap-drop", "ALL", "--security-opt", "no-new-privileges"].map(str::to_string).into(),
         files: vec![],
@@ -626,7 +626,8 @@ if [ -e $1/proved ]; then touch $1; cd $1; else
   if sh -e steps > log 2>&1; then touch proved; else
     case $? in 124|137|143) echo 'error: a step took more than {seconds} s, {STOPPED}' >> log;; esac
   fi
-  rm -rf *.cache
+  # No other step reads these, and they are most of what a proof leaves.
+  rm -rf *.cache *.theorem *.typing
 fi
 cp log \"$d/$1.log\"; [ -e proved ] || exit 0
 # Say what was found now, while no other rat can clear it away.

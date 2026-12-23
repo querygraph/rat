@@ -13,8 +13,8 @@ clap_complete = "4"
 ed25519-dalek = "3"
 flate2 = "1"
 getrandom = "0.3"
+grotto-prover = { git = "https://github.com/querygraph/grotto", rev = "b0ed404851135ffab0f6268860c92c54a970ae6d" }
 pubgrub = "0.4"
-ratrox = { path = "prover", version = "0.1.0" }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,6 +28,3 @@ ureq = "3"
 [profile.release]
 lto = "thin"
 strip = true
-
-[workspace]
-members = ["prover"]

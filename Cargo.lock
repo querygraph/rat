@@ -431,6 +431,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "grotto-prover"
+version = "0.1.0"
+source = "git+https://github.com/querygraph/grotto?rev=b0ed404851135ffab0f6268860c92c54a970ae6d#b0ed404851135ffab0f6268860c92c54a970ae6d"
+dependencies = [
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -622,8 +631,8 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "getrandom 0.3.4",
+ "grotto-prover",
  "pubgrub",
- "ratrox",
  "semver",
  "serde",
  "serde_json",
@@ -633,14 +642,6 @@ dependencies = [
  "toml",
  "toml_edit",
  "ureq",
-]
-
-[[package]]
-name = "ratrox"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]

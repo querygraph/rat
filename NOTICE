@@ -1,7 +1,8 @@
 rat
 Copyright 2026 Alexy Khrabrov
 
-prover/prover.json comes from Rox, https://github.com/querygraph/rox,
+rat carries prover.json, in the crate grotto-prover. It comes from Rox,
+https://github.com/querygraph/rox,
 Copyright 2026 Alexy Khrabrov, Apache License, Version 2.0. The words of its
 proof steps follow Rattle, https://github.com/anthropics/rattle, Apache
 License, Version 2.0.
