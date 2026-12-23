@@ -140,6 +140,27 @@ fn a_roxified_crate_under_a_scute() {
     assert!(!good && said.contains("licence"), "{said}");
 }
 
+/// rustc takes more than Rattle does. The den says so, and rat doesn't offer such a copy to a Rattle project.
+#[test]
+#[ignore = "needs Docker"]
+fn a_copy_for_cargo_only() {
+    let w = World::new();
+    roxified(&w);
+    w.write(
+        "halves/src/lib.rs",
+        "#[cfg(feature = \"up\")]\npub fn up(n: u32) -> u32 { n / 2 + n % 2 }\npub fn down(n: u32) -> u32 { no_such_thing(n) }\n",
+    );
+    let said = w.ok(".", &["den", "rox", "den", "halves", "--original", "halves.crate", "--unproved"]);
+    assert!(said.contains("For Cargo only") && said.contains("no_such_thing"), "{said}");
+    w.sign();
+    w.ok(".", &["den", "site", "den"]);
+    assert!(std::fs::read_to_string(w.at("den/c/some-halves.html")).unwrap().contains("for Cargo only"));
+    w.ok(".", &["new", "app", "--bin"]);
+    let (good, said) = w.rat("app", &["add", "some-halves", "--rox", "--grant", "io,unproved"]);
+    assert!(!good && said.contains("for Cargo only"), "{said}");
+    assert!(w.ok("app", &["info", "rox:some-halves"]).contains("For Cargo only"));
+}
+
 /// Cargo itself takes the copy in place of an original that its lock file already has.
 #[test]
 #[ignore = "needs crates.io"]

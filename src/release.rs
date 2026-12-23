@@ -239,6 +239,7 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
             bail!("the archive of roxified {} {} isn't the one that it names", copy.name, copy.version);
         }
         rox::unpack(&bytes, &copy.name, &copy.version)?;
+        copy.check()?;
         rox::check_listed(&folder.0, &copy).with_context(|| format!("Cargo can't use roxified {} {}", copy.name, copy.version))?;
         for record in &copy.records {
             if util::sha256(&util::read(&folder.0.join(format!("rox/reports/{}.json", record.report)))?) != record.report {

@@ -391,20 +391,23 @@ fn cargo_takes_a_feature_of_a_dev_dependency() {
     };
     write(
         "some/Cargo.toml",
-        "[package]\nname = \"some-crate\"\nversion = \"1.2.0\"\nedition = \"2021\"\nlicense = \"MIT\"\n\n[dev-dependencies]\nbumpalo = \"3\"\n\n[features]\nnightly = [\"bumpalo/allocator_api\"]\n",
+        "[package]\nname = \"some-crate\"\nversion = \"1.2.0\"\nedition = \"2021\"\nlicense = \"MIT\"\n\n[dev-dependencies]\nbumpalo = \"3\"\n\n[dependencies]\nitoa = { version = \"1\", optional = true }\nryu = { version = \"1\", optional = true }\nfnv = { version = \"1\", optional = true }\n\n[features]\nnightly = [\"bumpalo/allocator_api\"]\nnumbers = [\"dep:itoa\", \"ryu?/small\"]\n",
     );
     write("some/src/lib.rs", "");
     write("some/LICENSE", "MIT");
     write("some/ROXIFIED.md", "# A changed copy\n");
     let sum = original::pack(&w.at("some.crate"), "some-crate-1.2.0", &[("src/lib.rs", "")]);
     let origin = serde_json::json!({
-        "format": "roxified-1", "rox": "0.1.0", "rattle": "0", "prover": "0", "features": [], "target": "x86_64-unknown-linux-gnu",
+        "format": "roxified-1", "rox": "0.1.0", "rattle": "0", "prover": "0", "features": ["numbers", "fnv"], "target": "x86_64-unknown-linux-gnu",
         "original": {"name": "some-crate", "version": "1.2.0", "source": "registry+https://github.com/rust-lang/crates.io-index", "checksum": sum},
         "changes": [{"file": "src/lib.rs", "line": 1, "kind": "checked", "item": null, "why": "x"}],
     });
     write("some/roxified.json", &origin.to_string());
     let url = serve(w.at("den"));
-    w.ok(".", &["den", "rox", "den", "some", "--original", "some.crate", "--unproved", "--url", &url]);
+    w.ok(".", &["den", "rox", "den", "some", "--original", "some.crate", "--unproved", "--untried", "--url", &url]);
+    // Rattle needs the optional dependencies that these features turn on, and no others.
+    let copy: Value = serde_json::from_slice(&std::fs::read(w.at("den/rox/copies/some-crate/1.2.0.json")).unwrap()).unwrap();
+    assert_eq!(copy["dependencies"], serde_json::json!({"fnv": "^1", "itoa": "^1"}));
     w.ok(".", &["den", "check", "den"]);
     write(
         "user/Cargo.toml",
@@ -470,7 +473,7 @@ fn a_copy_tells_what_it_lost() {
         });
         write("some/roxified.json", &text.to_string());
     };
-    let publish = ["den", "rox", "den", "some", "--original", "some.crate", "--unproved"];
+    let publish = ["den", "rox", "den", "some", "--original", "some.crate", "--unproved", "--untried"];
 
     // What is private can go without a word.
     let cases = [
@@ -490,4 +493,69 @@ fn a_copy_tells_what_it_lost() {
     write("some/src/lib.rs", &less);
     origin(&sum, &cases.map(|c| c.1));
     w.ok(".", &publish);
+}
+
+/// Rox may find nothing to change. Then the den holds the author's own archive.
+#[test]
+fn a_crate_as_published() {
+    let w = World::new();
+    let write = |path: &str, text: &str| {
+        std::fs::create_dir_all(w.at(path).parent().unwrap()).unwrap();
+        std::fs::write(w.at(path), text).unwrap();
+    };
+    let toml = "[package]\nname = \"some-crate\"\nversion = \"1.2.0\"\nedition = \"2021\"\nlicense = \"MIT\"\n\n[features]\ndefault = [\"a\"]\na = [\"b\"]\nb = []\nc = []\n";
+    let lib = "pub fn a() {}\n";
+    // A crate can't make Cargo or rustup run something here.
+    let files = [("Cargo.toml", toml), ("src/lib.rs", lib), ("LICENSE", "MIT"), ("rust-toolchain.toml", "[toolchain]\npath = \"/nowhere\"\n")];
+    let sum = original::pack(&w.at("some.crate"), "some-crate-1.2.0", &files);
+    let entry = |sum: &str, yanked: bool| {
+        let line = serde_json::json!({"name": "some-crate", "vers": "1.2.0", "deps": [], "cksum": sum, "features": {}, "yanked": yanked});
+        write("io/so/me/some-crate", &format!("{line}\n"));
+    };
+    let report = |lib: &str| {
+        let hash = original::hash(lib.as_bytes());
+        let text = serde_json::json!({"format": "rox-check-1", "folder": "/secret/place", "sources": {"lib.rs": hash}, "functions": [{"safe": "yes", "panics": "never"}]});
+        write("report.json", &text.to_string());
+    };
+    let url = serve(w.at("io"));
+    let run = |args: &[&str]| {
+        let base = ["den", "rox", "den", "some-crate@1.2.0", "--original", "some.crate", "--unproved", "--untried"];
+        let done = Command::new(env!("CARGO_BIN_EXE_rat"))
+            .args(base.iter().chain(args))
+            .current_dir(w.at("."))
+            .envs([("RAT_CACHE", w.at("cache")), ("RAT_CRATES_IO", url.clone().into())])
+            .output()
+            .unwrap();
+        (done.status.success(), String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr))
+    };
+    let refused = |args: &[&str], why: &str| {
+        let (good, said) = run(args);
+        assert!(!good && said.contains(why), "{said}");
+    };
+    report(lib);
+    entry(&sum, false);
+    refused(&[], "needs a --report");
+    entry(&sum, true);
+    refused(&["--report", "report.json"], "yanked");
+    entry(&"a".repeat(64), false);
+    refused(&["--report", "report.json"], "isn't the one");
+    entry(&sum, false);
+    report("pub fn other() {}\n");
+    refused(&["--report", "report.json"], "another src/lib.rs");
+    report(lib);
+    let (good, said) = run(&["--report", "report.json"]);
+    assert!(good && said.contains("As published: some-crate 1.2.0") && said.contains(&sum), "{said}");
+    w.ok(".", &["den", "check", "den"]);
+    w.ok(".", &["den", "site", "den"]);
+    let html = std::fs::read_to_string(w.at("den/c/some-crate.html")).unwrap();
+    assert!(html.contains("the author’s own archive") && !html.contains("changed copy") && !html.contains("[patch"), "{html}");
+
+    // It can't pass for a copy that was changed, nor the other way around.
+    let place = w.at("den/rox/copies/some-crate/1.2.0.json");
+    let text = std::fs::read_to_string(&place).unwrap();
+    let copy: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(copy["features"], serde_json::json!(["a", "b", "default"]));
+    assert!(!text.contains("secret"));
+    std::fs::write(&place, text.replace("as-published-1", "roxified-1")).unwrap();
+    w.fails(".", &["den", "check", "den"], "whether it was changed");
 }

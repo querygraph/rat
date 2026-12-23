@@ -187,7 +187,7 @@ enum DenCmd {
     Yank { den: PathBuf, name: String, version: Version, why: String },
     /// Prove a release again here, and say so in the den's name
     Prove { den: PathBuf, name: String, version: Version },
-    /// Put a folder that `rox roxify` made on the den's shelf for Cargo
+    /// Put a folder that `rox roxify` made on the den's shelf for Cargo, or a crate that needs no change: NAME@VERSION
     Rox {
         den: PathBuf,
         copy: PathBuf,
@@ -200,6 +200,9 @@ enum DenCmd {
         /// Shelve it with no proof
         #[arg(long)]
         unproved: bool,
+        /// Don't see whether Rattle compiles it, which takes Docker
+        #[arg(long, requires = "unproved")]
+        untried: bool,
         /// The address that the den is served from
         #[arg(long, default_value = den::HOME)]
         url: String,
@@ -345,9 +348,15 @@ fn den_command(command: DenCmd) -> Result<()> {
         }
         DenCmd::Sign { den, key } => {
             let key = den::read_key(&key)?;
-            release::check_den(&den::Folder(den.clone()), None)?;
-            match den::Folder(den).sign(&key)? {
-                Some(root) => println!("Signed list {} with {}, by {}", root.serial, count(root.packages.len(), "package"), den::public(&key)),
+            let folder = den::Folder(den);
+            release::check_den(&folder, None)?;
+            match folder.sign(&key)? {
+                Some(root) => println!(
+                    "Signed list {} with {}, by {}",
+                    root.serial,
+                    count(root.packages.len(), "package") + " and " + &count(rox::copies(&folder.0)?.len(), "Rust crate"),
+                    den::public(&key)
+                ),
                 None => println!("Nothing changed since the last signature"),
             }
         }
@@ -363,16 +372,24 @@ fn den_command(command: DenCmd) -> Result<()> {
             println!("Yanked {name} {version}. Sign the den to say so.");
         }
         DenCmd::Prove { den, name, version } => release::prove_again(&den::Folder(den), &name, &version)?,
-        DenCmd::Rox { den, copy, report, original, unproved, url } => {
-            let made = rox::publish(&den::Folder(den), &copy, &rox::Given { unproved, original: original.as_deref(), reports: &report, url: &url })?;
+        DenCmd::Rox { den, copy, report, original, unproved, untried, url } => {
+            let made = rox::publish(
+                &den::Folder(den),
+                &copy,
+                &rox::Given { unproved, untried, original: original.as_deref(), reports: &report, url: &url },
+            )?;
             println!(
-                "Roxified {} {}, with {} and {}\nsha256 {}",
+                "{} {} {}, with {} and {}\nsha256 {}",
+                if made.as_published() { "As published:" } else { "Roxified" },
                 made.name,
                 made.version,
                 count(made.origin.changes.len(), "change"),
                 count(made.records.len(), "record"),
                 made.sha256
             );
+            if let Some(why) = made.unfit {
+                println!("For Cargo only: Rattle can't compile it yet. {why}");
+            }
         }
         DenCmd::Site { den } => println!("Wrote {}", count(site::write(&den::Folder(den))?, "page")),
     }
@@ -495,7 +512,7 @@ fn add(offline: bool, add: &Add) -> Result<()> {
             None if near => None,
             None => {
                 let mut client = project.client()?;
-                let index = if add.rox { client.copies(name)? } else { client.index(name)? };
+                let index = if add.rox { client.fit_copies(name)? } else { client.index(name)? };
                 let index = index.with_context(|| {
                     if add.rox {
                         format!("the den has no roxified `{name}`. `rox roxify {name}` can make one.")
@@ -775,18 +792,23 @@ fn info(offline: bool, name: &str, as_json: bool) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&copy)?);
                 continue;
             }
+            let what =
+                if copy.as_published() { "as published on crates.io".into() } else { format!("a changed copy made by Rox {}", copy.origin.rox) };
             println!(
-                "{} {}, a changed copy made by Rox {}\n  {}\n  original on crates.io: sha256 {}",
-                copy.name, copy.version, copy.origin.rox, copy.description, copy.origin.original.checksum
+                "{} {}, {what}\n  {}\n  original on crates.io: sha256 {}",
+                copy.name, copy.version, copy.description, copy.origin.original.checksum
             );
             println!(
-                "  for {} with features [{}], and {}",
-                copy.origin.target,
+                "  {}with features [{}], and {}",
+                if copy.as_published() { String::new() } else { format!("for {} ", copy.origin.target) },
                 copy.origin.features.join(", "),
                 if copy.proof.is_some() { "proved safe" } else { "not proved" }
             );
             if copy.removed() > 0 {
                 println!("  Its API is smaller than the original's: {} removed", count(copy.removed(), "item"));
+            }
+            if let Some(why) = &copy.unfit {
+                println!("  For Cargo only: Rattle can't compile it yet. {why}");
             }
             for edit in &copy.origin.changes {
                 println!("  {}: {}: {}", edit.kind, edit.place(), edit.why);

@@ -71,6 +71,10 @@ an import feature:
 - The den refuses a copy that lost part of the original's public interface without a word in its list of changes. A copy
   can build alone and still fail its users. This compares names, not types or what a macro writes, so a test with a real
   project is still worth its time.
+- A crate that needs no change isn't a copy. The den takes the archive that crates.io has, by the hash in its index, and only
+  with Rox's report about those files.
+- Rattle compiles each crate when it is shelved. If it can't, the den gives the reason, and rat doesn't offer the crate to a
+  Rattle project. rustc may still build it.
 - "Rox checked it" and "rat proved it" are separate statements, and a copy with neither says "Not proved".
 - A copy never changes. A revision will need a shelf of its own.
 - Only copies with a permissive licence and the original's licence files are accepted.

@@ -140,15 +140,21 @@ fn scute(index: &Index, users: &BTreeSet<String>) -> String {
 }
 
 fn copies(name: &str, list: &[&Copy]) -> String {
-    let mut body = format!("<p class=\"warn\">A changed copy. This isn’t the author’s crate.</p>\n<h1>{}</h1>\n", e(name));
+    let changed = list.iter().any(|c| !c.as_published());
+    let warn = if changed { "<p class=\"warn\">A changed copy. This isn’t the author’s crate.</p>\n" } else { "" };
+    let mut body = format!("{warn}<h1>{}</h1>\n", e(name));
     for copy in list {
         let o = &copy.origin;
         let version = e(&copy.version.to_string());
+        let from_rattle = match &copy.unfit {
+            Some(why) => format!("<p class=\"no\">Not yet: Rattle can’t compile it, so it is for Cargo only. It says: {}</p>", e(why)),
+            None => format!("<pre>rat add {} --rox</pre>", e(name)),
+        };
         body += &format!(
-            "<h2>{version}</h2>\n<p class=\"lead\">{}</p>\n<p>{}, for {} with the features {}.</p>\n",
+            "<h2>{version}</h2>\n<p class=\"lead\">{}</p>\n<p>{}{} with the features {}.</p>\n",
             e(&copy.description),
             proof(&copy.proof),
-            e(&o.target),
+            if copy.as_published() { ",".into() } else { format!(", for {}", e(&o.target)) },
             if o.features.is_empty() { "off".into() } else { e(&o.features.join(", ")) }
         );
         if copy.removed() > 0 {
@@ -170,9 +176,16 @@ fn copies(name: &str, list: &[&Copy]) -> String {
                 e(&r.report)
             );
         }
+        if copy.as_published() {
+            body += &format!(
+                "<h3>As published</h3>\n<p>This is <a href=\"https://crates.io/crates/{}/{version}\">the author’s own archive</a>, byte for byte. Rox checked it and didn’t change it, so Cargo needs nothing from here.</p>\n<h3>From Rattle</h3>\n{from_rattle}\n<p class=\"hash\">sha256 {}</p>\n",
+                e(name),
+                e(&copy.sha256)
+            );
+            continue;
+        }
         body += &format!(
-            "<h3>With Cargo</h3>\n<pre># .cargo/config.toml\n[registries.den]\nindex = \"sparse+https://den.rattle.fast/rox/\"\n\n# Cargo.toml\n[patch.crates-io]\n{} = {{ registry = \"den\", version = \"={version}\" }}</pre>\n<h3>From Rattle</h3>\n<pre>rat add {} --rox</pre>\n",
-            e(name),
+            "<h3>With Cargo</h3>\n<pre># .cargo/config.toml\n[registries.den]\nindex = \"sparse+https://den.rattle.fast/rox/\"\n\n# Cargo.toml\n[patch.crates-io]\n{} = {{ registry = \"den\", version = \"={version}\" }}</pre>\n<h3>From Rattle</h3>\n{from_rattle}\n",
             e(name)
         );
         body += &format!(
@@ -234,7 +247,8 @@ pub fn write(folder: &Folder) -> Result<usize> {
     }
     for (name, list) in &mut by_name {
         list.sort_by(|a, b| b.version.cmp(&a.version));
-        let changes = count(list[0].origin.changes.len(), "change");
+        let as_is = list[0].as_published();
+        let changes = if as_is { "as published".into() } else { count(list[0].origin.changes.len(), "change") };
         shelf += &row(
             &format!("/c/{}.html", e(name)),
             &mark("crate", 44),
@@ -243,8 +257,11 @@ pub fn write(folder: &Folder) -> Result<usize> {
             &list[0].description,
             &format!("{changes} · {}", proof(&list[0].proof)),
         );
-        let html =
-            page(&format!("Roxified {name} · den.rattle.fast"), &format!("A changed copy of {name} that Rattle can check"), &copies(name, list));
+        let html = if as_is {
+            page(&format!("{name} · den.rattle.fast"), &format!("{name} as published, checked by Rox"), &copies(name, list))
+        } else {
+            page(&format!("Roxified {name} · den.rattle.fast"), &format!("A changed copy of {name} that Rattle can check"), &copies(name, list))
+        };
         util::write(&folder.0.join(format!("c/{name}.html")), html.as_bytes())?;
         pages += 1;
     }
@@ -259,7 +276,7 @@ rat new hello --bin && cd hello && rat run</pre>
 <ul class="list">
 {}</ul></section>
 <section id="rox"><h2>{}Roxified crates</h2>
-<p>Each is a copy of a published Rust crate that <a href="https://github.com/querygraph/rox">Rox</a> changed. It keeps its name and version, so that Cargo can put it in place of the original.</p>
+<p>Each is a copy of a published Rust crate that <a href="https://github.com/querygraph/rox">Rox</a> changed. It keeps its name and version, so that Cargo can put it in place of the original. One marked “as published” is the author’s own archive, which Rox checked and had no need to change.</p>
 <ul class="list">
 {}</ul></section>"#,
         mark("scutes", 44),

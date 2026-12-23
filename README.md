@@ -51,7 +51,7 @@ deps = ["@scutes//:counter"]            # or one of them
 ```
 
 It also gets Rattle's compiler, which takes hours to build from source: the same one that `rat prove` uses. The first build checks
-Rattle's logic and library, and that takes a while. A project that has Rattle in its MODULE.bazel keeps its own, and
+Rattle's logic and library: 13 minutes on a GitHub runner with 4 cores. A project that has Rattle in its MODULE.bazel keeps its own, and
 `--rattle PATH` uses a checkout. In CI, run `rat lock --check` and `rat bazel --check` too: Bazel doesn't read `[grants]`.
 
 ## rat.toml
@@ -94,7 +94,9 @@ Then upload the folder, with `den.signed` last.
 
 [Rox](https://github.com/querygraph/rox) rewrites a Rust crate that Rattle can't check. `rat den rox DEN COPY --report REPORT`
 puts such a copy in the den, with the original's checksum and a list of what changed. rat gets the original and refuses a copy
-that lacks a public item, impl or macro call without saying so. Cargo reads the same shelf:
+that lacks a public item, impl or macro call without saying so. If Rox finds nothing to change, `rat den rox DEN NAME@VERSION
+--report REPORT` takes the author's own archive, and the den says "as published". Some crates are for Cargo only, because Rattle
+can't compile all of Rust yet. The den says which. Cargo reads the same shelf:
 
 ```toml
 # .cargo/config.toml

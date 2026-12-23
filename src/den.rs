@@ -5,7 +5,7 @@
 //!
 //! What rat reads after den.signed is under by-hash/ or never changes. So a cache that holds files of different ages
 //! can only make a den look older, and never broken. index/ and den.json have the same content for people and tools.
-use crate::manifest::{Cap, DenAt};
+use crate::manifest::{Cap, DenAt, ROX};
 use crate::pack::{self, Files};
 use crate::rox::{self, Copy};
 use crate::util;
@@ -224,6 +224,24 @@ impl Client {
             versions.push(self.copy_at(&path, &sha256)?.release());
         }
         Ok((!versions.is_empty()).then(|| Index { name: name.to_string(), versions }))
+    }
+
+    /// The copies that Rattle can compile. Some are only good for Cargo.
+    pub fn fit_copies(&mut self, name: &str) -> Result<Option<Index>> {
+        let Some(mut index) = self.copies(name)? else { return Ok(None) };
+        let mut why = String::new();
+        let mut versions = vec![];
+        for release in index.versions {
+            match self.copy(name, &release.version)?.unfit {
+                Some(said) => why = format!("Rattle can't compile {ROX}{name} {} yet, so it is for Cargo only: {said}", release.version),
+                None => versions.push(release),
+            }
+        }
+        if versions.is_empty() {
+            bail!("{why}");
+        }
+        index.versions = versions;
+        Ok(Some(index))
     }
 
     pub fn copy(&mut self, name: &str, version: &Version) -> Result<Copy> {

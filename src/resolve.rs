@@ -90,7 +90,7 @@ impl Provider<'_> {
     fn releases(&self, name: &str) -> Result<Vec<Release>, Fault> {
         if !self.indexes.borrow().contains_key(name) {
             let index = match name.strip_prefix(ROX) {
-                Some(copy) => self.client.borrow_mut().copies(copy),
+                Some(copy) => self.client.borrow_mut().fit_copies(copy),
                 None => self.client.borrow_mut().index(name),
             };
             let index = index.map_err(|e| Fault(format!("{e:#}")))?;
@@ -197,7 +197,9 @@ pub fn resolve(inputs: &Inputs, client: &mut Client) -> Result<Picked> {
             let mut unknown = String::new();
             for name in provider.indexes.borrow().iter().filter(|(_, i)| i.is_none()).map(|(n, _)| n) {
                 unknown += &match name.strip_prefix(ROX) {
-                    Some(copy) => format!("\nThe den has no roxified copy of `{copy}`. `rox roxify {copy}` can make one."),
+                    Some(copy) => format!(
+                        "\nThe den has no roxified copy of `{copy}`. `rox roxify {copy}` can make one, or `rox check` can show that it needs none."
+                    ),
                     None => format!("\nThe den has no package `{name}`."),
                 };
             }

@@ -13,5 +13,9 @@ pub fn pack(to: &Path, crate_: &str, files: &[(&str, &str)]) -> String {
     }
     let bytes = tar.into_inner().unwrap().finish().unwrap();
     std::fs::write(to, &bytes).unwrap();
-    Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect()
+    hash(&bytes)
+}
+
+pub fn hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
