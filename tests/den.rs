@@ -576,7 +576,7 @@ fn a_crate_as_published() {
         "{html}"
     );
     assert!(!html.contains("<code>fine"), "{html}");
-    assert!(html.contains("It has no <code>unsafe</code> code") && !html.contains("overflow-checks"), "{html}");
+    assert!(html.contains("It has no <code>unsafe</code> code of its own") && !html.contains("overflow-checks"), "{html}");
     assert!(html.contains("the author’s own archive") && !html.contains("changed copy") && !html.contains("[patch"), "{html}");
 
     // It can't pass for a copy that was changed, nor the other way around.

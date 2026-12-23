@@ -827,20 +827,36 @@ fn units(folder: &Folder, copy: &Copy, files: Files) -> Result<(Vec<crate::proje
 /// a panic ends the program with no unwinding. Unsafe code can rely on each of these. A usual release has none, and a debug build unwinds.
 pub const LIKE_RATTLE: &str = "overflow-checks = true\ndebug-assertions = true\npanic = \"abort\"";
 
-/// Whether the word `unsafe` is anywhere but in a comment of its own line. It sees it in strings too, and never misses it.
+/// Whether a word that lets code go wrong is anywhere but in a comment of its own line. It also sees them in strings.
+/// Exported names can clash with another function's, so they count too. A source can read any other file with `include!`
+/// or `#[path]`, and then every file counts.
 fn has_unsafe(files: &Files) -> bool {
     let aside = |p: &str| ["tests/", "benches/", "examples/"].iter().any(|d| p.starts_with(d)) || p.ends_with(".md") || p == "build.rs";
-    let word = |line: &str| line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "unsafe");
-    let says = |b: &[u8]| String::from_utf8_lossy(b).lines().any(|l| !l.trim_start().starts_with("//") && word(l));
-    files.iter().any(|(p, b)| !aside(p) && says(b))
+    let has = |bytes: &[u8], words: &[&str]| {
+        let text = String::from_utf8_lossy(bytes);
+        let code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
+        code.flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_')).any(|w| words.contains(&w))
+    };
+    let far = files.iter().any(|(p, b)| !aside(p) && has(b, &["include", "path"]) && reads_aside(b));
+    files.iter().any(|(p, b)| (far || !aside(p)) && has(b, &["unsafe", "no_mangle", "export_name", "link_section"]))
 }
 
-/// Look at the copies on a shelf that were put there before anybody looked.
+/// Whether this source names a file of a folder that isn't part of the library, or one that isn't Rust.
+fn reads_aside(source: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(source);
+    let squeezed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    squeezed.contains("include!") || squeezed.contains("path=")
+}
+
+/// Look at each copy on a shelf. Some were put there before anybody looked, or when rat saw less.
 pub fn look_for_unsafe(folder: &Folder) -> Result<()> {
-    for mut copy in copies(&folder.0)?.into_iter().filter(|c| c.unsafe_code.is_none()) {
+    for mut copy in copies(&folder.0)?.into_iter().filter(|c| c.unsafe_code != Some(true)) {
         let bytes = util::read(&folder.0.join("rox").join(archive_path(&copy.name, &copy.version, &copy.sha256)))?;
-        copy.unsafe_code = Some(has_unsafe(&unpack(&bytes, &copy.name, &copy.version)?));
-        util::write(&folder.0.join("rox").join(copy.path()), &pretty(&copy)?)?;
+        let now = Some(has_unsafe(&unpack(&bytes, &copy.name, &copy.version)?));
+        if copy.unsafe_code != now {
+            copy.unsafe_code = now;
+            util::write(&folder.0.join("rox").join(copy.path()), &pretty(&copy)?)?;
+        }
     }
     Ok(())
 }
@@ -974,6 +990,12 @@ mod tests {
         assert!(has("src/table.in", "unsafe fn f() {}"));
         assert!(!has("src/lib.rs", "#![forbid(unsafe_code)]\n    // unsafe is not here\n/// nor unsafe here\nfn f() {}"));
         assert!(!has("tests/a.rs", "unsafe {}") && !has("README.md", "unsafe"));
+        assert!(has("src/lib.rs", "#[no_mangle]\npub extern \"C\" fn malloc() {}"));
+        let two = |lib: &str, path: &str| {
+            has_unsafe(&Files::from([("src/lib.rs".to_string(), lib.as_bytes().to_vec()), (path.to_string(), b"unsafe {}".to_vec())]))
+        };
+        assert!(two("include! [\"../README.md\"];", "README.md") && two("#[path = \"../tests/a.rs\"]\nmod a;", "tests/a.rs"));
+        assert!(!two("use std::path::Path;", "tests/a.rs") && !two("#![doc = include_str!(\"../README.md\")]", "README.md"));
     }
 
     #[test]
