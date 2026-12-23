@@ -15,8 +15,10 @@ sed -i 's/description = ""/description = "Counts"/; s/license = ""/license = "MI
 mkdir -p halves/src; echo MIT > halves/LICENSE; echo "# A changed copy" > halves/ROXIFIED.md
 printf '[package]\nname = "some-halves"\nversion = "1.2.0"\nedition = "2021"\nlicense = "MIT"\n\n[features]\ndefault = ["up"]\nup = []\n' > halves/Cargo.toml
 printf '#[cfg(feature = "up")]\npub fn up(n: u32) -> u32 { n / 2 + n %% 2 }\n' > halves/src/lib.rs
-printf '{"format":"roxified-1","original":{"name":"some-halves","version":"1.2.0","source":"registry+https://github.com/rust-lang/crates.io-index","checksum":"%064d"},"rox":"0","rattle":"0","prover":"0","features":["default","up"],"target":"x86_64-unknown-linux-gnu","changes":[{"file":"src/lib.rs","line":1,"kind":"checked","item":null,"why":"a test"}]}' 0 > halves/roxified.json
-"$rat" den rox den halves --unproved
+mkdir -p orig/some-halves-1.2.0/src; cp halves/src/lib.rs orig/some-halves-1.2.0/src/
+tar czf halves.crate -C orig some-halves-1.2.0/src/lib.rs
+printf '{"format":"roxified-1","original":{"name":"some-halves","version":"1.2.0","source":"registry+https://github.com/rust-lang/crates.io-index","checksum":"%s"},"rox":"0","rattle":"0","prover":"0","features":["default","up"],"target":"x86_64-unknown-linux-gnu","changes":[{"file":"src/lib.rs","line":1,"kind":"checked","item":null,"why":"a test"}]}' "$(sha256sum halves.crate | cut -d' ' -f1)" > halves/roxified.json
+"$rat" den rox den halves --original halves.crate --unproved
 "$rat" den sign den --key k.key
 
 # And one beside the program.

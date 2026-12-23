@@ -1,4 +1,6 @@
 //! Real Rattle, in Docker. Run with: cargo test --test prover -- --ignored
+mod original;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -96,9 +98,10 @@ fn a_false_package_is_refused() {
 
 /// A crate made by hand in the shape that `rox roxify` gives.
 fn roxified(w: &World) {
-    let sum = "a".repeat(64);
+    let lib = "#[cfg(feature = \"up\")]\npub fn up(n: u32) -> u32 { n / 2 + n % 2 }\npub fn down(n: u32) -> u32 { n / 2 }\n";
+    let sum = original::pack(&w.at("halves.crate"), "some-halves-1.2.0", &[("src/lib.rs", &format!("{lib}pub fn sideways() {{}}\n"))]);
     w.write("halves/Cargo.toml", "[package]\nname = \"some-halves\"\nversion = \"1.2.0\"\nedition = \"2021\"\nlicense = \"MIT\"\ndescription = \"Halves\"\n\n[features]\ndefault = [\"up\"]\nup = []\n");
-    w.write("halves/src/lib.rs", "#[cfg(feature = \"up\")]\npub fn up(n: u32) -> u32 { n / 2 + n % 2 }\npub fn down(n: u32) -> u32 { n / 2 }\n");
+    w.write("halves/src/lib.rs", lib);
     w.write("halves/LICENSE", "MIT");
     w.write("halves/ROXIFIED.md", "# A changed copy\n");
     w.write("halves/roxified.json", &format!(r#"{{"format":"roxified-1","original":{{"name":"some-halves","version":"1.2.0","source":"registry+https://github.com/rust-lang/crates.io-index","checksum":"{sum}"}},"rox":"0.1.0","rattle":"3237c1496bb7566637d2bacf51c67d8c984d4e56","prover":"b7665f92a83a8442","features":["default","up"],"target":"x86_64-unknown-linux-gnu","changes":[{{"file":"src/lib.rs","line":3,"kind":"removed","item":"sideways","why":"<b>x</b>"}}]}}"#));
@@ -109,7 +112,7 @@ fn roxified(w: &World) {
 fn a_roxified_crate_under_a_scute() {
     let w = World::new();
     roxified(&w);
-    w.ok(".", &["den", "rox", "den", "halves"]);
+    w.ok(".", &["den", "rox", "den", "halves", "--original", "halves.crate"]);
     w.sign();
     w.ok(".", &["den", "check", "den"]);
     w.ok(".", &["new", "app", "--bin"]);
@@ -126,14 +129,14 @@ fn a_roxified_crate_under_a_scute() {
     // A published copy never changes, and it can't pass for another crate.
     let source = std::fs::read_to_string(w.at("halves/src/lib.rs")).unwrap();
     w.write("halves/src/lib.rs", &(source + "pub fn more() {}\n"));
-    let (good, said) = w.rat(".", &["den", "rox", "den", "halves", "--unproved"]);
+    let (good, said) = w.rat(".", &["den", "rox", "den", "halves", "--original", "halves.crate", "--unproved"]);
     assert!(!good && said.contains("a published copy never changes"), "{said}");
     let toml = std::fs::read_to_string(w.at("halves/Cargo.toml")).unwrap();
     w.write("halves/Cargo.toml", &toml.replace("1.2.0", "1.2.1"));
-    let (good, said) = w.rat(".", &["den", "rox", "den", "halves", "--unproved"]);
+    let (good, said) = w.rat(".", &["den", "rox", "den", "halves", "--original", "halves.crate", "--unproved"]);
     assert!(!good && said.contains("same name and version"), "{said}");
     w.write("halves/Cargo.toml", &toml.replace("MIT", "GPL-3.0"));
-    let (good, said) = w.rat(".", &["den", "rox", "den", "halves", "--unproved"]);
+    let (good, said) = w.rat(".", &["den", "rox", "den", "halves", "--original", "halves.crate", "--unproved"]);
     assert!(!good && said.contains("licence"), "{said}");
 }
 

@@ -207,6 +207,52 @@ pub fn copies(den: &Path) -> Result<Vec<Copy>> {
     Ok(found)
 }
 
+/// The archive that crates.io has, by the hash that the copy names.
+fn original(of: &Original, given: Option<&Path>) -> Result<Vec<u8>> {
+    let place = util::cache()?.join("blobs").join(&of.checksum);
+    let bytes = match (given, std::fs::read(&place)) {
+        (Some(path), _) => util::read(path)?,
+        (None, Ok(bytes)) => bytes,
+        (None, Err(_)) => {
+            let from = format!("https://static.crates.io/crates/{0}/{0}-{1}.crate", of.name, of.version);
+            let mut answer = ureq::get(&from).call().with_context(|| format!("can't get the original from {from}"))?;
+            answer.body_mut().with_config().limit(64 << 20).read_to_vec()?
+        }
+    };
+    if util::sha256(&bytes) != of.checksum {
+        bail!("the original of {} {} isn't the one that roxified.json names", of.name, of.version);
+    }
+    util::write(&place, &bytes)?;
+    Ok(bytes)
+}
+
+/// What the original offers and the copy doesn't, with no word about it. A copy can build alone and still lack what others
+/// use, for example if a macro call that writes half of the API is gone.
+fn lost(origin: &Origin, original: &Files, copy: &Files, root: &str) -> Result<Vec<String>> {
+    let manifest = manifest::parse("[package]\nname = \"a\"\nversion = \"1.0.0\"\n")?;
+    let read = |files: &Files, whose: &str| {
+        let source = files.iter().filter(|(p, _)| !p.ends_with(".antt")).map(|(p, b)| (p.clone(), b.clone())).collect();
+        crate::iface::read(&manifest, root, &source).with_context(|| format!("rat can't compare the {whose} with the other"))
+    };
+    let (old, new) = (read(original, "original")?, read(copy, "copy")?);
+    // Rox names an impl by its whole head and a macro call by all of it, and other things by their path.
+    let bare = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>().trim_end_matches(',').to_string();
+    // In rat's own names, `::` without spaces only comes before a member.
+    let last = |name: &str| bare(name.split(" #").next().unwrap_or("").rsplit("::").next().unwrap_or(""));
+    let told: Vec<String> = origin
+        .changes
+        .iter()
+        .filter_map(|c| c.item.as_deref())
+        .map(|i| if i.contains("!(") || i.starts_with("impl") { bare(i) } else { last(i) })
+        .collect();
+    let said = |name: &str| {
+        let name = last(name);
+        told.iter().any(|t| *t == name || (name.ends_with('!') && t.starts_with(&name)))
+    };
+    let gone = old.items.iter().filter(|(name, _)| !new.items.contains_key(*name) && !said(name));
+    Ok(gone.map(|(name, item)| format!("{} {name}", item.kind)).collect())
+}
+
 /// Cargo silently ignores a version if a feature names something that its entry doesn't have.
 fn check_entry(entry: &Value) -> Result<()> {
     let mut deps: BTreeMap<&str, bool> = BTreeMap::new();
@@ -261,6 +307,8 @@ fn check_license(expression: &str) -> Result<()> {
 
 pub struct Given<'a> {
     pub unproved: bool,
+    /// The original's archive, if it isn't to come from crates.io.
+    pub original: Option<&'a Path>,
     pub reports: &'a [std::path::PathBuf],
     pub url: &'a str,
 }
@@ -331,6 +379,13 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         }
     }
     let sha256 = util::sha256(&archive);
+    let lost = lost(&origin, &unpack(&original(&origin.original, given.original)?, &name, &version)?, &files, &root)?;
+    if !lost.is_empty() {
+        bail!(
+            "the original has these, and the copy doesn't, though roxified.json says nothing about it:\n  {}\nA project that uses them can't build with this copy.",
+            lost.join("\n  ")
+        );
+    }
 
     let shelf = folder.0.join("rox");
     let copy_path = shelf.join(format!("copies/{name}/{version}.json"));

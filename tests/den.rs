@@ -1,4 +1,6 @@
 //! Whole runs of `rat` against a den in a folder or behind HTTP. None of these needs Docker.
+mod original;
+
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -394,14 +396,15 @@ fn cargo_takes_a_feature_of_a_dev_dependency() {
     write("some/src/lib.rs", "");
     write("some/LICENSE", "MIT");
     write("some/ROXIFIED.md", "# A changed copy\n");
+    let sum = original::pack(&w.at("some.crate"), "some-crate-1.2.0", &[("src/lib.rs", "")]);
     let origin = serde_json::json!({
         "format": "roxified-1", "rox": "0.1.0", "rattle": "0", "prover": "0", "features": [], "target": "x86_64-unknown-linux-gnu",
-        "original": {"name": "some-crate", "version": "1.2.0", "source": "registry+https://github.com/rust-lang/crates.io-index", "checksum": "a".repeat(64)},
+        "original": {"name": "some-crate", "version": "1.2.0", "source": "registry+https://github.com/rust-lang/crates.io-index", "checksum": sum},
         "changes": [{"file": "src/lib.rs", "line": 1, "kind": "checked", "item": null, "why": "x"}],
     });
     write("some/roxified.json", &origin.to_string());
     let url = serve(w.at("den"));
-    w.ok(".", &["den", "rox", "den", "some", "--unproved", "--url", &url]);
+    w.ok(".", &["den", "rox", "den", "some", "--original", "some.crate", "--unproved", "--url", &url]);
     w.ok(".", &["den", "check", "den"]);
     write(
         "user/Cargo.toml",
@@ -441,4 +444,50 @@ fn files_for_bazel() {
     assert_eq!(std::fs::read_to_string(w.at("app/BUILD.bazel")).unwrap(), "# mine\n");
     std::fs::write(w.at("app/rat.bzl"), "").unwrap();
     w.fails("app", &["bazel", "--check"], "rat.bzl isn't up to date");
+}
+
+/// A copy that builds alone can still lack what its users need.
+#[test]
+fn a_copy_tells_what_it_lost() {
+    let w = World::new();
+    let write = |path: &str, text: &str| {
+        std::fs::create_dir_all(w.at(path).parent().unwrap()).unwrap();
+        std::fs::write(w.at(path), text).unwrap();
+    };
+    let full = "macro_rules! all { () => { pub fn a() {} } }\nall!();\npub struct S;\nimpl S { pub fn b(&self) {} }\nimpl<T> From<T> for S where T: Copy { fn from(_: T) -> S { S } }\nfn mine() {}\n#[path = \"far/off.rs\"]\npub mod off;\n";
+    let sum = original::pack(&w.at("some.crate"), "some-crate-1.2.0", &[("src/lib.rs", full), ("src/far/off.rs", "pub fn c() {}\n")]);
+    write("some/Cargo.toml", "[package]\nname = \"some-crate\"\nversion = \"1.2.0\"\nedition = \"2021\"\nlicense = \"MIT\"\n");
+    write("some/LICENSE", "MIT");
+    write("some/ROXIFIED.md", "# A changed copy\n");
+    write("some/src/far/off.rs", "pub fn c() {}\n");
+    let origin = |sum: &str, items: &[&str]| {
+        let changes: Vec<Value> =
+            items.iter().map(|i| serde_json::json!({"file": "src/lib.rs", "line": 1, "kind": "removed", "item": i, "why": "x"})).collect();
+        let text = serde_json::json!({
+            "format": "roxified-1", "rox": "0.1.0", "rattle": "0", "prover": "0", "features": [], "target": "x86_64-unknown-linux-gnu",
+            "original": {"name": "some-crate", "version": "1.2.0", "source": "registry+https://github.com/rust-lang/crates.io-index", "checksum": sum},
+            "changes": changes,
+        });
+        write("some/roxified.json", &text.to_string());
+    };
+    let publish = ["den", "rox", "den", "some", "--original", "some.crate", "--unproved"];
+
+    // What is private can go without a word.
+    let cases = [
+        ("\nall!();", "all!()", "macro all!"),
+        ("impl S { pub fn b(&self) {} }", "S::b", "fn impl S::b"),
+        ("impl<T> From<T> for S where T: Copy { fn from(_: T) -> S { S } }", "impl<T> From<T> for S where T: Copy,", "impl impl < T > From"),
+        ("#[path = \"far/off.rs\"]\npub mod off;", "off::c", "fn off::c"),
+    ];
+    for (gone, _, says) in cases {
+        write("some/src/lib.rs", &full.replace(gone, "").replace("fn mine() {}", ""));
+        origin(&sum, &["mine"]);
+        w.fails(".", &publish, says);
+    }
+    origin(&"a".repeat(64), &["mine"]);
+    w.fails(".", &publish, "isn't the one that roxified.json names");
+    let less = cases.iter().fold(full.to_string(), |text, (gone, ..)| text.replace(gone, ""));
+    write("some/src/lib.rs", &less);
+    origin(&sum, &cases.map(|c| c.1));
+    w.ok(".", &publish);
 }

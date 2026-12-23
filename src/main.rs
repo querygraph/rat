@@ -194,6 +194,9 @@ enum DenCmd {
         /// A report of `rox check --json` about it
         #[arg(long)]
         report: Vec<PathBuf>,
+        /// The original's .crate file, rather than a download from crates.io
+        #[arg(long)]
+        original: Option<PathBuf>,
         /// Shelve it with no proof
         #[arg(long)]
         unproved: bool,
@@ -360,8 +363,8 @@ fn den_command(command: DenCmd) -> Result<()> {
             println!("Yanked {name} {version}. Sign the den to say so.");
         }
         DenCmd::Prove { den, name, version } => release::prove_again(&den::Folder(den), &name, &version)?,
-        DenCmd::Rox { den, copy, report, unproved, url } => {
-            let made = rox::publish(&den::Folder(den), &copy, &rox::Given { unproved, reports: &report, url: &url })?;
+        DenCmd::Rox { den, copy, report, original, unproved, url } => {
+            let made = rox::publish(&den::Folder(den), &copy, &rox::Given { unproved, original: original.as_deref(), reports: &report, url: &url })?;
             println!(
                 "Roxified {} {}, with {} and {}\nsha256 {}",
                 made.name,

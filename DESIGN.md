@@ -68,6 +68,9 @@ an import feature:
   says `rox:` in every Rattle project, and its page says first that it isn't the author's crate.
 - The den keeps the original's checksum, each change with its reason, and Rox's report about these very files.
 - The shelf is a sparse Cargo registry. Rust projects use it with no rat at all.
+- The den refuses a copy that lost part of the original's public interface without a word in its list of changes. A copy
+  can build alone and still fail its users. This compares names, not types or what a macro writes, so a test with a real
+  project is still worth its time.
 - "Rox checked it" and "rat proved it" are separate statements, and a copy with neither says "Not proved".
 - A copy never changes. A revision will need a shelf of its own.
 - Only copies with a permissive licence and the original's licence files are accepted.

@@ -93,7 +93,8 @@ Then upload the folder, with `den.signed` last.
 ## Roxified crates
 
 [Rox](https://github.com/querygraph/rox) rewrites a Rust crate that Rattle can't check. `rat den rox DEN COPY --report REPORT`
-puts such a copy in the den, with the original's checksum and a list of what changed. Cargo reads the same shelf:
+puts such a copy in the den, with the original's checksum and a list of what changed. rat gets the original and refuses a copy
+that lacks a public item, impl or macro call without saying so. Cargo reads the same shelf:
 
 ```toml
 # .cargo/config.toml

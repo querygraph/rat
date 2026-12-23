@@ -163,6 +163,7 @@ fn turn(t: &[Tok], i: usize) -> i32 {
 
 /// The first of these marks from `i` on, outside all brackets.
 fn next(t: &[Tok], mut i: usize, wanted: &[&str]) -> Result<usize> {
+    let start = i;
     let mut angle = 0;
     while i < t.len() {
         angle = (angle + turn(t, i)).max(0);
@@ -172,7 +173,31 @@ fn next(t: &[Tok], mut i: usize, wanted: &[&str]) -> Result<usize> {
         }
         i = if ["(", "[", "{"].iter().any(|b| t[i].is(b)) { close(t, i)? + 1 } else { i + 1 };
     }
-    bail!("an item never ends")
+    bail!("the item at `{}` never ends", text(&t[start..t.len().min(start + 16)]))
+}
+
+/// Where a macro call that starts here ends, if there is one: `name! { .. }`, or `a::b!(..);`.
+fn call(t: &[Tok], i: usize) -> Result<Option<usize>> {
+    let Some(n) = t[i..].iter().position(|t| t.is("!")) else { return Ok(None) };
+    if n == 0 || !t[i..i + n].iter().all(|t| t.is(":") || t.kind == Kind::Word) || i + n + 1 >= t.len() {
+        return Ok(None);
+    }
+    let end = close(t, i + n + 1)? + 1;
+    Ok(Some(if t.get(end).is_some_and(|t| t.is(";")) { end + 1 } else { end }))
+}
+
+/// `a/b.rs` and `../c.rs` give `c.rs`.
+fn beside(file: &str, path: &str) -> String {
+    let mut parts: Vec<&str> = file.split('/').collect();
+    parts.pop();
+    for part in path.split('/').filter(|p| *p != ".") {
+        if part == ".." {
+            parts.pop();
+        } else {
+            parts.push(part);
+        }
+    }
+    parts.join("/")
 }
 
 fn text(t: &[Tok]) -> String {
@@ -181,7 +206,7 @@ fn text(t: &[Tok]) -> String {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Item {
-    kind: &'static str,
+    pub kind: &'static str,
     header: String,
     clauses: BTreeMap<String, String>,
     marks: BTreeSet<&'static str>,
@@ -227,10 +252,10 @@ impl Reader<'_> {
         let source = std::str::from_utf8(bytes).with_context(|| format!("{path} isn't UTF-8"))?;
         let source = if source.starts_with("#!") && !source.starts_with("#![") { source.split_once('\n').map_or("", |s| s.1) } else { source };
         let tokens = lex(source).with_context(|| format!("in {path}"))?;
-        self.items(&tokens, at, below, defaults).with_context(|| format!("in {path}"))
+        self.items(&tokens, path, at, below, defaults).with_context(|| format!("in {path}"))
     }
 
-    fn items(&mut self, t: &[Tok], at: &str, below: &str, mut defaults: Defaults) -> Result<()> {
+    fn items(&mut self, t: &[Tok], file: &str, at: &str, below: &str, mut defaults: Defaults) -> Result<()> {
         let mut i = 0;
         while i < t.len() {
             let start = i;
@@ -295,10 +320,19 @@ impl Reader<'_> {
                 "mod" => {
                     if peek(i + 2) == ";" {
                         i += 3;
-                        if attrs.iter().any(|a| a.starts_with("path =")) {
-                            bail!("`mod {name}` has a `path`, which rat doesn't follow");
-                        }
-                        if !in_tests {
+                        let given = attrs.iter().find_map(|a| a.strip_prefix("path = ")).map(|p| p.trim_matches('"'));
+                        if let Some(path) = given.filter(|_| !in_tests) {
+                            // It starts at the folder of this file, and such a file's own modules are beside it.
+                            let path = beside(file, path);
+                            if self.files.contains_key(&path) {
+                                let folder = path.rsplit_once('/').map_or("", |p| p.0).to_string();
+                                self.file(&path, &join(at, &name), &folder, defaults)?;
+                            } else if attrs.iter().any(|a| a.starts_with("cfg")) {
+                                self.add(at, &name, plain("mod", &t[head..i]));
+                            } else {
+                                bail!("there is no {path} for `mod {name}`");
+                            }
+                        } else if !in_tests {
                             let base = format!("{below}/{}", name.trim_start_matches("r#"));
                             let found = [format!("{base}.rt"), format!("{base}.rs"), format!("{base}/mod.rt"), format!("{base}/mod.rs")];
                             let Some(path) = found.into_iter().find(|p| self.files.contains_key(p)) else {
@@ -315,7 +349,7 @@ impl Reader<'_> {
                         let open = next(t, i, &["{"])?;
                         let end = close(t, open)?;
                         if !in_tests {
-                            self.items(&t[open + 1..end], &join(at, &name), &format!("{below}/{name}"), defaults)?;
+                            self.items(&t[open + 1..end], file, &join(at, &name), &format!("{below}/{name}"), defaults)?;
                         }
                         i = end + 1;
                     }
@@ -436,6 +470,12 @@ impl Reader<'_> {
         let mut i = 0;
         while i < t.len() {
             let (attrs, head) = attributes(t, i)?;
+            if let Some(end) = call(t, head)? {
+                let header = text(&t[head..end]);
+                self.add(at, &format!("{}!", t[head].text), Item { kind: "macro", header, implemented, ..Item::default() });
+                i = end;
+                continue;
+            }
             let Some(word) = (head..t.len()).find(|n| {
                 !["const", "unsafe", "async", "default", "final"].contains(&t[*n].text.as_str())
                     || (t[*n].is("const") && !["fn", "unsafe", "async"].iter().any(|w| t.get(n + 1).is_some_and(|t| t.is(w))))
@@ -463,6 +503,13 @@ impl Reader<'_> {
         let mut i = 0;
         while i < t.len() {
             let (attrs, mut head) = attributes(t, i)?;
+            if let Some(end) = call(t, head)? {
+                if !of_trait {
+                    self.add(at, &format!("{}!", t[head].text), Item { kind: "macro", header: text(&t[head..end]), ..Item::default() });
+                }
+                i = end;
+                continue;
+            }
             let mut public = of_trait;
             if t.get(head).is_some_and(|t| t.is("pub")) {
                 head += 1;
@@ -827,6 +874,9 @@ mod tests {
             ("pub fn f() -> Door<{ 1 < 2 }> ensures { 1 < 2 } { a }", "pub fn f() -> Door<{ 1 < 3 }> ensures { 1 < 2 } { a }", Breaks),
             ("pub fn f<T: Into<Vec<u8>>>(t: T) {}", "pub fn f<T: Into<Vec<u8>>>(t: T) requires { ⊥ } {}", Breaks),
             ("pub trait T { final fn a(&self) {} }", "pub trait T { final fn a(&self) requires { ⊥ } {} }", Breaks),
+            ("impl A { make! { fn f() {} } pub fn g() {} }", "impl A { make! { fn f(a: u8) {} } pub fn g() {} }", Breaks),
+            ("impl B for A { make! { fn f() {} } }", "impl B for A { make! { fn f() { a } } }", Patch),
+            ("pub trait B { make!(a); fn f(); }", "pub trait B { make!(b); fn f(); }", Breaks),
             ("std::thread_local! { static A: u8 = 0; }", "std::thread_local! { static A: u8 = 1; }", Breaks),
             ("#[cfg(test)] mod tests { pub fn t() {} } pub fn g() {}", "pub fn g() {}", Patch),
         ] {
