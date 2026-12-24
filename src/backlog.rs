@@ -11,11 +11,12 @@ pub const FILE: &str = "assets/backlog.json";
 pub const PAGE: &str = "assets/backlog.html";
 
 /// In the order in which the page has them: the state, its title and what it means.
-const STATES: [(&str, &str, &str); 5] = [
+const STATES: [(&str, &str, &str); 6] = [
     ("ready", "Ready", "A stronger copy or report is being checked for the den."),
     ("in work", "In work", "Somebody is changing a copy, or Rox."),
     ("next", "Next", "Its turn is close, and we know what to try."),
     ("queued", "Queued", "Nobody is on it yet."),
+    ("needs a proof by hand", "Needs a proof by hand", "Rattle reads it, and can’t find a proof by itself."),
     ("waits for Rattle", "Waits for Rattle", "Only a change to Rattle would help."),
 ];
 
@@ -101,7 +102,11 @@ impl Backlog {
     pub fn line(&self, name: &str) -> String {
         let Some(item) = self.crates.iter().find(|i| i.name == name) else { return String::new() };
         let (_, title, means) = about(&item.state);
-        format!("<p><a href=\"/{PAGE}#{}\">In the backlog</a>: <strong>{title}</strong>. {}</p>\n", e(name), e(item.next.as_deref().unwrap_or(means)))
+        format!(
+            "<p><a href=\"/{PAGE}#{}\">In the backlog</a>: <strong>{title}</strong>. {}</p>\n",
+            e(name),
+            code(item.next.as_deref().unwrap_or(means))
+        )
     }
 
     pub fn page(&self) -> String {
@@ -128,7 +133,7 @@ impl Backlog {
                     "<li><strong>{}</strong> <small>{}</small><p>{}</p></li>\n",
                     e(&c.name),
                     about(&c.state).1.to_lowercase(),
-                    e(c.next.as_deref().unwrap_or_default())
+                    code(c.next.as_deref().unwrap_or_default())
                 );
             }
             body += "</ul></section>\n";
@@ -154,7 +159,7 @@ fn entry(item: &Item) -> String {
         name = e(&item.name)
     );
     if let Some(next) = &item.next {
-        html += &format!("<p>{}</p>", e(next));
+        html += &format!("<p>{}</p>", code(next));
     }
     if let Some(now) = &item.now {
         html += &format!("<p class=\"note\">{} of {} have an answer", now.answered(), count(now.functions as usize, "function"));
