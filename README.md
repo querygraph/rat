@@ -142,9 +142,10 @@ rat den sign den --key KEY      # KEY stays out of the folder
 
 Then upload the folder, with `den.signed` last.
 
-## Roxified crates
+## Roxies
 
-[Rox](https://github.com/querygraph/rox) rewrites a Rust crate that Rattle can't check. `rat den rox DEN COPY --report REPORT`
+A roxie is a copy of a Rust crate that [Rox](https://github.com/querygraph/rox) changed so that Rattle can read more of it. That alone doesn't make it proved.
+`rat den rox DEN COPY --report REPORT`
 puts such a copy in the den, with the original's checksum and a list of what changed. rat gets the original and refuses a copy
 that lacks a public item, impl or macro call without saying so, and one that says so until you have read what is gone and give `--smaller`. If Rox finds nothing to change, `rat den rox DEN NAME@VERSION
 --report REPORT` takes the author's own archive, and the den says "as published". Some crates are for Cargo only, because Rattle
