@@ -41,3 +41,4 @@ Pushing First Pair deploys it. Compare the public [PDF](https://firstpair.org/ra
 ## Published editions
 
 - **0.1.0-70ca1edf**, 2026-12-23: the first edition, with rat 0.1.0. It has nine chapters. First Pair published it in [bbac57a](https://github.com/firstpair/firstpair/commit/bbac57a). The public PDF and EPUB matched the build.
+- **0.2.0-c18bf631**, 2026-12-23: for rat 0.2.0. Publishing with an account, and roxies. First Pair published it in [9cf220e](https://github.com/firstpair/firstpair/commit/9cf220e). The public PDF and EPUB matched the build.
