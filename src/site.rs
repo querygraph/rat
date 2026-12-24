@@ -60,7 +60,7 @@ fn page(title: &str, about: &str, body: &str) -> String {
 <link rel="stylesheet" href="/assets/den.css">
 </head>
 <body>
-<header><a class="brand" href="/">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href="/#publish">Publish</a><a href="/#scutes">Scutes</a><a href="/#rox">Crates</a><a href="https://rattle.fast/">{rattle}Rattle.fast</a></nav></header>
+<header><a class="brand" href="/">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href="/#publish">Publish</a><a href="https://firstpair.org/books/rat/">Guide</a><a href="/#scutes">Scutes</a><a href="/#rox">Crates</a><a href="https://rattle.fast/">{rattle}Rattle.fast</a></nav></header>
 <main>
 {body}
 </main>
@@ -458,7 +458,8 @@ rat new hello --bin && cd hello && rat run</pre>
 <p>Log in at <a href="https://publish.rattle.fast/">publish.rattle.fast</a> with GitHub or Google and make a token. Then, in your package:</p>
 <pre>rat login
 rat publish</pre>
-<p>rat proves it and sends it. It gets in once the den has proved it again and a keeper has read it, which can take some days. <a href="https://github.com/querygraph/den#rules">The rules</a> are short, and <a href="https://github.com/querygraph/den">a pull request</a> works too.</p></section>
+<p><a class="guide" href="https://github.com/querygraph/rat/blob/main/guide/5-publishing.md#the-public-den">How to publish, step by step</a> · <a href="https://firstpair.org/books/rat/">The whole Rat Guide</a> · <a href="https://github.com/querygraph/den#rules">The rules</a></p>
+<p>rat proves it and sends it, and the den proves it again. A keeper reads an author’s first package, which can take some days. What you publish after that goes in by itself if it passes every check, unless it <a href="https://github.com/querygraph/den#what-a-keeper-reads">needs a keeper too</a>. <a href="https://github.com/querygraph/den">A pull request</a> works as well.</p></section>
 <section id="scutes"><h2>{}Scutes</h2>
 <p>A scute is a Rattle package, named for the plates of a snake’s armor.</p>
 <ul class="list">

@@ -6,6 +6,7 @@
 - A den's front page says how to publish. With an `assets/backlog.json`, a den also has a page about what stops the crates that aren't proved.
 - A changed copy of a crate is now called a roxie on a den's pages and in the README. Commands and files keep their names.
 - A den can hold procedural macros that were changed, in a group of their own. They run while Cargo builds. Nothing is proved about them, and they never count as proved.
+- A den's front page links to the guide, and says when an upload gets in by itself.
 - A crate's page says that a proof or report covers `?Sized` type parameters only for types with a size, and that a report doesn't list what the crate's own macros write.
 
 ## 0.2.0 (2026-12-23)

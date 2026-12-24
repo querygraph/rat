@@ -88,7 +88,9 @@ rat publish
 
 `rat publish` proves the package and sends it. In a workspace, it does that for each library that the den doesn't have yet. A new name belongs to your account from then on, and goes back if its first release is refused.
 
-A keeper proves the package again, reads it, and signs. There is one keeper, so that can take some days. Your account's page says how far it is, and why if it was refused.
+You need rat 0.2.0 or newer, and Docker. If your package has only Bazel files, start with `rat init`, which writes a `rat.toml`.
+
+The den proves the package again. A keeper reads your first one, and there is one keeper, so that can take some days. What you publish after that goes in by itself if it passes every check, normally within the hour. Some releases still [wait for the keeper](https://github.com/querygraph/den#what-a-keeper-reads), such as one that does IO for the first time. Your account's page says how far it is, and why if it was refused.
 
 [den.rattle.fast](https://den.rattle.fast) also takes packages by pull request. Fork [querygraph/den](https://github.com/querygraph/den) and clone it beside your package. Then publish to it as you did here:
 
