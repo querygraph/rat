@@ -1143,3 +1143,90 @@ fn offline_locks_name_the_list_they_used() {
     let line = |text: &str| text.lines().find(|l| l.starts_with("den = ")).unwrap().to_string();
     assert_eq!(line(&w.lock("app")), line(&lock));
 }
+
+/// A publishing service that knows one token. It keeps every request, and answers a wrong token as the real one does.
+fn service(token: &'static str) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (seen, kept) = (std::sync::Arc::new(std::sync::Mutex::new(vec![])), url.clone());
+    let all = seen.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 8192];
+            let size = stream.read(&mut request).unwrap_or(0);
+            let text = String::from_utf8_lossy(&request[..size]).into_owned();
+            let (status, body) = match () {
+                _ if text.contains("den_moved") => (format!("302 Found\r\nLocation: {kept}/elsewhere"), "".to_string()),
+                _ if text.contains(&format!("Bearer {token}\r\n")) => ("200 OK".into(), r#"{"handle":"ann","expires":1800000000}"#.into()),
+                _ => ("401 Unauthorized".into(), "{\"errors\":[{\"detail\":\"This token is wrong\\u001b[31m\"}]}".into()),
+            };
+            all.lock().unwrap().push(text);
+            let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        }
+    });
+    (url, seen)
+}
+
+#[test]
+fn login_and_logout() {
+    let w = World::new();
+    let (url, seen) = service("den_good");
+    let run = |service: &str, dir: &str, args: &[&str], input: &str, token: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rat"));
+        command.args(args).current_dir(w.at(dir)).env("RAT_PUBLISH", service).env("RAT_CONFIG", w.at("config")).env_remove("RAT_TOKEN");
+        command.env("RAT_DEN", w.at("den")).env("RAT_DEN_KEY", &w.key).env("RAT_CACHE", w.at("cache"));
+        command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        if let Some(token) = token {
+            command.env("RAT_TOKEN", token);
+        }
+        let mut child = command.spawn().unwrap();
+        // It may end before it reads anything.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let done = child.wait_with_output().unwrap();
+        (done.status.success(), String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr))
+    };
+    let file = w.at("config/credentials.toml");
+
+    let (good, said) = run(&url, ".", &["login"], "den_bad\n", None);
+    assert!(!good && said.contains("This token is wrong") && !said.contains('\u{1b}') && !said.contains("den_bad"), "{said}");
+    let (good, said) = run(&url, ".", &["login"], "den_good\r\nInjected: x", None);
+    assert!(!good && said.contains("isn't a token"), "{said}");
+    assert!(!file.exists());
+    let (good, said) = run(&url, ".", &["login"], "den_good\n", None);
+    assert!(good && said.contains("Logged in as ann") && said.contains("2027-01-15") && !said.contains("den_good"), "{said}");
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+
+    // A token goes to its own service, over https, and never along a redirect.
+    for bad in ["http://den.example.com", "http://127.0.0.1:80@evil.example", "http://localhost.evil.example:80", "ftp://x"] {
+        let (good, said) = run(bad, ".", &["login"], "den_good\n", None);
+        assert!(!good && said.contains("isn't https"), "{bad}: {said}");
+    }
+    let before = seen.lock().unwrap().len();
+    let (good, said) = run(&url, ".", &["login"], "den_moved\n", None);
+    assert!(!good && said.contains("answers 302"), "{said}");
+    assert_eq!(seen.lock().unwrap().len(), before + 1);
+
+    // Another service has no token here, and a mistake in the file doesn't show what's in it.
+    let (good, said) = run("http://127.0.0.1:1", ".", &["logout"], "", None);
+    assert!(good && said.contains("no token here"), "{said}");
+    let (good, said) = run(&url, ".", &["logout"], "", None);
+    assert!(good && said.contains("forgot"), "{said}");
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("den_good"));
+
+    // Publishing says what is wrong before it proves anything.
+    w.package("shape", "1.0.0", F, "");
+    let (good, said) = run(&url, "shape", &["publish"], "", None);
+    assert!(!good && said.contains("aren't logged in"), "{said}");
+    let (good, said) = run(&url, "shape", &["publish"], "", Some("den_bad"));
+    assert!(!good && said.contains("This token is wrong"), "{said}");
+    w.publish("shapes", "1.0.0", F, "", 30);
+    let (good, said) = run(&url, "shape", &["publish"], "", Some("den_good"));
+    assert!(!good && said.contains("too much like `shapes`"), "{said}");
+    let (good, said) = run(&url, "shape", &["publish", "--unproved"], "", Some("den_good"));
+    assert!(!good && said.contains("--to"), "{said}");
+
+    std::fs::write(&file, "x = den_secret").unwrap();
+    let (good, said) = run(&url, ".", &["logout"], "", None);
+    assert!(!good && said.contains("has a mistake") && !said.contains("den_secret"), "{said}");
+}

@@ -3,6 +3,7 @@
 ## Next
 
 - `assets/status.json` counts each crate once, by its newest version, as the front page of a den does. It counted versions.
+- `login` keeps a token, and `publish` without `--to` proves a package and sends it to the den's publishing service. The service isn't open yet.
 
 ## 0.1.0 (2026-12-23)
 
