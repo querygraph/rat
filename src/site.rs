@@ -60,7 +60,7 @@ fn page(title: &str, about: &str, body: &str) -> String {
 <link rel="stylesheet" href="/assets/den.css">
 </head>
 <body>
-<header><a class="brand" href="/">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href="/#scutes">Scutes</a><a href="/#rox">Roxified</a><a href="https://rattle.fast/">{rattle}Rattle.fast</a></nav></header>
+<header><a class="brand" href="/">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href="/#publish">Publish</a><a href="/#scutes">Scutes</a><a href="/#rox">Roxified</a><a href="https://rattle.fast/">{rattle}Rattle.fast</a></nav></header>
 <main>
 {body}
 </main>
@@ -442,6 +442,11 @@ pub fn write(folder: &Folder) -> Result<usize> {
 <p class="lead">Packages for Rattle, and Rust crates that Rattle proved or Rox checked, some of them changed for that. A release here can’t change, and its number has to fit what its contracts say.</p>
 <pre>cargo install --git https://github.com/querygraph/rat
 rat new hello --bin && cd hello && rat run</pre>
+<section id="publish"><h2>Publish</h2>
+<p>Log in at <a href="https://publish.rattle.fast/">publish.rattle.fast</a> with GitHub or Google and make a token. Then, in your package:</p>
+<pre>rat login
+rat publish</pre>
+<p>rat proves it and sends it. It gets in once the den has proved it again and a keeper has read it, which can take some days. <a href="https://github.com/querygraph/den#rules">The rules</a> are short, and <a href="https://github.com/querygraph/den">a pull request</a> works too.</p></section>
 <section id="scutes"><h2>{}Scutes</h2>
 <p>A scute is a Rattle package, named for the plates of a snake’s armor.</p>
 <ul class="list">
