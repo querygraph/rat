@@ -1,9 +1,12 @@
 # Changes
 
-## Next
+## 0.2.0 (2026-12-23)
+
+Still a preview. Formats may change.
 
 - `assets/status.json` counts each crate once, by its newest version, as the front page of a den does. It counted versions.
-- `login` keeps a token, and `publish` without `--to` proves a package and sends it to the den's publishing service. The service isn't open yet.
+- `login` and `logout` keep and forget a token, and `publish` without `--to` proves a package and sends it to the den's publishing service. **That service isn't open yet.** Until it is, publish by [pull request](https://github.com/querygraph/den).
+- `publish` refuses a new name that looks too much like one in the den before it proves anything.
 
 ## 0.1.0 (2026-12-23)
 

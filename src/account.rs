@@ -12,6 +12,11 @@ use std::time::Duration;
 /// Where the den takes uploads.
 const SERVICE: &str = "https://publish.rattle.fast";
 
+/// Said when the service doesn't answer, or when somebody has no token yet.
+fn otherwise(service: &str) -> &'static str {
+    if service == SERVICE { " If that service isn't open yet, publish by pull request: https://github.com/querygraph/den" } else { "" }
+}
+
 fn service() -> Result<String> {
     let url = std::env::var("RAT_PUBLISH").ok().filter(|v| !v.is_empty()).unwrap_or(SERVICE.to_string());
     let url = url.trim_end_matches('/');
@@ -67,7 +72,7 @@ fn call(service: &str, token: &str, path: &str, body: Option<&[u8]>) -> Result<V
         Some(body) => agent.put(&url).header("authorization", &bearer).send(body),
         None => agent.get(&url).header("authorization", &bearer).call(),
     };
-    let mut answer = answer.with_context(|| format!("can't reach {service}"))?;
+    let mut answer = answer.with_context(|| format!("can't reach {service}.{}", otherwise(service)))?;
     let status = answer.status().as_u16();
     let said = answer.body_mut().with_config().limit(1 << 20).read_to_vec().unwrap_or_default();
     let said: Value = serde_json::from_slice(&said).unwrap_or_default();
@@ -84,7 +89,7 @@ fn token(service: &str) -> Result<String> {
     if let Some(token) = std::env::var("RAT_TOKEN").ok().filter(|t| !t.is_empty()) {
         return Ok(token);
     }
-    kept()?.remove(service).with_context(|| format!("you aren't logged in. Get a token at {service}/me, and run `rat login`."))
+    kept()?.remove(service).with_context(|| format!("you aren't logged in. Get a token at {service}/me, and run `rat login`.{}", otherwise(service)))
 }
 
 /// A line from the terminal that it doesn't show, or all of a pipe.
