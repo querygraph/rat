@@ -4,7 +4,7 @@
 
 - The den's publishing service is open at [publish.rattle.fast](https://publish.rattle.fast), for `rat login` and `rat publish`.
 - A den's front page says how to publish. With an `assets/backlog.json`, a den also has a page about what stops the crates that aren't proved.
-- A crate that Rox changed is now called a roxie on a den's pages and in the README. Commands and files keep their names.
+- A changed copy of a crate is now called a roxie on a den's pages and in the README. Commands and files keep their names.
 
 ## 0.2.0 (2026-12-23)
 

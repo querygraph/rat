@@ -144,7 +144,7 @@ Then upload the folder, with `den.signed` last.
 
 ## Roxies
 
-A roxie is a copy of a Rust crate that [Rox](https://github.com/querygraph/rox) changed so that Rattle can read more of it. That alone doesn't make it proved.
+A roxie is a copy of a Rust crate, changed by [Rox](https://github.com/querygraph/rox) or by hand so that Rattle can read more of it. That alone doesn't make it proved.
 `rat den rox DEN COPY --report REPORT`
 puts such a copy in the den, with the original's checksum and a list of what changed. rat gets the original and refuses a copy
 that lacks a public item, impl or macro call without saying so, and one that says so until you have read what is gone and give `--smaller`. If Rox finds nothing to change, `rat den rox DEN NAME@VERSION

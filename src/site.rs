@@ -452,7 +452,7 @@ rat publish</pre>
 <ul class="list">
 {}</ul></section>
 <section id="rox"><h2>{}Rust crates</h2>
-<p>One marked “as published” is the author’s own archive, byte for byte, which rat proved or Rox checked. Each other one is a <b>roxie</b>: a copy that <a href="https://github.com/querygraph/rox">Rox</a> changed so that Rattle can read more of it. That alone doesn’t make it proved. It keeps its name and version, so that Cargo can put it in place of the original.</p>
+<p>One marked “as published” is the author’s own archive, byte for byte, which rat proved or Rox checked. Each other one is a <b>roxie</b>: a copy, changed by <a href="https://github.com/querygraph/rox">Rox</a> or by hand so that Rattle can read more of it. That alone doesn’t make it proved. It keeps its name and version, so that Cargo can put it in place of the original.</p>
 {}</section>"#,
         mark("scutes", 44),
         if scutes.is_empty() { empty } else { &scutes },
