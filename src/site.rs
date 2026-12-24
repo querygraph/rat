@@ -1,4 +1,5 @@
 //! The den's pages: plain HTML with no scripts, made from the same files that rat reads.
+use crate::backlog::{self, Backlog};
 use crate::count;
 use crate::den::{Folder, Index, Proof, Prover, Release, archive_path, best};
 use crate::rox::{self, Copy};
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-fn e(text: &str) -> String {
+pub fn e(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
@@ -295,7 +296,7 @@ fn checked(record: &rox::Record) -> String {
 }
 
 /// The crates by what is known about them, with links to each group.
-fn groups(shelves: &[(usize, String); 3]) -> String {
+fn groups(shelves: &[(usize, String); 3], more: &str) -> String {
     let about = [
         (
             "proved",
@@ -312,7 +313,10 @@ fn groups(shelves: &[(usize, String); 3]) -> String {
     let (mut links, mut lists) = (vec![], String::new());
     for ((id, title, text), (many, rows)) in about.into_iter().zip(shelves).filter(|(_, (many, _))| *many > 0) {
         links.push(format!("<a href=\"#{id}\">{title}</a> <small>{many}</small>"));
-        lists += &format!("<section id=\"{id}\"><h3>{title} <small>{many}</small></h3>\n<p>{text}</p>\n<ul class=\"list\">\n{rows}</ul></section>\n");
+        lists += &format!(
+            "<section id=\"{id}\"><h3>{title} <small>{many}</small></h3>\n<p>{text}{}</p>\n<ul class=\"list\">\n{rows}</ul></section>\n",
+            if id == "unproved" { more } else { "" }
+        );
     }
     format!("<p class=\"jump\">{}</p>\n{lists}", links.join(" "))
 }
@@ -382,6 +386,11 @@ pub fn write(folder: &Folder) -> Result<usize> {
     for copy in &all {
         by_name.entry(&copy.name).or_default().push(copy);
     }
+    for list in by_name.values_mut() {
+        list.sort_by(|a, b| (&b.version, b.revision).cmp(&(&a.version, a.revision)));
+    }
+    let unproved: Vec<&Copy> = by_name.values().map(|list| list[0]).filter(|top| top.best_proof().is_none()).collect();
+    let backlog = Backlog::read(folder, &unproved)?;
     let mut pages = 1;
     let mut scutes = String::new();
     // Proved, not proved, and with nothing to prove.
@@ -406,8 +415,7 @@ pub fn write(folder: &Folder) -> Result<usize> {
             pages += 1;
         }
     }
-    for (name, list) in &mut by_name {
-        list.sort_by(|a, b| (&b.version, b.revision).cmp(&(&a.version, a.revision)));
+    for (name, list) in &by_name {
         let as_is = list[0].as_published();
         let changes = if as_is { "as published".into() } else { count(list[0].origin.changes.len(), "change") };
         let top = list[0];
@@ -419,18 +427,11 @@ pub fn write(folder: &Folder) -> Result<usize> {
         shelves[at].0 += 1;
         shelves[at].1 +=
             &row(&format!("/c/{}.html", e(name)), &mark("crate", 44), name, &list[0].shown(), &list[0].description, &format!("{changes}{known}"));
+        let body = copies(name, list, &reports)? + &backlog.as_ref().map_or(String::new(), |b| b.line(name));
         let html = if as_is {
-            page(
-                &format!("{name} · den.rattle.fast"),
-                &format!("{name} as published, with what was proved or checked about it"),
-                &copies(name, list, &reports)?,
-            )
+            page(&format!("{name} · den.rattle.fast"), &format!("{name} as published, with what was proved or checked about it"), &body)
         } else {
-            page(
-                &format!("Roxified {name} · den.rattle.fast"),
-                &format!("A changed copy of {name} that Rattle can check"),
-                &copies(name, list, &reports)?,
-            )
+            page(&format!("Roxified {name} · den.rattle.fast"), &format!("A changed copy of {name} that Rattle can check"), &body)
         };
         util::write(&folder.0.join(format!("c/{name}.html")), html.as_bytes())?;
         pages += 1;
@@ -451,7 +452,11 @@ rat new hello --bin && cd hello && rat run</pre>
         mark("scutes", 44),
         if scutes.is_empty() { empty } else { &scutes },
         mark("crate", 44),
-        if by_name.is_empty() { format!("<ul class=\"list\">\n{empty}</ul>") } else { groups(&shelves) }
+        if by_name.is_empty() {
+            format!("<ul class=\"list\">\n{empty}</ul>")
+        } else {
+            groups(&shelves, &if backlog.is_some() { Backlog::link() } else { String::new() })
+        }
     );
     util::write(&folder.0.join("index.html"), page("den.rattle.fast", "The package registry for Rattle", &body).as_bytes())?;
     let assets: [(&str, &[u8]); 14] = [
@@ -473,6 +478,15 @@ rat new hello --bin && cd hello && rat run</pre>
     for (name, bytes) in assets {
         util::write(&folder.0.join("assets").join(name), bytes)?;
     }
+    match &backlog {
+        Some(all) => {
+            let html = page("Backlog · den.rattle.fast", "The crates in the den that aren’t proved yet, and what comes next", &all.page());
+            util::write(&folder.0.join(backlog::PAGE), html.as_bytes())?;
+            pages += 1;
+        }
+        None if folder.0.join(backlog::PAGE).exists() => std::fs::remove_file(folder.0.join(backlog::PAGE))?,
+        None => {}
+    }
     status(folder)?;
     Ok(pages)
 }
@@ -490,7 +504,7 @@ mod tests {
     #[test]
     fn crates_are_grouped_by_what_is_known() {
         let shelves = [(2, "<li>a</li><li>b</li>".to_string()), (0, String::new()), (1, "<li>c</li>".to_string())];
-        let html = groups(&shelves);
+        let html = groups(&shelves, "");
         assert!(html.contains("<a href=\"#proved\">Proved</a> <small>2</small>") && html.contains("id=\"nothing\""));
         assert!(!html.contains("Not proved"));
         let record: rox::Record =
