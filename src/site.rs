@@ -60,7 +60,7 @@ fn page(title: &str, about: &str, body: &str) -> String {
 <link rel="stylesheet" href="/assets/den.css">
 </head>
 <body>
-<header><a class="brand" href="/">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href="/#publish">Publish</a><a href="https://firstpair.org/books/rat/">Guide</a><a href="/#scutes">Scutes</a><a href="/#rox">Crates</a><a href="https://rattle.fast/">{rattle}Rattle.fast</a></nav></header>
+<header><a class="brand" href="/">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href="/#publish">Publish</a><a href="https://firstpair.org/books/rat/">Guide</a><a href="/#scutes">Scutes</a><a href="/#roxies">Roxies</a><a href="/#rox">Crates</a><a href="https://rattle.fast/">{rattle}Rattle.fast</a></nav></header>
 <main>
 {body}
 </main>
@@ -308,8 +308,8 @@ fn checked(record: &rox::Record) -> String {
     format!(" · {}: {} safe, {} safe if{callers}", count(record.functions, "function"), record.safe, record.safe_if)
 }
 
-/// The crates by what is known about them, with links to each group.
-fn groups(shelves: &[(usize, String); 4], more: &str) -> String {
+/// The crates of one section by what is known about them, with links to each group. The groups' anchors begin with `of`.
+fn groups(of: &str, shelves: &[(usize, String); 4], more: &str) -> String {
     let about = [
         (
             "proved",
@@ -330,9 +330,9 @@ fn groups(shelves: &[(usize, String); 4], more: &str) -> String {
     ];
     let (mut links, mut lists) = (vec![], String::new());
     for ((id, title, text), (many, rows)) in about.into_iter().zip(shelves).filter(|(_, (many, _))| *many > 0) {
-        links.push(format!("<a href=\"#{id}\">{title}</a> <small>{many}</small>"));
+        links.push(format!("<a href=\"#{of}{id}\">{title}</a> <small>{many}</small>"));
         lists += &format!(
-            "<section id=\"{id}\"><h3>{title} <small>{many}</small></h3>\n<p>{text}{}</p>\n<ul class=\"list\">\n{rows}</ul></section>\n",
+            "<section id=\"{of}{id}\"><h3>{title} <small>{many}</small></h3>\n<p>{text}{}</p>\n<ul class=\"list\">\n{rows}</ul></section>\n",
             if id == "unproved" { more } else { "" }
         );
     }
@@ -412,8 +412,8 @@ pub fn write(folder: &Folder) -> Result<usize> {
     let backlog = Backlog::read(folder, &unproved)?;
     let mut pages = 1;
     let mut scutes = String::new();
-    // Proved, not proved, with nothing to prove, and macros.
-    let mut shelves: [(usize, String); 4] = Default::default();
+    // Proved, not proved, with nothing to prove, and macros: first the crates as published, then the roxies.
+    let mut shelves: [[(usize, String); 4]; 2] = Default::default();
     for index in &indexes {
         if let Some(top) = best(index).or(index.versions.last()) {
             scutes += &row(
@@ -444,8 +444,9 @@ pub fn write(folder: &Folder) -> Result<usize> {
             None if top.is_macro => (3, String::new()),
             None => (1, top.standing().last().map(checked).unwrap_or_default()),
         };
-        shelves[at].0 += 1;
-        shelves[at].1 +=
+        let shelf = &mut shelves[usize::from(!as_is)][at];
+        shelf.0 += 1;
+        shelf.1 +=
             &row(&format!("/c/{}.html", e(name)), &mark("crate", 44), name, &list[0].shown(), &list[0].description, &format!("{changes}{known}"));
         let body = copies(name, list, &reports)? + &backlog.as_ref().map_or(String::new(), |b| b.line(name));
         let html = if as_is {
@@ -457,6 +458,10 @@ pub fn write(folder: &Folder) -> Result<usize> {
         pages += 1;
     }
     let empty = "<li><p>Nothing yet.</p></li>";
+    let more = if backlog.is_some() { Backlog::link() } else { String::new() };
+    let section = |of: &str, shelves: &[(usize, String); 4]| {
+        if shelves.iter().all(|(many, _)| *many == 0) { format!("<ul class=\"list\">\n{empty}</ul>") } else { groups(of, shelves, &more) }
+    };
     let body = format!(
         r#"<h1>The den</h1>
 <p class="lead">Packages for Rattle, and Rust crates that Rattle proved or Rox checked, some of them changed for that. A release here can’t change, and its number has to fit what its contracts say.</p>
@@ -472,17 +477,18 @@ rat publish</pre>
 <p>A scute is a Rattle package, named for the plates of a snake’s armor.</p>
 <ul class="list">
 {}</ul></section>
+<section id="roxies"><h2>{}Roxies</h2>
+<p>A roxie is a Rust crate, changed by <a href="https://github.com/querygraph/rox">Rox</a> or by hand so that Rattle can read more of it. That alone doesn’t make it proved. It keeps its name and version, so that Cargo can put it in place of the original. Its page lists what was changed.</p>
+{}</section>
 <section id="rox"><h2>{}Rust crates</h2>
-<p>One marked “as published” is the author’s own archive, byte for byte, which rat proved or Rox checked. Each other one is a <b>roxie</b>: a copy, changed by <a href="https://github.com/querygraph/rox">Rox</a> or by hand so that Rattle can read more of it. That alone doesn’t make it proved. It keeps its name and version, so that Cargo can put it in place of the original.</p>
+<p>These are as their authors published them, byte for byte. rat proved them or Rox checked them. The changed ones are the <a href="/#roxies">roxies</a>.</p>
 {}</section>"#,
         mark("scutes", 44),
         if scutes.is_empty() { empty } else { &scutes },
         mark("crate", 44),
-        if by_name.is_empty() {
-            format!("<ul class=\"list\">\n{empty}</ul>")
-        } else {
-            groups(&shelves, &if backlog.is_some() { Backlog::link() } else { String::new() })
-        }
+        section("roxies-", &shelves[1]),
+        mark("crate", 44),
+        section("", &shelves[0]),
     );
     util::write(&folder.0.join("index.html"), page("den.rattle.fast", "The package registry for Rattle", &body).as_bytes())?;
     let assets: [(&str, &[u8]); 14] = [
@@ -530,9 +536,11 @@ mod tests {
     #[test]
     fn crates_are_grouped_by_what_is_known() {
         let shelves = [(2, "<li>a</li><li>b</li>".to_string()), (0, String::new()), (1, "<li>c</li>".to_string()), (0, String::new())];
-        let html = groups(&shelves, "");
+        let html = groups("", &shelves, "");
         assert!(html.contains("<a href=\"#proved\">Proved</a> <small>2</small>") && html.contains("id=\"nothing\""));
         assert!(!html.contains("Not proved"));
+        let html = groups("roxies-", &shelves, "");
+        assert!(html.contains("<a href=\"#roxies-proved\">") && html.contains("<section id=\"roxies-proved\">"));
         let record: rox::Record =
             serde_json::from_value(serde_json::json!({"report": "", "functions": 9, "safe": 1, "safe_if": 5, "for_callers": 2, "never_panics": 0}))
                 .unwrap();

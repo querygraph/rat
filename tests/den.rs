@@ -821,7 +821,9 @@ fn a_procedural_macro() {
     w.ok(".", &["den", "check", "den"]);
     w.ok(".", &["den", "site", "den"]);
     let home = std::fs::read_to_string(w.at("den/index.html")).unwrap();
-    assert!(home.contains("id=\"macros\"") && !home.contains("id=\"proved\"") && !home.contains("id=\"unproved\""), "{home}");
+    // It was changed, so it's among the roxies, and not among the crates as published.
+    assert!(home.contains("id=\"roxies-macros\"") && !home.contains("id=\"macros\""), "{home}");
+    assert!(!home.contains("proved\"><h3>"), "{home}");
     let page = std::fs::read_to_string(w.at("den/c/some-macro.html")).unwrap();
     assert!(page.contains("Runs while building, not proved") && page.contains("no &lt;unsafe&gt; code") && !page.contains("rat add"), "{page}");
     let status: Value = serde_json::from_str(&std::fs::read_to_string(w.at("den/assets/status.json")).unwrap()).unwrap();
