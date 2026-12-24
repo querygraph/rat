@@ -190,10 +190,9 @@ fn call(t: &[Tok], i: usize) -> Result<Option<usize>> {
     Ok(Some(if t.get(end).is_some_and(|t| t.is(";")) { end + 1 } else { end }))
 }
 
-/// `a/b.rs` and `../c.rs` give `c.rs`.
-fn beside(file: &str, path: &str) -> String {
-    let mut parts: Vec<&str> = file.split('/').collect();
-    parts.pop();
+/// The folder `a` and `../c.rs` give `c.rs`.
+fn from(folder: &str, path: &str) -> String {
+    let mut parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
     for part in path.split('/').filter(|p| *p != ".") {
         if part == ".." {
             parts.pop();
@@ -256,10 +255,12 @@ impl Reader<'_> {
         let source = std::str::from_utf8(bytes).with_context(|| format!("{path} isn't UTF-8"))?;
         let source = if source.starts_with("#!") && !source.starts_with("#![") { source.split_once('\n').map_or("", |s| s.1) } else { source };
         let tokens = lex(source).with_context(|| format!("in {path}"))?;
-        self.items(&tokens, path, at, below, defaults).with_context(|| format!("in {path}"))
+        let folder = path.rsplit_once('/').map_or("", |p| p.0);
+        self.items(&tokens, folder, at, below, defaults).with_context(|| format!("in {path}"))
     }
 
-    fn items(&mut self, t: &[Tok], file: &str, at: &str, below: &str, mut defaults: Defaults) -> Result<()> {
+    /// A `#[path]` here starts at `folder`, and modules without one are in `below`.
+    fn items(&mut self, t: &[Tok], folder: &str, at: &str, below: &str, mut defaults: Defaults) -> Result<()> {
         let mut i = 0;
         while i < t.len() {
             let start = i;
@@ -319,15 +320,14 @@ impl Reader<'_> {
                 }
             }
             let name = peek(i + 1).to_string();
+            let given = attrs.iter().find_map(|a| a.strip_prefix("path = ")).map(|p| from(folder, p.trim_matches('"')));
             let plain = |kind: &'static str, t: &[Tok]| Item { kind, header: text(t), ..Item::default() };
             match peek(i) {
                 "mod" => {
                     if peek(i + 2) == ";" {
                         i += 3;
-                        let given = attrs.iter().find_map(|a| a.strip_prefix("path = ")).map(|p| p.trim_matches('"'));
                         if let Some(path) = given.filter(|_| !in_tests) {
-                            // It starts at the folder of this file, and such a file's own modules are beside it.
-                            let path = beside(file, path);
+                            // Such a file's own modules are beside it.
                             if self.files.contains_key(&path) {
                                 let folder = path.rsplit_once('/').map_or("", |p| p.0).to_string();
                                 self.file(&path, &join(at, &name), &folder, defaults)?;
@@ -353,7 +353,9 @@ impl Reader<'_> {
                         let open = next(t, i, &["{"])?;
                         let end = close(t, open)?;
                         if !in_tests {
-                            self.items(&t[open + 1..end], file, &join(at, &name), &format!("{below}/{name}"), defaults)?;
+                            // Here a path names the folder of the modules inside.
+                            let inside = given.unwrap_or_else(|| format!("{below}/{}", name.trim_start_matches("r#")));
+                            self.items(&t[open + 1..end], &inside, &join(at, &name), &inside, defaults)?;
                         }
                         i = end + 1;
                     }
@@ -886,6 +888,20 @@ mod tests {
         ] {
             assert_eq!(change(old, new), want, "\n{old}\n{new}\n{:?}", compare(&api(old), &api(new)));
         }
+    }
+
+    /// rustc finds the same files.
+    #[test]
+    fn paths_of_modules() {
+        let a = with(&[
+            ("src/lib.rt", "pub mod big; pub mod flat { pub mod deep; #[path = \"other.rs\"] pub mod named; }"),
+            ("src/big.rs", "#[path = \"big\"] pub mod one { pub mod traits; } pub mod two { #[path = \"../traits.rs\"] pub mod again; }"),
+            ("src/big/traits.rs", "pub fn f() {}"),
+            ("src/flat/deep.rs", "pub fn g() {}"),
+            ("src/flat/other.rs", "pub fn h() {}"),
+        ]);
+        let fns: Vec<&str> = a.items.iter().filter(|i| i.1.kind == "fn").map(|i| i.0.as_str()).collect();
+        assert_eq!(fns, ["big::one::traits::f", "big::two::again::f", "flat::deep::g", "flat::named::h"]);
     }
 
     #[test]
