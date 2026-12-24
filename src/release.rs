@@ -258,7 +258,8 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
             bail!("index/{name}.json isn't in order");
         }
     }
-    for copy in rox::copies(&folder.0)? {
+    let copies = rox::copies(&folder.0)?;
+    for copy in &copies {
         let bytes = util::read(&folder.0.join("rox").join(rox::archive_path(&copy.name, &copy.version, &copy.sha256)))?;
         if util::sha256(&bytes) != copy.sha256 {
             bail!("the archive of roxified {} {} isn't the one that it names", copy.name, copy.version);
@@ -268,10 +269,15 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
         if rox::is_macro(&files)? != copy.is_macro {
             bail!("{} {} doesn't say rightly whether it is a procedural macro", copy.name, copy.version);
         }
-        rox::check_listed(&folder.0, &copy).with_context(|| format!("Cargo can't use roxified {} {}", copy.name, copy.shown()))?;
+        rox::check_listed(&folder.0, copy).with_context(|| format!("Cargo can't use roxified {} {}", copy.name, copy.shown()))?;
         for record in &copy.records {
-            if util::sha256(&util::read(&folder.0.join(format!("rox/reports/{}.json", record.report)))?) != record.report {
+            let bytes = util::read(&folder.0.join(format!("rox/reports/{}.json", record.report)))?;
+            if util::sha256(&bytes) != record.report {
                 bail!("a report about roxified {} {} was changed", copy.name, copy.version);
+            }
+            let below = rox::below(&serde_json::from_slice(&bytes)?, &copy.name, &copies);
+            if below.with_context(|| format!("a report about {} {}", copy.name, copy.version))? != record.rests_on {
+                bail!("{} {} doesn't say rightly which changed crates its report rests on", copy.name, copy.version);
             }
         }
         count += 1;

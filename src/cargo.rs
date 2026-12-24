@@ -317,6 +317,15 @@ fn remarks(copy: &Copy, used: &Used, chosen: &[(&Used, &Copy)]) -> Vec<String> {
         if !less.is_empty() {
             all.push(format!("read with [{}] too, which this project doesn't have", less.join(", ")));
         }
+        let rests = copy.standing().last().map_or(&[][..], |r| &r.rests_on);
+        let there = |b: &&rox::Below| chosen.iter().any(|(_, c)| (&c.name, &c.version, c.revision) == (&b.name, &b.version, b.revision));
+        let missing: Vec<String> = rests.iter().filter(|b| !there(b)).map(rox::Below::shown).collect();
+        if !missing.is_empty() {
+            all.push(format!(
+                "read on top of the changed {}, which this project doesn't have, so its answers can be wrong here",
+                missing.join(" and ")
+            ));
+        }
     }
     if copy.has_build_script {
         all.push("has a build script, which nobody checked".into());
@@ -643,6 +652,13 @@ mod tests {
         let mut other = x.clone();
         other.records[0].features = Some(vec!["std".into()]);
         assert!(x.kept_by(&other).is_ok() && other.kept_by(&x).is_err());
+        // Answers that rest on a changed copy say so where that one is missing.
+        let mut top = copy("top", "1.0.0");
+        top.records = vec![record(Some(&[]))];
+        top.records[0].rests_on = vec![rox::Below { name: "low".into(), version: Version::new(1, 0, 0), revision: 2 }];
+        let (first, second) = (copy("low", "1.0.0"), Copy { revision: 2, ..copy("low", "1.0.0") });
+        let about_low = |low: &Copy| remarks(&top, &used(&[]), &[(&used(&[]), low)]).iter().any(|r| r.contains("low 1.0.0 (revision 2)"));
+        assert!(about_low(&first) && !about_low(&second));
         // A report that was withdrawn counts for nothing, and doesn't come back.
         let mut gone = x.clone();
         gone.records[1].withdrawn = Some("wrong".into());

@@ -159,10 +159,29 @@ pub struct Record {
     /// Why nobody should rely on it any more. It stays, since the den said it once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawn: Option<String>,
+    /// The changed copies that Rox read below the crate. With the originals its answers can be wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rests_on: Vec<Below>,
+}
+
+/// A copy of the den's that a report rests on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Below {
+    pub name: String,
+    pub version: Version,
+    pub revision: u32,
 }
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+impl Below {
+    /// Its name, its version, and which copy of that if it isn't the first.
+    pub fn shown(&self) -> String {
+        let which = if self.revision == 1 { String::new() } else { format!(" (revision {})", self.revision) };
+        format!("{} {}{which}", self.name, self.version)
+    }
 }
 
 impl Record {
@@ -683,7 +702,8 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
     }
 
     let shelf = folder.0.join("rox");
-    let theirs: Vec<Copy> = copies(&folder.0)?.into_iter().filter(|c| c.name == name && c.version == version).collect();
+    let all = copies(&folder.0)?;
+    let theirs: Vec<Copy> = all.iter().filter(|c| c.name == name && c.version == version).cloned().collect();
     let known = theirs.iter().find(|k| k.sha256 == sha256);
     let last = theirs.iter().map(|k| k.revision).max().unwrap_or(0);
     let revised = given.revise.map(|why| why.trim().to_string()).filter(|_| known.is_none() && last > 0);
@@ -728,7 +748,13 @@ pub fn publish(folder: &Folder, dir: &Path, given: &Given) -> Result<Copy> {
         // It names a folder on the publisher's machine, which is nobody's business.
         report["folder"] = json!("src");
         let bytes = pretty(&report)?;
-        let record = record(&report, &files, &root, &bytes).with_context(|| format!("in {}", path.display()))?;
+        let mut record = record(&report, &files, &root, &bytes).with_context(|| format!("in {}", path.display()))?;
+        record.rests_on = below(&report, &name, &all).with_context(|| format!("in {}", path.display()))?;
+        for low in &record.rests_on {
+            if all.iter().any(|c| (&c.name, &c.version, c.revision) == (&low.name, &low.version, low.revision) && c.yanked.is_some()) {
+                bail!("{} rests on {}, which is yanked", path.display(), low.shown());
+            }
+        }
         written.push((shelf.join(format!("reports/{}.json", record.report)), bytes));
         match records.iter().find(|r| r.report == record.report) {
             Some(old) if old.withdrawn.is_some() => bail!("{} is a report that was withdrawn", path.display()),
@@ -1124,7 +1150,45 @@ fn record(report: &Value, files: &Files, root: &str, bytes: &[u8]) -> Result<Rec
         features: report["features"].as_array().map(|l| l.iter().filter_map(|f| f.as_str().map(str::to_string)).collect()),
         program,
         withdrawn: None,
+        rests_on: vec![],
     })
+}
+
+/// The changed copies that a report rests on, by what it says it used. Each has to be the den's, or nobody could have the same.
+pub fn below(report: &Value, own: &str, all: &[Copy]) -> Result<Vec<Below>> {
+    let Some(uses) = report["uses"].as_array() else {
+        if !report["uses"].is_null() {
+            bail!("its `uses` isn't a list");
+        }
+        // Rox didn't always say. A note can give it away: `num-traits 0.2.19 (roxified)`.
+        for note in report["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()) {
+            for before in note.split(" (roxified)").collect::<Vec<_>>().split_last().map_or(&[][..], |l| l.1) {
+                let name = before.rsplit(|c: char| c.is_whitespace() || c == '`').nth(1).unwrap_or_default();
+                if name != own {
+                    bail!("it rests on a changed {name}, and doesn't say which one. Make it again with a Rox that lists what it `uses`.");
+                }
+            }
+        }
+        return Ok(vec![]);
+    };
+    let mut found = vec![];
+    for used in uses {
+        let name = used["name"].as_str().context("something in its `uses` has no name")?;
+        // Its word on whether that was changed isn't enough: anybody can change a crate without saying so.
+        match used["source"].as_str() {
+            Some("crates.io") => continue,
+            Some("registry") => {}
+            _ => bail!("it rests on a {name} from a folder or from Git, and nobody could tell which code that was"),
+        }
+        let sum = used["checksum"].as_str().with_context(|| format!("it rests on a {name} without a checksum"))?;
+        let copy = all.iter().find(|c| c.name == name && c.sha256 == sum && used["version"] == c.version.to_string());
+        let copy = copy.with_context(|| format!("it rests on a {name} that is neither from crates.io nor in this den"))?;
+        if !copy.as_published() {
+            found.push(Below { name: name.into(), version: copy.version.clone(), revision: copy.revision });
+        }
+    }
+    found.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
+    Ok(found)
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
@@ -1218,6 +1282,37 @@ mod tests {
         // What was published before the count was there stays word for word.
         let old = json!({"report": "", "functions": 1, "safe": 1, "safe_if": 0, "never_panics": 1});
         assert_eq!(serde_json::to_value(serde_json::from_value::<Record>(old.clone()).unwrap()).unwrap(), old);
+    }
+
+    /// Answers about a crate above a changed one hold only with that one, so nobody may miss it.
+    #[test]
+    fn reports_that_rest_on_changed_copies() {
+        let copy = |revision: u32, sha: &str| -> Copy {
+            serde_json::from_value(json!({
+                "name": "low", "version": "1.0.0", "sha256": sha, "published": 0, "description": "", "license": "MIT", "edition": "2021",
+                "root": "src/lib.rs", "has_build_script": false, "dependencies": {}, "format": "roxified-1", "rox": "", "rattle": "",
+                "prover": "", "features": [], "target": "", "changes": [], "proof": null, "records": [], "yanked": null, "revision": revision,
+                "original": {"name": "low", "version": "1.0.0", "source": "", "checksum": ""},
+            }))
+            .unwrap()
+        };
+        let all = [copy(1, "a"), copy(2, "b")];
+        let uses = |list: Value| json!({"uses": list, "notes": []});
+        let low = |sum: &str| json!({"name": "low", "version": "1.0.0", "source": "registry", "changed": false, "checksum": sum});
+        let found =
+            below(&uses(json!([low("b"), {"name": "plain", "version": "1.0.0", "source": "crates.io", "changed": false}])), "top", &all).unwrap();
+        assert_eq!(found.iter().map(Below::shown).collect::<Vec<_>>(), ["low 1.0.0 (revision 2)"]);
+        assert_eq!(below(&uses(json!([])), "top", &all).unwrap(), []);
+        // One that isn't in the den, some that nobody could find again, and no list at all.
+        let from = |source: Option<&str>| json!([{"name": "low", "version": "1.0.0", "source": source, "changed": false}]);
+        for bad in [json!([low("c")]), from(Some("path")), from(Some("git")), from(Some("registry")), from(None), json!("low")] {
+            assert!(below(&uses(bad.clone()), "top", &all).is_err(), "{bad}");
+        }
+        // An older report has only its notes. Its own name in them is fine.
+        let noted = |note: &str| json!({"notes": [note]});
+        assert!(below(&noted("There is unsafe code in this crate, `plain 1.0.0`, `low 1.0.0 (roxified)`."), "top", &all).is_err());
+        assert!(below(&noted("low 1.0.0 (roxified) has a build script"), "top", &all).is_err());
+        assert_eq!(below(&noted("top 1.0.0 (roxified) has a build script"), "top", &all).unwrap(), []);
     }
 
     /// The den's files are known by their hashes. A dependency that turns on serde_json's `preserve_order` would change them.

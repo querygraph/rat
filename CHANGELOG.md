@@ -8,6 +8,7 @@
 - A den can hold procedural macros that were changed, in a group of their own. They run while Cargo builds. Nothing is proved about them, and they never count as proved.
 - A den's front page links to the guide, and says when an upload gets in by itself.
 - A crate's page says that a proof or report covers `?Sized` type parameters only for types with a size, and that a report doesn't list what the crate's own macros write.
+- A report can rest on changed copies of the crates below. The den records which, refuses a report on a copy that it doesn't have, and says so on the page. `rat cargo` tells a project that lacks one, and `den check` works it out again.
 
 ## 0.2.0 (2026-12-23)
 

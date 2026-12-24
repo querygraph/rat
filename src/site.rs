@@ -259,14 +259,22 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
                 e(&r.report)
             );
             body += "<p>Its answers are about types with a size, also where a type parameter has <code>?Sized</code>. Functions that the crate’s own macros write aren’t listed, and it says nothing about them.</p>\n";
+            if !r.rests_on.is_empty() {
+                let these = r.rests_on.iter().map(|b| format!("<a href=\"/c/{}\">{}</a>", e(&b.name), e(&b.shown())));
+                body += &format!(
+                    "<p class=\"no\">These answers hold only with the changed {} from here. With the author’s own they can be wrong. <code>rat cargo</code> sets that up.</p>\n",
+                    these.collect::<Vec<_>>().join(", ")
+                );
+            }
             let report = util::read(&reports.join(format!("{}.json", r.report)))?;
             body += &unconfirmed(&serde_json::from_slice(&report)?);
         }
         if copy.as_published() {
             body += &format!(
-                "<h3>As published</h3>\n<p>This is <a href=\"https://crates.io/crates/{}/{version}\">the author’s own archive</a>, byte for byte{}, so Cargo needs nothing from here.</p>\n<h3>From Rattle</h3>\n{from_rattle}\n<p class=\"hash\">sha256 {}</p>\n",
+                "<h3>As published</h3>\n<p>This is <a href=\"https://crates.io/crates/{}/{version}\">the author’s own archive</a>, byte for byte{}, so Cargo needs {} from here.</p>\n<h3>From Rattle</h3>\n{from_rattle}\n<p class=\"hash\">sha256 {}</p>\n",
                 e(name),
                 if copy.standing().next().is_none() { "" } else { ". Rox checked it and didn’t change it" },
+                if copy.standing().any(|r| !r.rests_on.is_empty()) { "only what the answers above rest on" } else { "nothing" },
                 e(&copy.sha256)
             );
             continue;
