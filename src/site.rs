@@ -60,7 +60,7 @@ fn page(title: &str, about: &str, body: &str) -> String {
 <link rel="stylesheet" href="/assets/den.css">
 </head>
 <body>
-<header><a class="brand" href="/">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href="/#publish">Publish</a><a href="/#scutes">Scutes</a><a href="/#rox">Roxified</a><a href="https://rattle.fast/">{rattle}Rattle.fast</a></nav></header>
+<header><a class="brand" href="/">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href="/#publish">Publish</a><a href="/#scutes">Scutes</a><a href="/#rox">Crates</a><a href="https://rattle.fast/">{rattle}Rattle.fast</a></nav></header>
 <main>
 {body}
 </main>
@@ -431,7 +431,7 @@ pub fn write(folder: &Folder) -> Result<usize> {
         let html = if as_is {
             page(&format!("{name} · den.rattle.fast"), &format!("{name} as published, with what was proved or checked about it"), &body)
         } else {
-            page(&format!("Roxified {name} · den.rattle.fast"), &format!("A changed copy of {name} that Rattle can check"), &body)
+            page(&format!("{name}, a roxie · den.rattle.fast"), &format!("A changed copy of {name} that Rattle can check"), &body)
         };
         util::write(&folder.0.join(format!("c/{name}.html")), html.as_bytes())?;
         pages += 1;
@@ -451,8 +451,8 @@ rat publish</pre>
 <p>A scute is a Rattle package, named for the plates of a snake’s armor.</p>
 <ul class="list">
 {}</ul></section>
-<section id="rox"><h2>{}Roxified crates</h2>
-<p>One marked “as published” is the author’s own archive, byte for byte, which rat proved or Rox checked. Each other one is a copy that <a href="https://github.com/querygraph/rox">Rox</a> changed. It keeps its name and version, so that Cargo can put it in place of the original.</p>
+<section id="rox"><h2>{}Rust crates</h2>
+<p>One marked “as published” is the author’s own archive, byte for byte, which rat proved or Rox checked. Each other one is a <b>roxie</b>: a copy that <a href="https://github.com/querygraph/rox">Rox</a> changed so that Rattle can read more of it. That alone doesn’t make it proved. It keeps its name and version, so that Cargo can put it in place of the original.</p>
 {}</section>"#,
         mark("scutes", 44),
         if scutes.is_empty() { empty } else { &scutes },
