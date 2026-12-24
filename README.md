@@ -4,6 +4,12 @@
 
 A package manager for [Rattle](https://github.com/anthropics/rattle), and the tools to run its registry, the den.
 
+To install it, you need Rust, Git and Docker:
+
+```sh
+cargo install --git https://github.com/querygraph/rat
+```
+
 ```
 rat new hello --bin && cd hello
 rat run                 # compile and run
@@ -19,7 +25,7 @@ rat clean               # free the disk that old proofs take
 
 [The Rat Guide](guide/README.md) takes you through all of it, one short chapter at a time.
 
-It needs Docker and Git. The first build downloads a pinned prover of 158 MB, which unpacks to 1.4 GB. Rattle compiles
+The first build downloads a pinned prover of 158 MB, which unpacks to 1.4 GB. Rattle compiles
 for x86-64 Linux only, so programs run in rat's container, on a Mac too.
 
 A Rattle package is called a *scute*. [DESIGN.md](DESIGN.md) says why rat works as it does, and what it can't do.
