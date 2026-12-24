@@ -77,6 +77,12 @@ New projects no longer get it. A project that has it in `rat.lock` can still bui
 
 ## The public den
 
-[den.rattle.fast](https://den.rattle.fast) is young, and one keeper looks after it. There is no upload button yet. Open an issue in [rat's repository](https://github.com/querygraph/rat/issues) with a link to your source and the commit. The keeper proves the package again before it goes in.
+[den.rattle.fast](https://den.rattle.fast) takes packages by pull request. Fork [querygraph/den](https://github.com/querygraph/den) and clone it beside your package. Then publish to it as you did here:
+
+```sh
+rat publish --to ../den
+```
+
+For a new name, add a file that says which GitHub account owns it. The [den's README](https://github.com/querygraph/den#readme) shows how, and it has the rules. GitHub then checks the pull request and proves the package again. A keeper reads it, proves it once more, and signs. There is one keeper, so that can take some days.
 
 Next: [Rust crates in Rattle projects](6-rust-crates.md).
