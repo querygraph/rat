@@ -120,8 +120,15 @@ Commit rat.lock. Use `rat lock --check` in CI.
 
 ## Publish
 
-To publish in den.rattle.fast, open a pull request in [querygraph/den](https://github.com/querygraph/den), which has the rules.
-`rat login` and `rat publish` will do it with a token from an account of the den's own, but that service isn't open yet.
+Log in at [publish.rattle.fast](https://publish.rattle.fast) with GitHub or Google and make a token. Then:
+
+```sh
+rat login     # once, and paste the token
+rat publish   # prove the package and send it
+```
+
+It gets into den.rattle.fast once it's proved again and a keeper has read it. [querygraph/den](https://github.com/querygraph/den) has the
+rules, and takes pull requests too.
 
 A den is a folder, usually a Git repository. `rat publish --to ../den` checks and proves a package and adds it there. Open
 a pull request with the result. The keeper of a den runs:

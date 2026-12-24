@@ -14,7 +14,7 @@ const SERVICE: &str = "https://publish.rattle.fast";
 
 /// Said when the service doesn't answer, or when somebody has no token yet.
 fn otherwise(service: &str) -> &'static str {
-    if service == SERVICE { " If that service isn't open yet, publish by pull request: https://github.com/querygraph/den" } else { "" }
+    if service == SERVICE { " You can also publish by pull request: https://github.com/querygraph/den" } else { "" }
 }
 
 fn service() -> Result<String> {

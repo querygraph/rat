@@ -1,5 +1,10 @@
 # Changes
 
+## Next
+
+- The den's publishing service is open at [publish.rattle.fast](https://publish.rattle.fast), for `rat login` and `rat publish`.
+- A den's front page says how to publish. With an `assets/backlog.json`, a den also has a page about what stops the crates that aren't proved.
+
 ## 0.2.0 (2026-12-23)
 
 Still a preview. Formats may change.
