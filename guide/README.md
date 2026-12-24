@@ -14,6 +14,6 @@ This guide is for somebody who can read a little Rust. You need no Rattle and no
 8. [Your own den](8-your-own-den.md)
 9. [A real example: zlib](9-zlib.md)
 
-A line that starts with `$` is a command to type, and what follows is what it printed. We ran these with rat 0.1.0 on an Intel Mac, on 23 December 2026. Your times, keys and dates will differ, and the den will have grown. The parts of chapter 7 about Bazel and CI are for Linux, and rat's own tests run Bazel there.
+A line that starts with `$` is a command to type, and what follows is what it printed. We ran these with rat 0.2.0 on an Intel Mac, on 23 December 2026. Your times, keys and dates will differ, and the den will have grown. The parts of chapter 7 about Bazel and CI are for Linux, and rat's own tests run Bazel there.
 
-rat 0.1.0 is an early release. Commands and files may still change before 1.0.
+rat 0.2.0 is an early release. Commands and files may still change before 1.0.

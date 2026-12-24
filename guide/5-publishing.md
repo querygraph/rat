@@ -84,7 +84,11 @@ rat login
 rat publish
 ```
 
-rat proves the package and sends it. A keeper proves it again, reads it, and signs. There is one keeper, so that can take some days. Your account's page says how far it is.
+`rat login` asks for the token and keeps it on this machine, in a file that only you can read. `rat logout` forgets it. A token can be limited to some packages, and it expires. If one gets lost, revoke it on your account's page.
+
+`rat publish` proves the package and sends it. In a workspace, it does that for each library that the den doesn't have yet. A new name belongs to your account from then on, and goes back if its first release is refused.
+
+A keeper proves the package again, reads it, and signs. There is one keeper, so that can take some days. Your account's page says how far it is, and why if it was refused.
 
 [den.rattle.fast](https://den.rattle.fast) also takes packages by pull request. Fork [querygraph/den](https://github.com/querygraph/den) and clone it beside your package. Then publish to it as you did here:
 

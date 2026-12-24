@@ -27,7 +27,7 @@ publish_rat_guide() {
     --title "The Rat Guide" \
     --kicker "Packages with proofs, for Rattle" \
     --accent "#b3420f" \
-    --description "Make a Rattle package, prove what it promises, and use other people's code without taking their word for it. Every command was run, and what it printed is in the book. Ends with a zlib whose decompressor is proved to undo its compressor." \
+    --description "Make a Rattle package, prove what it promises, and use other people's code without taking their word for it. The book shows each command with what it printed. Ends with a zlib whose decompressor is proved to undo its compressor." \
     --source "https://github.com/querygraph/rat" \
     --tags "rat,Rattle,Rust,AnTT,Package manager,Formal verification,Bazel" \
     --lang en "$@"

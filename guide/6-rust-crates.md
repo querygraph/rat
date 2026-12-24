@@ -10,7 +10,7 @@ Each is in one of these groups:
 - **Not proved.** [Rox](https://github.com/querygraph/rox) read it function by function, and says which it found safe.
 - **Nothing to prove.** It has no code of its own on Linux, only macros or code for other systems.
 
-And each is either *as published*, the author's own archive, or *a changed copy*. Rox makes those when a small change lets Rattle check more, such as a check in a place that had none. The page of a copy lists every change with its reason.
+And each is either *as published*, the author's own archive, or a *roxie*: a copy, changed by Rox or by hand so that Rattle can check more of it. That alone doesn't make it proved. The page of a roxie lists every change with its reason, and says what was left out.
 
 ## In a Cargo project
 
@@ -24,9 +24,9 @@ Proved as published, with this project's features:
   adler2 2.0.1, hex 0.4.3
 
 Not proved. Rox found this many of their functions safe (* if the parts that it set aside are, which nobody checked):
-  bytes 1.12.2    53 of 457*
+  bytes 1.12.2 (revision 2)   273 of 457*    the den's copy, 2 changes
 
-3 crates from the den: 3 as published and 0 changed copies. 2 proved. 0 crates not in it, or left alone.
+3 crates from the den: 2 as published and 1 changed copy. 2 proved. 0 crates not in it, or left alone.
 
 1 of these have unsafe code, and then no proof or report counts for a usual build. In Rattle an overflow panics,
 `debug_assert!` runs, and a panic ends the program. Unsafe code can rely on that. This in Cargo.toml makes it so:
@@ -39,9 +39,10 @@ panic = "abort"
 They are bytes.
 
 The proofs are for x86-64 Linux, and this machine is another.
+Cargo.lock has the checksums that the den signed. Build with cargo, as always.
 ```
 
-rat looked at the exact versions in `Cargo.lock`, and with which features they are used. It changes no `Cargo.toml`. If the den has a changed copy of one of your crates, rat points Cargo at it in `.cargo/config.toml`, and `rat cargo --remove` undoes that.
+rat looked at the exact versions in `Cargo.lock`, and with which features they are used. It changes no `Cargo.toml`. For `bytes` the den has a roxie, so rat points Cargo at that copy in `.cargo/config.toml` and puts its checksum in `Cargo.lock`. `rat cargo --remove` undoes that.
 
 In CI, this fails when something no longer fits:
 
@@ -89,7 +90,7 @@ This does the den's proofs again on your own machine, for your versions and feat
 
 ## What the counts of Rox mean
 
-For a crate that isn't proved you see lines such as “53 safe if”. That means: safe if the parts that Rox set aside are safe too, and nobody checked those. It is a reading aid for somebody who reviews the crate, and not a verdict.
+For a crate that isn't proved you see a count such as `273 of 457*`. The star means: safe if the parts that Rox set aside are safe too, and nobody checked those. It is a reading aid for somebody who reviews the crate, and not a verdict.
 
 A report can turn out to be wrong. On 23 December 2026 the den withdrew 34 of them, because a build of Rox had a fault. The old ones are still there, marked as withdrawn and with the reason, beside the new ones.
 
