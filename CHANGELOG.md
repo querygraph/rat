@@ -1,6 +1,21 @@
 # Changes
 
-## 0.1.0 (not released yet)
+## Next
+
+- The den's publishing service is open at [publish.rattle.fast](https://publish.rattle.fast), for `rat login` and `rat publish`.
+- A den's front page says how to publish. With an `assets/backlog.json`, a den also has a page about what stops the crates that aren't proved.
+- A changed copy of a crate is now called a roxie on a den's pages and in the README. Commands and files keep their names.
+- A den can hold procedural macros that were changed, in a group of their own. They run while Cargo builds. Nothing is proved about them, and they never count as proved.
+
+## 0.2.0 (2026-12-23)
+
+Still a preview. Formats may change.
+
+- `assets/status.json` counts each crate once, by its newest version, as the front page of a den does. It counted versions.
+- `login` and `logout` keep and forget a token, and `publish` without `--to` proves a package and sends it to the den's publishing service. **That service isn't open yet.** Until it is, publish by [pull request](https://github.com/querygraph/den).
+- `publish` refuses a new name that looks too much like one in the den before it proves anything.
+
+## 0.1.0 (2026-12-23)
 
 An early preview. The format of `rat.toml`, `rat.lock` and a den may still change.
 
@@ -17,7 +32,7 @@ An early preview. The format of `rat.toml`, `rat.lock` and a den may still chang
 
 **The den**
 - A Rox report that turns out wrong can be withdrawn, with the reason. It stays on record, and its counts are no longer used.
-- `search`, `info`, `publish`, `audit`, and `den` to look after one. `status.json` says in short how it is, for other sites. A den is a folder of files that any web server can hold.
+- `search`, `info`, `publish`, `audit`, and `den` to look after one. `assets/status.json` says in short how it is, for other sites. A den is a folder of files that any web server can hold.
 - Each list is signed, numbered and names the one before. `rat.lock` remembers the last one seen, so a den can't quietly go back or show two people two histories.
 
 **Rust crates**
@@ -30,4 +45,5 @@ An early preview. The format of `rat.toml`, `rat.lock` and a den may still chang
 - Rattle's compiler and prover are for x86-64 Linux. Elsewhere rat runs them in Docker. That was tried on an Intel Mac, and not on Apple chips or Windows.
 - What is proved about a crate with unsafe code holds only when it is built with `overflow-checks = true`, `debug-assertions = true` and `panic = "abort"`.
 - A crate with a build script, or above one with a build script, can't be proved yet. Nor can a procedural macro.
-- The den has Rust crates and no Rattle packages yet.
+- A program that needs a C library can't be linked yet.
+- The den has only a few Rattle packages so far: zlib, in ten parts.

@@ -1,0 +1,111 @@
+# 8. Your own den
+
+A den is a folder of files. Any web server can hold one, and so can a shared folder or a Git repository. A company can have one for its own packages.
+
+## Start one
+
+```console
+$ mkdir -p den/index
+$ export RAT_DEN=$PWD/den
+$ export RAT_DEN_KEY=$(rat den keygen den.key)
+```
+
+`den.key` signs everything. Keep it off the server, out of the den's folder and out of Git. If somebody has it, they can sign a den of theirs as yours. If you lose it, you have to give everybody a new public key.
+
+## Put something in
+
+```console
+$ rat new counter
+Made counter. Try: cd counter && rat prove
+$ cd counter
+```
+
+```toml rat.toml
+[package]
+name = "counter"
+version = "0.1.0"
+description = "Counts up"
+license = "MIT"
+
+[dependencies]
+```
+
+```console
+$ echo "MIT License, Copyright 2026 A. Reader (the whole text goes here)" > LICENSE
+$ rat publish --to ../den
+Proving counter 0.1.0 and what it uses
+counter 0.1.0 is in the den at ../den, proved
+sha256 0f894d123c22a27305a9bb3aee650a9923570727d5923ad68ad31945e715d5d1
+Commit it there and open a pull request. The den's keeper checks it again and signs.
+$ cd ..
+```
+
+## The keeper's work
+
+Somebody sends you a package. Before you sign:
+
+```console
+$ rat den check den
+The den is sound, with 1 release
+$ rat den prove den counter 0.1.0
+Proved counter 0.1.0 here. Sign the den to say so.
+```
+
+`check` reads every file and sees that it is what the den says. With `--base OLD` it also sees that nothing changed or went since then, where `OLD` is a copy of what you published last. `prove` does the proof again on your machine, so you don't have to trust the author's word. The den then says “proved by the den”.
+
+```console
+$ rat den site den
+Wrote 2 pages
+$ rat den sign den --key den.key
+Signed list 1 with 1 package and 0 Rust crates, by c11fc9de88a60bfff5545493658f79603f5fea5f844e4a6ffa498ca16d3b33c9
+$ ls den
+assets
+by-hash
+den.json
+den.signed
+index
+index.html
+p
+pkg
+```
+
+`site` writes the pages for people. Upload the folder, and `den.signed` last: until that arrives, readers see the old den, whole.
+
+## Use it
+
+A project says which den it trusts in its `rat.toml`:
+
+```toml
+[den]
+url = "https://den.example.com"
+key = "..."                       # the public key
+```
+
+Or set `RAT_DEN` and `RAT_DEN_KEY`, as this chapter does.
+
+```console
+$ rat new app --bin
+Made app. Try: cd app && rat run
+$ cd app
+$ rat add counter
++ counter 0.1.0
+$ rat audit
+counter 0.1.0  proved by the den with Rattle 3237c1496
+```
+
+## Why nobody has to trust the server
+
+The signature is over one list, and that has the hash of everything else. So whoever runs the server, or a mirror, can't change a release without rat noticing.
+
+A server could still show an old den, or show two people two different ones. Each list therefore has a number and names the one before it. rat remembers the last one that it saw, and `rat.lock` has it too. When you work with somebody else's `rat.lock`, the two of you compare notes without knowing it. If the den told you different stories, it can't get them back together.
+
+```console
+$ rat den history
+1  2026-12-23  6abb681b4c9246f622ba9c38679d47c9b6dca76079026e3ff8472bccdc42a567  1 package, 0 Rust crates
+
+Each list keeps all that the one before it had. If somebody sees another hash for one of these numbers, the den lied to one of you.
+```
+
+That reads every list that the den ever signed, and sees that nothing in them went away.
+
+Next: [a real example](9-zlib.md).

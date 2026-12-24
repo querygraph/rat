@@ -17,6 +17,8 @@ rat clean               # free the disk that old proofs take
 
 `rat completions zsh` writes completions for zsh, and for other shells by their names.
 
+[The Rat Guide](guide/README.md) takes you through all of it, one short chapter at a time.
+
 It needs Docker and Git. The first build downloads a pinned prover of 158 MB, which unpacks to 1.4 GB. Rattle compiles
 for x86-64 Linux only, so programs run in rat's container, on a Mac too.
 
@@ -118,8 +120,18 @@ Commit rat.lock. Use `rat lock --check` in CI.
 
 ## Publish
 
+Log in at [publish.rattle.fast](https://publish.rattle.fast) with GitHub or Google and make a token. Then:
+
+```sh
+rat login     # once, and paste the token
+rat publish   # prove the package and send it
+```
+
+It gets into den.rattle.fast once it's proved again and a keeper has read it. [querygraph/den](https://github.com/querygraph/den) has the
+rules, and takes pull requests too.
+
 A den is a folder, usually a Git repository. `rat publish --to ../den` checks and proves a package and adds it there. Open
-a pull request with the result. The keeper runs:
+a pull request with the result. The keeper of a den runs:
 
 ```
 rat den check den --base OLD    # every file is sound, and nothing published has changed
@@ -130,9 +142,10 @@ rat den sign den --key KEY      # KEY stays out of the folder
 
 Then upload the folder, with `den.signed` last.
 
-## Roxified crates
+## Roxies
 
-[Rox](https://github.com/querygraph/rox) rewrites a Rust crate that Rattle can't check. `rat den rox DEN COPY --report REPORT`
+A roxie is a copy of a Rust crate, changed by [Rox](https://github.com/querygraph/rox) or by hand so that Rattle can read more of it. That alone doesn't make it proved.
+`rat den rox DEN COPY --report REPORT`
 puts such a copy in the den, with the original's checksum and a list of what changed. rat gets the original and refuses a copy
 that lacks a public item, impl or macro call without saying so, and one that says so until you have read what is gone and give `--smaller`. If Rox finds nothing to change, `rat den rox DEN NAME@VERSION
 --report REPORT` takes the author's own archive, and the den says "as published". Some crates are for Cargo only, because Rattle

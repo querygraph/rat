@@ -4,16 +4,19 @@
     guide/check.py RAT [--write] [--no-proofs] [CHAPTER.md ...]
 
 Each chapter starts in an empty folder. A block marked `console` has commands after `$ ` and what they print. A block
-marked `rattle PATH` or `toml PATH` is a file that the reader writes there. --write puts the real output in the guide.
+marked `rattle PATH`, `antt PATH` or `toml PATH` is a file that the reader writes there. --write puts the real output in the guide.
 """
 import os, pathlib, re, shlex, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
-BLOCK = re.compile(r"^```(console|rattle|toml)(?: (\S+))?\n(.*?)^```$", re.S | re.M)
+BLOCK = re.compile(r"^```(console|rattle|toml|antt)(?: (\S+))?\n(.*?)^```$", re.S | re.M)
 
 
 def plain(text):
+    # What differs from run to run: times, keys and hashes, days.
     text = re.sub(r"\b\d+(\.\d+)? s\b", "N s", text)
+    text = re.sub(r"\b[0-9a-f]{16,64}\b", "HASH", text)
+    text = re.sub(r"\b20\d\d-\d\d-\d\d\b", "DAY", text)
     return "\n".join(line.rstrip() for line in text.strip().splitlines())
 
 
@@ -40,7 +43,13 @@ def chapter(path, rat, write, proofs):
                     at = os.path.normpath(os.path.join(at, words[1]))
                     out.append(f"$ {command}\n")
                     continue
-                if not proofs and "prove" in words:
+                if words[0] == "export":
+                    key = words[1].partition("=")[0]
+                    line = command.partition("=")[2]
+                    env[key] = subprocess.run(f'printf %s "{line}"', shell=True, cwd=at, env={**env, "PWD": at}, stdout=subprocess.PIPE, text=True).stdout
+                    out.append(f"$ {command}\n")
+                    continue
+                if not proofs and ("prove" in words or "--prove" in words or "publish" in words):
                     print(f"  not run: {command}")
                     out.append(f"$ {command}\n{said}")
                     continue

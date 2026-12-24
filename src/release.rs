@@ -58,7 +58,7 @@ pub fn compare(old: &Unit, new: &Unit) -> Result<Vec<Finding>> {
 }
 
 /// The release that a new version follows: the greatest one below it.
-fn before<'a>(index: &'a Index, version: &Version) -> Option<&'a Release> {
+pub fn before<'a>(index: &'a Index, version: &Version) -> Option<&'a Release> {
     index.versions.iter().filter(|r| r.version < *version).max_by_key(|r| &r.version)
 }
 
@@ -92,7 +92,7 @@ fn check_number(folder: &Folder, index: &Index, new: &Unit) -> Result<()> {
 }
 
 /// Names that a reader could take for each other.
-fn lookalike(a: &str, b: &str) -> bool {
+pub fn lookalike(a: &str, b: &str) -> bool {
     let plain = |s: &str| s.replace('_', "").replace('0', "o").replace(['1', 'i'], "l").replace("rn", "m");
     if plain(a) == plain(b) {
         return true;
@@ -109,15 +109,17 @@ fn lookalike(a: &str, b: &str) -> bool {
     a.len().max(b.len()) <= 1 || (a.len() == 2 && b.len() == 2 && a[0] == b[1] && a[1] == b[0])
 }
 
-pub fn publish(project: &Project, folder: &Folder, unproved: bool) -> Result<()> {
+/// Put what this project publishes in a den's folder, and give what is new there.
+pub fn publish(project: &Project, folder: &Folder, unproved: bool) -> Result<Vec<(String, Release)>> {
     if !folder.0.join("index").is_dir() {
         bail!("{} isn't a den: it has no index folder. `mkdir -p {}/index` starts one.", folder.0.display(), folder.0.display());
     }
     let chosen = project.some()?;
     let lock = project.settle(Mode::Usual, &[])?;
     if let [member] = chosen[..] {
-        return publish_one(project, &lock, member, folder, unproved);
+        return Ok(vec![publish_one(project, &lock, member, folder, unproved)?]);
     }
+    let mut new = vec![];
     // All of a workspace: what others use comes first, and what the den has already is left as it is.
     for unit in project.units(&lock, &chosen, false)? {
         let Some(member) = chosen.iter().find(|m| m.name() == unit.name) else { continue };
@@ -131,13 +133,13 @@ pub fn publish(project: &Project, folder: &Folder, unproved: bool) -> Result<()>
             }
             println!("{} {version} is in the den already", unit.name);
         } else {
-            publish_one(project, &lock, member, folder, unproved)?;
+            new.push(publish_one(project, &lock, member, folder, unproved)?);
         }
     }
-    Ok(())
+    Ok(new)
 }
 
-fn publish_one(project: &Project, lock: &Lock, member: &Member, folder: &Folder, unproved: bool) -> Result<()> {
+fn publish_one(project: &Project, lock: &Lock, member: &Member, folder: &Folder, unproved: bool) -> Result<(String, Release)> {
     let own = member.own()?;
     let package = &own.manifest.package;
     if package.description.trim().is_empty() || package.license.trim().is_empty() {
@@ -180,7 +182,7 @@ fn publish_one(project: &Project, lock: &Lock, member: &Member, folder: &Folder,
         prover::start()?;
         let failed: Vec<_> = prover::prove(&units.iter().collect::<Vec<_>>(), prover::PATIENCE)?.into_iter().filter(|v| !v.proved).collect();
         if let Some(first) = failed.first() {
-            bail!("`{}` isn't proved. `--unproved` publishes it anyway, and says so.\n{}", first.name, first.log.trim());
+            bail!("`{}` isn't proved. In your own den, `--to DEN --unproved` publishes it anyway, and says so.\n{}", first.name, first.log.trim());
         }
         if own.manifest.package.unproved.is_empty() {
             let with = below.iter().map(|p| (p.name.clone(), p.version.clone())).collect();
@@ -207,19 +209,10 @@ fn publish_one(project: &Project, lock: &Lock, member: &Member, folder: &Folder,
         yanked: None,
     };
     util::write(&folder.0.join(den::archive_path(&package.name, &package.version)), &bytes)?;
-    println!(
-        "{} {} is in the den at {}, {}\nsha256 {}",
-        package.name,
-        package.version,
-        folder.0.display(),
-        if release.proof.is_some() { "proved" } else { "not proved" },
-        release.sha256
-    );
-    index.versions.push(release);
+    index.versions.push(release.clone());
     index.versions.sort_by(|a, b| a.version.cmp(&b.version));
     folder.save(&index)?;
-    println!("Commit it there and open a pull request. The den's keeper checks it again and signs.");
-    Ok(())
+    Ok((package.name.clone(), release))
 }
 
 /// Check every archive against its index, each number against its contracts, and that nothing published was changed.

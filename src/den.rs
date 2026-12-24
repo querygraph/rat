@@ -427,6 +427,11 @@ impl Client {
         self.root.as_ref().context("no den")
     }
 
+    /// Every scute in the den.
+    pub fn names(&mut self) -> Result<Vec<String>> {
+        Ok(self.root()?.packages.keys().cloned().collect())
+    }
+
     /// A package's index, or None if the den doesn't have it.
     pub fn index(&mut self, name: &str) -> Result<Option<Index>> {
         let Some(want) = self.root()?.packages.get(name).map(|p| p.index.clone()) else { return Ok(None) };
@@ -544,6 +549,11 @@ impl Client {
     pub fn files(&self, name: &str, version: &Version, sha256: &str) -> Result<Files> {
         let bytes = self.blob(&archive_path(name, version), sha256)?;
         pack::unpack(&bytes).with_context(|| format!("in {name} {version}"))
+    }
+
+    /// The archive of a release, as its author made it.
+    pub fn archive(&self, name: &str, release: &Release) -> Result<Vec<u8>> {
+        self.blob(&archive_path(name, &release.version), &release.sha256)
     }
 
     /// A file that the caller already knows the hash of.

@@ -1,7 +1,5 @@
 # 2. Using other people's code
 
-*Draft.*
-
 In this chapter you use a package from a folder and one from the den, decide what each may do, and see what rat writes down about them.
 
 You need the `counter` of [chapter 1](1-first-package.md). This makes it again, with a program beside it:
@@ -46,6 +44,7 @@ The [den](https://den.rattle.fast) is the registry. It has Rattle packages, call
 
 ```console
 $ rat search adler
+zlib_checksum 0.1.0  The Adler-32 checksum, for zlib. From Rattle's examples, repackaged for rat
 rox:adler 1.0.2  A simple clean-room implementation of the Adler-32 checksum
 rox:adler2 2.0.1  A simple clean-room implementation of the Adler-32 checksum
 rox:adler32 1.2.0  Minimal Adler32 implementation for Rust.
@@ -59,7 +58,7 @@ adler2 2.0.1, as published on crates.io
 
 “As published” means that this is the author's own archive from crates.io, byte for byte. Others are copies that [Rox](https://github.com/querygraph/rox) changed so that Rattle can read them, and `rat info` lists each change.
 
-“Proved” means that Rattle proved the crate's code free of undefined behavior, with the features that it lists. It doesn't mean that the checksum is the right one: a Rust crate has no contracts that would say so.
+“Proved” means that Rattle proved the crate's code free of undefined behavior, with the features that it lists. It doesn't mean that the checksum is the right one: a Rust crate has no contracts that would say so. And it is about the code as Rattle compiles it, which is what you get here. Cargo compiles it with other settings, and [chapter 6](6-rust-crates.md) says when that matters.
 
 ## Say what it may do
 
@@ -174,3 +173,5 @@ app 0.1.0
 ```
 
 The grant goes too, so nothing in `rat.toml` allows more than the project uses.
+
+Next: [tests and proofs](3-tests-and-proofs.md).

@@ -1,7 +1,5 @@
 # 1. Your first package
 
-*Draft.*
-
 In this chapter you make a program, then a small library with a promise about what it does. You test the promise, prove it, and break it to see what a failed proof looks like.
 
 ## Install rat

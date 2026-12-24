@@ -1,3 +1,5 @@
+mod account;
+mod backlog;
 mod bazel;
 mod cargo;
 mod den;
@@ -186,15 +188,19 @@ enum Cmd {
     Bump,
     /// Write the archive that `publish` would
     Pack,
-    /// Check this package and put it in a checkout of a den
+    /// Prove this package and send it to the den, or put it in a checkout of one
     Publish {
-        /// The folder of the den's repository
+        /// The folder of a den's repository, to open a pull request there. Without it, rat sends the package with your token
         #[arg(long)]
-        to: PathBuf,
-        /// Publish with no proof. Each project then has to grant `unproved`.
-        #[arg(long)]
+        to: Option<PathBuf>,
+        /// Publish with no proof. Each project then has to grant `unproved`
+        #[arg(long, requires = "to")]
         unproved: bool,
     },
+    /// Keep a token for `rat publish` on this machine. It reads the token from you, or from a pipe
+    Login,
+    /// Forget the token on this machine
+    Logout,
     /// Get the prover ready. The first build does this too.
     Setup,
     /// Clear old proofs from the prover's disk. They are made again when a project needs them
@@ -468,7 +474,17 @@ fn go(cli: Cli) -> Result<()> {
             println!("{}\nsha256 {}", place.display(), util::sha256(&bytes));
             Ok(())
         }
-        Cmd::Publish { to, unproved } => release::publish(&open()?, &den::Folder(to), unproved),
+        Cmd::Publish { to: Some(to), unproved } => {
+            for (name, release) in release::publish(&open()?, &den::Folder(to.clone()), unproved)? {
+                let how = if release.proof.is_some() { "proved" } else { "not proved" };
+                println!("{name} {} is in the den at {}, {how}\nsha256 {}", release.version, to.display(), release.sha256);
+                println!("Commit it there and open a pull request. The den's keeper checks it again and signs.");
+            }
+            Ok(())
+        }
+        Cmd::Publish { to: None, .. } => account::publish(&open()?),
+        Cmd::Login => account::login(),
+        Cmd::Logout => account::logout(),
         Cmd::Completions { shell } => {
             clap_complete::generate(shell, &mut <Cli as clap::CommandFactory>::command(), "rat", &mut std::io::stdout());
             Ok(())
