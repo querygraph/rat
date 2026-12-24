@@ -661,6 +661,7 @@ fn a_crate_as_published() {
     w.ok(".", &["den", "site", "den"]);
     let html = std::fs::read_to_string(w.at("den/c/some-crate.html")).unwrap();
     assert!(html.contains("Counted &lt;wrong&gt;") && html.contains("Rox read 1 function") && !html.contains("Rox read 3"), "{html}");
+    assert!(html.contains("own macros write aren’t listed") && html.contains("types with a size"), "{html}");
     let said = std::fs::read_to_string(w.at("den/rox/copies/some-crate/1.2.0.json")).unwrap();
     assert!(said.contains(&"7".repeat(64)));
     copy(&w.at("den"), &w.at("later"));

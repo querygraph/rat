@@ -208,7 +208,7 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
         if copy.best_proof().is_some_and(|p| p.covers_code == Some(false)) {
             body += "<p>Rattle accepts it, but with these features it has no code of its own on x86-64 Linux: it is only for other systems, or it only passes on other crates’ code or macros. So this says nothing about the rest of its code.</p>\n";
         } else if copy.best_proof().is_some() {
-            body += "<p>The proof is about this code on x86-64 Linux with those features, as Rattle compiles it: it has no undefined behavior, for callers that keep to its types and to what its unsafe functions ask. It doesn’t say that the code does what its author meant. Code that is only for other systems isn’t covered, and what its macros write is checked where they are used.</p>\n";
+            body += "<p>The proof is about this code on x86-64 Linux with those features, as Rattle compiles it: it has no undefined behavior, for callers that keep to its types and to what its unsafe functions ask. It doesn’t say that the code does what its author meant. Code that is only for other systems isn’t covered, and what its macros write is checked where they are used. A type parameter with <code>?Sized</code> is covered only for types with a size, so not for <code>str</code>, a slice or a <code>dyn</code>.</p>\n";
         }
         if copy.proved_apart.is_some() {
             let own = if o.features.is_empty() { "off".into() } else { e(&o.features.join(", ")) };
@@ -258,6 +258,7 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
                 r.on_callers(),
                 e(&r.report)
             );
+            body += "<p>Its answers are about types with a size, also where a type parameter has <code>?Sized</code>. Functions that the crate’s own macros write aren’t listed, and it says nothing about them.</p>\n";
             let report = util::read(&reports.join(format!("{}.json", r.report)))?;
             body += &unconfirmed(&serde_json::from_slice(&report)?);
         }
