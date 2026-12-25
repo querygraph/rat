@@ -11,6 +11,7 @@
 - A report can rest on changed copies of the crates below. The den records which, refuses a report on a copy that it doesn't have, and says so on the page. `rat cargo` tells a project that lacks one, and `den check` works it out again.
 - A den's front page lists roxies in a section of their own, apart from the crates as their authors published them.
 - rat finds the files of modules inside `#[path = "folder"] mod name { .. }`, and those with a `#[path]` inside such a module. It said that there was no file.
+- `prove` shows everything that Rattle said about a proof that fails, up to 400 KB. It showed only the last 4,000 bytes, which could be the end of the last error. From a longer log it leaves out the middle, and says how much.
 
 ## 0.2.0 (2026-12-23)
 

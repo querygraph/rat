@@ -584,6 +584,18 @@ fn step_words(step: &str, unit: &Unit, at: &dyn Fn(&str, &str) -> String, below:
     Ok(words)
 }
 
+/// Prints a proof's log for `prove` to read. The first errors matter most, and the last lines say why it stopped, so a very
+/// long log loses its middle. awk ends the last line too, or the next package's verdict would be lost in it.
+const SHOW: &str = r#"show() {
+  size=$(($(wc -c < "$1")))
+  if [ "$size" -le 400000 ]; then cat "$1"; else
+    head -c 390000 "$1" | sed '$d'
+    echo "[rat left out about $(((size - 400000) / 1000 + 1)) KB of the log here]"
+    tail -c 10000 "$1" | sed 1d
+  fi | LC_ALL=C awk '{ print "| " $0 }'
+}
+"#;
+
 /// Prove each unit against the exact versions below it, dependencies first. A proof that was done before is kept.
 pub fn prove(units: &[&Unit], seconds: u32) -> Result<Vec<Verdict>> {
     let keys = keys(units);
@@ -647,9 +659,10 @@ END
         let jobs = these.len().min(cpus.div_ceil(2)).min(4);
         steps += &format!("export threads={}; echo {} | xargs -n1 -P{jobs} sh \"$d/one\"\n", (cpus / jobs.max(1)).max(1), these.join(" "));
     }
+    steps += SHOW;
     for unit in units {
         let key = &keys[&unit.name];
-        steps += &format!("echo \"{key} $(cat {key}.found 2> /dev/null || echo failed)\"; tail -c 4000 {key}.log | sed 's/^/| /'\n");
+        steps += &format!("echo \"{key} $(cat {key}.found 2> /dev/null || echo failed)\"; show {key}.log\n");
     }
     // Keep the newest few hundred proofs, and those that another rat may be about to use.
     steps += "cd /rat/work; ls -1t | tail -n +400 | while read -r old; do
@@ -690,6 +703,28 @@ done\n";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_log_keeps_its_start_and_its_end() {
+        let folder = tempfile::tempdir().unwrap();
+        let shown = |log: &str| {
+            std::fs::write(folder.path().join("log"), log).unwrap();
+            let done = Command::new("sh").args(["-ec", &format!("{SHOW}show log; echo next")]).current_dir(&folder).output().unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8(done.stdout).unwrap()
+        };
+        assert_eq!(shown(""), "next\n");
+        assert_eq!(shown("a\n\nb"), "| a\n| \n| b\nnext\n");
+        let lines = |count: usize| (0..count).map(|i| format!("error {i}: ℕ is not 𝓁\n")).collect::<String>();
+        let whole = lines(10_000);
+        assert_eq!(shown(&whole).matches("| error").count(), 10_000);
+        let (log, long) = (lines(30_000), shown(&lines(30_000)));
+        assert!(log.len() > 600_000 && long.len() < 480_000);
+        assert!(long.starts_with("| error 0: ") && long.ends_with("| error 29999: ℕ is not 𝓁\nnext\n"));
+        assert_eq!(long.matches("KB of the log here]").count(), 1);
+        // Every line is whole.
+        assert!(long.lines().all(|l| l == "next" || l.starts_with("| [rat left out about ") || (l.starts_with("| error ") && l.ends_with("𝓁"))));
+    }
 
     #[test]
     fn a_panics_message() {
