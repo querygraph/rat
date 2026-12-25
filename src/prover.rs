@@ -210,11 +210,15 @@ fn conditions(unit: &Unit) -> Vec<String> {
 }
 
 /// Compile a program from its units, dependencies first, with no proofs. Gives the executable and what Rattle said.
-pub fn build(units: &[&Unit]) -> Result<(Vec<u8>, String)> {
+pub fn build(units: &[&Unit], release: bool) -> Result<(Vec<u8>, String)> {
     let last = units.last().context("nothing to build")?;
     let program = format!("/rattle/{}", told("program"));
     let mut words: Vec<String> = [&program, "build", "--unproved", "--crate-name", &last.krate(), "--output", "../out"].map(str::to_string).into();
     words.extend(["--library-crates".to_string(), LIBRARY_CRATES.iter().map(|c| c.0).collect::<Vec<_>>().join(",")]);
+    if release {
+        // All crates as one: rat compiles each of them anyway, so this costs little more.
+        words.extend(["-O3", "--whole-program"].map(str::to_string));
+    }
     for unit in units {
         words.extend(conditions(unit));
     }

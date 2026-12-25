@@ -14,6 +14,7 @@
 - `prove` shows everything that Rattle said about a proof that fails, up to 400 KB. It showed only the last 4,000 bytes, which could be the end of the last error. From a longer log it leaves out the middle, and says how much.
 - `prove --only PREFIX` checks just some functions while you work, with what they use. It says that this is a trial and no proof. The next trial of the same package is faster.
 - `map` lists what the project's packages offer, and `map 'json.*'` looks in those that it uses too. `show NAME` has the contract of one function or type, the definitions that this uses, and what is proved. Both have `--json`.
+- `build --release` and `run --release` optimize the program and all that it uses as one, with Rattle's `-O3 --whole-program`.
 - `test --affected` leaves out the tests that passed before, if nothing in their package or in what it uses has changed since.
 
 ## 0.2.0 (2026-12-23)

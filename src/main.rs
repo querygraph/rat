@@ -84,12 +84,18 @@ enum Cmd {
     Why { name: String },
     /// Compile the project, with no proofs
     Build {
+        /// Optimize it. That takes longer to compile
+        #[arg(long)]
+        release: bool,
         /// Fail if rat.lock is out of date
         #[arg(long)]
         locked: bool,
     },
     /// Compile the program and run it in the container
     Run {
+        /// Optimize it. That takes longer to compile
+        #[arg(long)]
+        release: bool,
         #[arg(long)]
         locked: bool,
         #[arg(last = true)]
@@ -390,17 +396,18 @@ fn go(cli: Cli) -> Result<()> {
         }
         Cmd::Tree { json } => tree(&open()?, json),
         Cmd::Why { name } => why(&open()?, &name),
-        Cmd::Build { locked } => {
+        Cmd::Build { release, locked } => {
             let project = open()?;
             for member in project.some()? {
-                let (bytes, is_program) = compile(&project, member, mode(locked))?;
+                let (bytes, is_program) = compile(&project, member, mode(locked), release)?;
                 if is_program {
                     let place = member.dir.join(".rat").join(member.name());
                     write_program(&place, &bytes)?;
                     let from = if project.chosen().len() == 1 { &member.dir } else { &project.home };
                     println!(
-                        "Built {} for x86-64 Linux, with no proofs. `rat prove` checks them.",
-                        place.strip_prefix(from).unwrap_or(&place).display()
+                        "Built {}{} for x86-64 Linux, with no proofs. `rat prove` checks them.",
+                        place.strip_prefix(from).unwrap_or(&place).display(),
+                        if release { ", optimized," } else { "" }
                     );
                 } else {
                     println!("`{}` compiles, with no proofs. `rat prove` checks them.", member.name());
@@ -408,7 +415,7 @@ fn go(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Run { locked, args } => {
+        Cmd::Run { release, locked, args } => {
             let project = open()?;
             let mut programs = vec![];
             for member in project.some()? {
@@ -421,7 +428,7 @@ fn go(cli: Cli) -> Result<()> {
                 [] => bail!("there is no program here to run, only a library"),
                 _ => bail!("which program? Say `-p NAME`, with one of {}", programs.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ")),
             };
-            let (bytes, is_program) = compile(&project, member, mode(locked))?;
+            let (bytes, is_program) = compile(&project, member, mode(locked), release)?;
             if !is_program {
                 bail!("this package is a library, so there is nothing to run");
             }
@@ -895,7 +902,7 @@ fn changes(old: &project::Lock, new: &project::Lock) {
     }
 }
 
-fn compile(project: &Project, member: &Member, mode: Mode) -> Result<(Vec<u8>, bool)> {
+fn compile(project: &Project, member: &Member, mode: Mode, release: bool) -> Result<(Vec<u8>, bool)> {
     let mut units = project.units(&project.settle(mode, &[])?, &[member], false)?;
     let is_program = units.last().is_some_and(|u| u.is_program());
     if !is_program {
@@ -908,7 +915,7 @@ fn compile(project: &Project, member: &Member, mode: Mode) -> Result<(Vec<u8>, b
         units.push(unit);
     }
     prover::start()?;
-    let (bytes, said) = prover::build(&units.iter().collect::<Vec<_>>())?;
+    let (bytes, said) = prover::build(&units.iter().collect::<Vec<_>>(), release)?;
     for line in said.lines().filter(|l| !l.contains("this build checks no proof")) {
         eprintln!("{line}");
     }

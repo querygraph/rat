@@ -776,3 +776,16 @@ fn only_affected_tests_run() {
     // Without the option, all of them run.
     assert!(w.ok("work", &["test"]).contains("2 passed, 0 failed, in"));
 }
+
+#[test]
+#[ignore = "needs Docker"]
+fn an_optimized_program() {
+    let w = World::new();
+    w.ok(".", &["new", "fast", "--bin"]);
+    w.write("fast/src/main.rt", "#![dialect(Rust)]\nfn main() { println!(\"{}\", (0..100u32).map(|n| n * n).sum::<u32>()); }\n");
+    assert_eq!(w.ok("fast", &["run"]), "328350\n");
+    assert_eq!(w.ok("fast", &["run", "--release"]), "328350\n");
+    let built = |args: &[&str]| (w.ok("fast", args), std::fs::read(w.at("fast/.rat/fast")).unwrap());
+    let ((said, plain), (says, fast)) = (built(&["build"]), built(&["build", "--release"]));
+    assert!(!said.contains("optimized") && says.contains("Built .rat/fast, optimized, for") && plain != fast, "{said}{says}");
+}

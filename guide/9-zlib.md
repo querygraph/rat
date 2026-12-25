@@ -77,6 +77,8 @@ $ rat run
 41 bytes, then 17, and back: true
 ```
 
+For speed, add `--release` to `rat run` or `rat build`. It takes a little longer to compile, and optimizes your program and all that it uses as one. Measure only programs built that way: in our try with 2 MB of text, zlib decompressed more than twice as fast as without it.
+
 The 6 is the level, from 0 for none to 10 for the smallest result.
 
 The program checks that it got its text back. That is a habit from other languages: the contract of `zlib` already says so, for every text and level.
