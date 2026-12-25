@@ -17,6 +17,8 @@ def plain(text):
     text = re.sub(r"\b\d+(\.\d+)? s\b", "N s", text)
     text = re.sub(r"\b[0-9a-f]{16,64}\b", "HASH", text)
     text = re.sub(r"\b20\d\d-\d\d-\d\d\b", "DAY", text)
+    # The prover keeps the proofs of earlier runs, the last run of this guide among them.
+    text = re.sub(r"\bproved here\b", "no proof here yet", text)
     return "\n".join(line.rstrip() for line in text.strip().splitlines())
 
 

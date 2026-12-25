@@ -716,3 +716,63 @@ fn proofs_know_what_is_below() {
     let (good, said) = shelve("part", &[]);
     assert!(good && said.contains("nothing to prove on Linux"), "{said}");
 }
+
+#[test]
+#[ignore = "needs Docker"]
+fn a_trial_is_no_proof() {
+    let w = World::new();
+    w.ok(".", &["new", "part"]);
+    w.write("part/specs/Lib.antt", "from Prim.Native.Nat use ℕ, ◌+◌\n\nabbrev pub after : ℕ → ℕ\nafter n = n + 1\n");
+    let good = "/// The one after.\npub fn good(n: u8) -> u8\n    requires { n < 255 }\n    ensures { result ≡ specs.after n }\n{ n + 1 }\n";
+    w.write("part/src/lib.rt", &format!("{good}pub mod deep {{ pub fn bad(n: u8) -> u8 {{ n + 1 }} pub fn fine(n: u8) -> u8 {{ n }} }}\n"));
+    let said = w.ok("part", &["prove", "--only", "good"]);
+    assert!(said.contains("This was a trial"), "{said}");
+    w.ok("part", &["prove", "--only", "deep::fine", "--only", "good"]);
+    let (good, said) = w.rat("part", &["prove", "--only", "deep"]);
+    assert!(!good && said.contains("`deep-bad` has goals") && said.contains("part/src/lib.rt"), "{said}");
+    let (good, said) = w.rat("part", &["prove", "--only", "nothing"]);
+    assert!(!good && said.contains("impl-P-get"), "{said}");
+    // Nothing takes it for a proof.
+    let said = w.ok("part", &["map"]);
+    assert!(said.contains("no proof here yet") && said.contains("fn part::deep::bad(n: u8) -> u8\n"), "{said}");
+    assert!(!w.rat("part", &["prove"]).0);
+    let source = std::fs::read_to_string(w.at("part/src/lib.rt")).unwrap();
+    w.write("part/src/lib.rt", &source.replace("bad(n: u8) -> u8 { n + 1 }", "bad(n: u8) -> u8 { n }"));
+    w.ok("part", &["prove"]);
+    let said = w.ok("part", &["show", "good"]);
+    for part in ["ensures { result ≡ specs.after n }", "  The one after.", "after n = n + 1", "Proof: proved here", "src/lib.rt:2"] {
+        assert!(said.contains(part), "{part}\n{said}");
+    }
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn only_affected_tests_run() {
+    let w = World::new();
+    w.ok(".", &["new", "work", "--workspace"]);
+    w.ok("work", &["new", "low"]);
+    w.ok("work", &["new", "high"]);
+    w.ok("work", &["add", "-p", "high", "low"]);
+    let again = || w.rat("work", &["test", "--affected"]);
+    assert!(again().1.contains("2 passed, 0 failed, in"));
+    let (good, said) = again();
+    assert!(good && said.contains("0 passed, 0 failed, 2 not run again"), "{said}");
+    // What a package uses counts, and what uses it doesn't.
+    let change = |name: &str, from: &str, to: &str| {
+        let path = format!("work/{name}/src/lib.rt");
+        let source = std::fs::read_to_string(w.at(&path)).unwrap();
+        w.write(&path, &source.replace(from, to));
+    };
+    change("high", "== 2", "== 3");
+    let (good, said) = again();
+    assert!(!good && said.contains("0 passed, 1 failed, 1 not run again"), "{said}");
+    // One that failed runs again, though nothing changed.
+    let (good, said) = again();
+    assert!(!good && said.contains("0 passed, 1 failed, 1 not run again"), "{said}");
+    change("high", "== 3", "== 2");
+    change("low", "/// The next", "/// A next");
+    let (good, said) = again();
+    assert!(good && said.contains("2 passed, 0 failed, in"), "{said}");
+    // Without the option, all of them run.
+    assert!(w.ok("work", &["test"]).contains("2 passed, 0 failed, in"));
+}

@@ -15,7 +15,9 @@ rat new hello --bin && cd hello
 rat run                 # compile and run
 rat test                # run its tests
 rat prove               # check the proofs of this project and of all that it uses
+rat prove --only NAME   # while you work: check just some functions, which is no proof
 rat add NAME            # use a package from the den
+rat map 'NAME.*'        # what it offers, with contracts; `rat show` has the details
 rat add NAME --rox      # use a Rust crate that the den has proved or checked, or that Rox changed for Rattle
 rat outdated            # what is newer, and who or what holds each release back
 rat clean               # free the disk that old proofs take

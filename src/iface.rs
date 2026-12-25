@@ -21,6 +21,9 @@ struct Tok {
     text: String,
     /// Whether it follows the one before with nothing between. `> =` isn't `>=`.
     joined: bool,
+    line: usize,
+    /// The `///` lines before it.
+    doc: String,
 }
 
 impl Tok {
@@ -34,6 +37,7 @@ fn lex(source: &str) -> Result<Vec<Tok>> {
     let at = |i: usize| s.get(i).copied().unwrap_or('\0');
     let (mut out, mut i, mut end) = (Vec::new(), 0, 0);
     let word = |c: char| c.is_alphanumeric() || c == '_';
+    let (mut doc, mut line, mut counted) = (String::new(), 1, 0);
     while i < s.len() {
         let (c, start) = (s[i], i);
         let mut kind = Kind::Mark;
@@ -43,6 +47,11 @@ fn lex(source: &str) -> Result<Vec<Tok>> {
         } else if (c == '/' && at(i + 1) == '/') || (c == '-' && at(i + 1) == '-' && at(i + 2) == ' ') {
             while i < s.len() && s[i] != '\n' {
                 i += 1;
+            }
+            let said: String = s[start..i].iter().collect();
+            if let Some(said) = said.strip_prefix("///").filter(|s| !s.starts_with('/')) {
+                doc += said.strip_prefix(' ').unwrap_or(said).trim_end();
+                doc.push('\n');
             }
             continue;
         } else if (c == '/' && at(i + 1) == '*') || (c == '{' && at(i + 1) == '-') {
@@ -123,7 +132,10 @@ fn lex(source: &str) -> Result<Vec<Tok>> {
         } else {
             i += 1;
         }
-        out.push(Tok { kind, text: s[start..i.min(s.len())].iter().collect(), joined: start > 0 && start == end });
+        line += s[counted..start].iter().filter(|c| **c == '\n').count();
+        counted = start;
+        let text = s[start..i.min(s.len())].iter().collect();
+        out.push(Tok { kind, text, joined: start > 0 && start == end, line, doc: std::mem::take(&mut doc) });
         end = i;
     }
     Ok(out)
@@ -207,12 +219,47 @@ fn text(t: &[Tok]) -> String {
     t.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" ")
 }
 
+/// The same as its author spaced it, on one line.
+fn as_written(t: &[Tok]) -> String {
+    let mut out = String::new();
+    for (i, tok) in t.iter().enumerate() {
+        // A list over several lines has a comma after its last part.
+        let ends = |n: usize| t.get(n).is_some_and(|t| t.is(")") || t.is(">") || t.is("]"));
+        if tok.is(",") && !tok.joined && ends(i + 1) || tok.is(",") && ends(i + 1) && t[i + 1].line > tok.line {
+            continue;
+        }
+        let opened = i > 0 && t[i].line > t[i - 1].line && (t[i - 1].is("(") || t[i - 1].is("<") || t[i - 1].is("["));
+        if i > 0 && !tok.joined && !opened && !(ends(i) && tok.line > t[i - 1].line) {
+            out.push(' ');
+        }
+        out += &tok.text;
+    }
+    out
+}
+
+/// The same, on the lines that it had.
+fn on_lines(t: &[Tok]) -> String {
+    t.chunk_by(|a, b| a.line == b.line).map(as_written).collect::<Vec<_>>().join("\n")
+}
+
+/// An item as a reader wants to see it. `compare` looks at none of this.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shown {
+    pub file: String,
+    pub line: usize,
+    pub doc: String,
+    pub signature: String,
+    /// In the author's order.
+    pub clauses: Vec<(String, String)>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Item {
     pub kind: &'static str,
-    header: String,
+    pub shown: Shown,
+    pub header: String,
     clauses: BTreeMap<String, String>,
-    marks: BTreeSet<&'static str>,
+    pub marks: BTreeSet<&'static str>,
     /// Others implement it, so a promise to its callers is a demand on them.
     implemented: bool,
     has_default: bool,
@@ -221,6 +268,8 @@ pub struct Item {
 #[derive(Clone, Debug, Default)]
 pub struct Api {
     pub items: BTreeMap<String, Item>,
+    /// The modules that others can't name.
+    pub private: BTreeSet<String>,
     pub caps: BTreeSet<Cap>,
 }
 
@@ -234,12 +283,23 @@ struct Defaults {
 struct Reader<'a> {
     files: &'a Files,
     api: Api,
+    /// The file that is being read, and where the item starts.
+    path: String,
+    now: (usize, String),
 }
 
 const CLAUSES: &[&str] = &["requires", "ensures", "total_if", "panics_only_if", "canceled", "always", "spec"];
 
 impl Reader<'_> {
-    fn add(&mut self, at: &str, name: &str, item: Item) {
+    /// The item from `start` on, whose attributes end at `head`, is the next to be added.
+    fn at(&mut self, t: &[Tok], start: usize, head: usize) {
+        let last = head.min(t.len().saturating_sub(1));
+        self.now = (t.get(head).map_or(0, |t| t.line), t[start.min(last)..=last].iter().map(|t| t.doc.as_str()).collect());
+    }
+
+    fn add(&mut self, at: &str, name: &str, mut item: Item) {
+        item.shown.file = self.path.clone();
+        (item.shown.line, item.shown.doc) = self.now.clone();
         let base = if at.is_empty() { name.to_string() } else { format!("{at}::{name}") };
         let mut key = base.clone();
         let mut count = 2;
@@ -256,7 +316,10 @@ impl Reader<'_> {
         let source = if source.starts_with("#!") && !source.starts_with("#![") { source.split_once('\n').map_or("", |s| s.1) } else { source };
         let tokens = lex(source).with_context(|| format!("in {path}"))?;
         let folder = path.rsplit_once('/').map_or("", |p| p.0);
-        self.items(&tokens, folder, at, below, defaults).with_context(|| format!("in {path}"))
+        let before = std::mem::replace(&mut self.path, path.to_string());
+        self.items(&tokens, folder, at, below, defaults).with_context(|| format!("in {path}"))?;
+        self.path = before;
+        Ok(())
     }
 
     /// A `#[path]` here starts at `folder`, and modules without one are in `below`.
@@ -308,6 +371,7 @@ impl Reader<'_> {
                 }
             }
             let head = i;
+            self.at(t, start, head);
             let peek = |n: usize| t.get(n).map_or("", |t| t.text.as_str());
             // The words before `fn`, `trait` and `impl`.
             loop {
@@ -321,9 +385,17 @@ impl Reader<'_> {
             }
             let name = peek(i + 1).to_string();
             let given = attrs.iter().find_map(|a| a.strip_prefix("path = ")).map(|p| from(folder, p.trim_matches('"')));
-            let plain = |kind: &'static str, t: &[Tok]| Item { kind, header: text(t), ..Item::default() };
+            let plain = |kind: &'static str, t: &[Tok]| Item {
+                kind,
+                header: text(t),
+                shown: Shown { signature: as_written(t), ..Shown::default() },
+                ..Item::default()
+            };
             match peek(i) {
                 "mod" => {
+                    if !public {
+                        self.api.private.insert(join(at, &name));
+                    }
                     if peek(i + 2) == ";" {
                         i += 3;
                         if let Some(path) = given.filter(|_| !in_tests) {
@@ -373,7 +445,9 @@ impl Reader<'_> {
                     if t[end].is("{") {
                         let shut = close(t, end)?;
                         let body = &t[end + 1..shut];
-                        item.header += &if peek(i) == "enum" { format!(" {{ {} }}", text(body)) } else { fields(body)? };
+                        item.header += &if peek(i) == "enum" { format!(" {{ {} }}", text(body)) } else { fields(body, text)? };
+                        let inside = if peek(i) == "enum" { format!(" {{ {} }}", as_written(body)) } else { fields(body, as_written)? };
+                        item.shown.signature += &inside.replace("{  , ..", "{ ..").replace(", }", " }").replace(" , ", ", ");
                         i = shut + 1;
                     } else {
                         i = end + 1;
@@ -476,6 +550,7 @@ impl Reader<'_> {
         let mut i = 0;
         while i < t.len() {
             let (attrs, head) = attributes(t, i)?;
+            self.at(t, i, head);
             if let Some(end) = call(t, head)? {
                 let header = text(&t[head..end]);
                 self.add(at, &format!("{}!", t[head].text), Item { kind: "macro", header, implemented, ..Item::default() });
@@ -498,7 +573,8 @@ impl Reader<'_> {
                 let end = next(t, word, &[";"])?;
                 let header = text(&t[head..end]);
                 let has_default = t[head..end].iter().any(|t| t.is("="));
-                self.add(at, &name, Item { kind: "member", header, implemented, has_default, ..Item::default() });
+                let shown = Shown { signature: as_written(&t[head..end]), ..Shown::default() };
+                self.add(at, &name, Item { kind: "member", header, shown, implemented, has_default, ..Item::default() });
                 i = end + 1;
             }
         }
@@ -509,6 +585,7 @@ impl Reader<'_> {
         let mut i = 0;
         while i < t.len() {
             let (attrs, mut head) = attributes(t, i)?;
+            self.at(t, i, head);
             if let Some(end) = call(t, head)? {
                 if !of_trait {
                     self.add(at, &format!("{}!", t[head].text), Item { kind: "macro", header: text(&t[head..end]), ..Item::default() });
@@ -538,7 +615,10 @@ impl Reader<'_> {
             } else {
                 let end = next(t, head, &[";"])?;
                 if public {
-                    self.add(at, &name, Item { kind: "member", header: text(&t[head..end]), ..Item::default() });
+                    self.add(at, &name, {
+                        let shown = Shown { signature: as_written(&t[head..end]), ..Shown::default() };
+                        Item { kind: "member", header: text(&t[head..end]), shown, ..Item::default() }
+                    });
                 }
                 i = end + 1;
             }
@@ -563,7 +643,9 @@ impl Reader<'_> {
             // An `asm fn` can have code for one processor: `for "x86-64-v3" { .. }`.
             if tok.is("for") && t.get(i + 1).is_some_and(|t| t.kind == Kind::Literal) && t.get(i + 2).is_some_and(|t| t.is("{")) {
                 let end = close(t, i + 2)?;
-                item.clauses.insert(format!("ensures for {}", t[i + 1].text), text(&t[i + 3..end]));
+                let key = format!("ensures for {}", t[i + 1].text);
+                item.shown.clauses.push((key.clone(), on_lines(&t[i + 3..end])));
+                item.clauses.insert(key, text(&t[i + 3..end]));
                 i = end + 1;
                 continue;
             }
@@ -592,6 +674,7 @@ impl Reader<'_> {
                         unique = format!("{key} #{count}");
                         count += 1;
                     }
+                    item.shown.clauses.push((as_written(&t[i..open]), on_lines(&t[open + 1..end])));
                     item.clauses.insert(unique, text(&t[open + 1..end]));
                     i = end + 1;
                     if t.get(i).is_some_and(|t| t.is(",")) {
@@ -609,6 +692,7 @@ impl Reader<'_> {
             header.pop();
         }
         item.header = text(&header);
+        item.shown.signature = as_written(&header);
         let has = |name: &str| attrs.iter().any(|a| a == name);
         if (has("total") || defaults.total) && !has("partial") && !item.clauses.contains_key("total_if") {
             item.marks.insert("total");
@@ -647,7 +731,7 @@ fn attributes(t: &[Tok], mut i: usize) -> Result<(Vec<String>, usize)> {
 }
 
 /// The fields that others can name or rely on, and whether there are any more.
-fn fields(t: &[Tok]) -> Result<String> {
+fn fields(t: &[Tok], text: impl Fn(&[Tok]) -> String) -> Result<String> {
     let (mut shown, mut hidden, mut i) = (vec![], false, 0);
     while i < t.len() {
         // A generic type's commas aren't in brackets that `next` knows.
@@ -728,7 +812,7 @@ fn definitions(source: &str) -> Vec<(String, String, String)> {
 }
 
 pub fn read(manifest: &Manifest, root: &str, files: &Files) -> Result<Api> {
-    let mut reader = Reader { files, api: Api::default() };
+    let mut reader = Reader { files, api: Api::default(), path: String::new(), now: (0, String::new()) };
     let below = root.rsplit_once('/').map_or("", |r| r.0);
     reader.file(root, "", below, Defaults::default())?;
     if root.ends_with(".rs") {
@@ -751,7 +835,8 @@ pub fn read(manifest: &Manifest, root: &str, files: &Files) -> Result<Api> {
             // A lemma's proof isn't part of what it says.
             let theorem = lemmas && kind.split(' ').all(|w| w == "pub" || w.is_empty()) && content.contains(" : ");
             let header = if theorem { content.split(" ; ").next().unwrap_or("").to_string() } else { content };
-            reader.api.items.insert(format!("{path} {name}"), Item { kind: "definition", header, ..Item::default() });
+            let shown = Shown { file: path.clone(), signature: header.clone(), ..Shown::default() };
+            reader.api.items.insert(format!("{path} {name}"), Item { kind: "definition", header, shown, ..Item::default() });
         }
     }
     Ok(reader.api)
@@ -839,6 +924,18 @@ mod tests {
         let manifest = crate::manifest::parse("[package]\nname = \"a\"\nversion = \"1.0.0\"\n").unwrap();
         let files: Files = files.iter().map(|(p, t)| (p.to_string(), t.as_bytes().to_vec())).collect();
         read(&manifest, "src/lib.rt", &files).unwrap()
+    }
+
+    #[test]
+    fn as_its_author_wrote_it() {
+        let source = "/// One.\n/// Two.\n#[total]\npub fn f<T: Into<u8>>(\n    a: &mut T,\n    b: [u8; 2],\n) -> Option<u8>\n    requires { a.now < 9 }\n    ensures {\n        result ≡ x\n        → y\n    }\n{ g() }\n\npub struct S { a: u8 }\nmod m { pub fn h() {} }\nimpl S { /// Three.\npub fn i(&self) {} }\n";
+        let api = api(source);
+        let f = &api.items["f"].shown;
+        assert_eq!((f.signature.as_str(), f.doc.as_str(), f.line), ("fn f<T: Into<u8>>(a: &mut T, b: [u8; 2]) -> Option<u8>", "One.\nTwo.\n", 4));
+        assert_eq!(f.clauses, [("requires".to_string(), "a.now < 9".to_string()), ("ensures".to_string(), "result ≡ x\n→ y".to_string())]);
+        assert_eq!((api.items["S"].shown.signature.as_str(), api.items["S"].shown.doc.as_str()), ("struct S { .. }", ""));
+        assert_eq!(api.items["impl S::i"].shown.doc, "Three.\n");
+        assert!(api.private.contains("m"));
     }
 
     fn change(old: &str, new: &str) -> Change {

@@ -60,6 +60,28 @@ adler2 2.0.1, as published on crates.io
 
 “Proved” means that Rattle proved the crate's code free of undefined behavior, with the features that it lists. It doesn't mean that the checksum is the right one: a Rust crate has no contracts that would say so. And it is about the code as Rattle compiles it, which is what you get here. Cargo compiles it with other settings, and [chapter 6](6-rust-crates.md) says when that matters.
 
+## See what it offers
+
+`rat map` lists what a package offers to others, with a pattern for the names. `rat show` has the details of one function:
+
+```console
+$ rat map 'counter.*'
+counter 0.1.0, path:../counter, no proof here yet
+  fn counter::next(n: u8) -> u8  [total, requires, ensures]
+$ rat show counter::next
+fn counter::next(n: u8) -> u8
+    requires { n < 255 }
+    ensures { result ≡ n + 1 }
+
+  The next number, if there is one.
+
+Marked: total
+From: counter 0.1.0, path:../counter, src/lib.rt:3
+Proof: no proof here yet
+```
+
+Both read the sources of the packages that your project uses, so you see the contracts of the very versions that you have. With `--json` they say it for programs. They read the source as it stands, so they can't see what a macro would write.
+
 ## Say what it may do
 
 ```console

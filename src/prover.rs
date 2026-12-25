@@ -9,7 +9,7 @@ use crate::util;
 use anyhow::{Context, Result, bail};
 pub use grotto_prover::{RECIPE, rattle, told};
 use grotto_prover::{docker, processors, ran};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -283,10 +283,16 @@ pub struct Asked<'a> {
     pub filters: &'a [String],
     pub ignored: bool,
     pub seconds: u32,
+    /// Those that needn't run.
+    pub known: BTreeSet<String>,
 }
 
 impl Asked<'_> {
-    fn wants(&self, name: &str) -> bool {
+    pub fn wants(&self, name: &str) -> bool {
+        !self.known.contains(name) && self.has_name(name)
+    }
+
+    pub fn has_name(&self, name: &str) -> bool {
         self.filters.is_empty() || self.filters.iter().any(|f| name.contains(f.as_str()))
     }
 }
@@ -315,6 +321,13 @@ fn object_steps(krate: &str, root: &str, conditions: &[String], uses: &[&str], b
         line("bodies", &with(&[("--output", "rtb"), ("--export-output", "rtg")], &reads)),
         line("object", &with(&[("--output", "rts")], &object)),
     ]
+}
+
+/// A hash of all that a test of the last unit can depend on, but for the clock and chance.
+pub fn inputs(units: &[&Unit]) -> Option<String> {
+    let mut all: String = units.last().and_then(|u| keys(units).remove(&u.name))?;
+    HARNESS.iter().for_each(|(path, text)| all += &format!("\n{path}\n{text}"));
+    Some(util::sha256(all.as_bytes()))
 }
 
 /// Compile the last unit with its tests, dependencies first, and run each test in a process of its own. Nothing is proved.
@@ -519,10 +532,22 @@ fn keys(units: &[&Unit]) -> BTreeMap<String, String> {
     keys
 }
 
+/// Which of these have a finished proof here, as they are now. None if the prover isn't running: this starts nothing.
+pub fn done(units: &[&Unit]) -> BTreeSet<String> {
+    let keys = keys(units);
+    let ask: String = keys.values().map(|key| format!("[ ! -e /rat/work/{key}/proved ] || echo {key}\n")).collect();
+    let said = ran(&["exec", "-i", &container(), "sh"], Some(&mut ask.as_bytes())).map(|done| done.stdout).unwrap_or_default();
+    let said = String::from_utf8_lossy(&said).into_owned();
+    keys.into_iter().filter(|(_, key)| said.lines().any(|l| l == key)).map(|(name, _)| name).collect()
+}
+
 /// The words of one step, from the recipe for a sample crate that uses only `std`.
 fn step_words(step: &str, unit: &Unit, at: &dyn Fn(&str, &str) -> String, below: &[&Unit]) -> Result<Vec<String>> {
     let sample = told("sample");
     let own = format!("gen/{sample}/{sample}.");
+    // A trial is the theorem's step, which then checks the crate's own specs itself.
+    let is_trial = step == "trial";
+    let step = if is_trial { "theorem" } else { step };
     let given: Vec<&str> = RECIPE["steps"][step].as_array().into_iter().flatten().filter_map(|w| w.as_str()).collect();
     let (name, krate) = (&unit.name, unit.krate());
     let mut words = vec![given.first().context("the recipe is empty")?.to_string(), step.to_string()];
@@ -562,20 +587,29 @@ fn step_words(step: &str, unit: &Unit, at: &dyn Fn(&str, &str) -> String, below:
     }
     for path in unit.files.keys().filter(|p| p.ends_with(".antt")) {
         let is_impls = path == "proofs/Impls.antt" || path.starts_with("proofs/Impls/");
-        let label = match path.split_once('/') {
-            Some(("specs", rest)) if step == "contracts" => rest.to_string(),
-            Some(("lemmas", rest)) if step == "contracts" => format!("Lemmas/{rest}"),
-            Some(("proofs", _)) if step == "contracts" && is_impls => format!("../{path}"),
-            Some(("proofs", rest)) if step == "theorem" => rest.to_string(),
-            _ => continue,
+        let spec = match path.split_once('/') {
+            Some(("specs", rest)) => Some(rest.to_string()),
+            Some(("lemmas", rest)) => Some(format!("Lemmas/{rest}")),
+            Some(("proofs", _)) if is_impls => Some(format!("../{path}")),
+            _ => None,
         };
-        words.extend(["--antt".to_string(), format!("{label}={}", at(name, path))]);
+        if let Some(label) = spec.filter(|_| step == "contracts" || is_trial) {
+            let option = if is_trial { "--spec" } else { "--antt" };
+            words.extend([option.to_string(), format!("{label}={}", at(name, path))]);
+        }
+        if let Some(rest) = path.strip_prefix("proofs/").filter(|_| step == "theorem") {
+            words.extend(["--antt".to_string(), format!("{rest}={}", at(name, path))]);
+        }
     }
     if step == "theorem" {
         for module in &unit.manifest.package.unproved {
             words.extend(["--unproved-module".to_string(), module.clone()]);
         }
-        words.extend(["--contracts".to_string(), made(name, "contracts")]);
+        if is_trial {
+            words.push("--trial".to_string());
+        } else {
+            words.extend(["--contracts".to_string(), made(name, "contracts")]);
+        }
     }
     if given.contains(&"--untracked") {
         words.push("--untracked".to_string());
@@ -583,6 +617,13 @@ fn step_words(step: &str, unit: &Unit, at: &dyn Fn(&str, &str) -> String, below:
     words.push(at(name, &unit.root));
     Ok(words)
 }
+
+/// A proof can take 5 GB, so only a few run at once, whoever asked for them.
+const SLOT: &str = "while :; do for slot in 1 2 3 4; do exec 7> /rat/locks/slot$slot; flock -n 7 && break 2; done; sleep 1; done";
+
+/// The folder with the paths of the recipe, which start at /rattle, and with rat's own work beside them.
+const VIEW: &str = "mkdir -p /rat/work /rat/view /rat/locks; exec 9> /rat/locks/view; flock 9
+for p in /rattle/bazel-out /rattle/external /rat/work; do [ -e /rat/view/${p##*/} ] || ln -s $p /rat/view/${p##*/}; done; exec 9>&-";
 
 /// Prints a proof's log for `prove` to read. The first errors matter most, and the last lines say why it stopped, so a very
 /// long log loses its middle. awk ends the last line too, or the next package's verdict would be lost in it.
@@ -596,8 +637,77 @@ const SHOW: &str = r#"show() {
 }
 "#;
 
+fn start_of_steps() -> String {
+    let each = RECIPE["environment"].as_object().into_iter().flatten();
+    let set: String = each.map(|(k, v)| format!("export {k}={}\n", quoted(v.as_str().unwrap_or_default()))).collect();
+    format!("cd /rat/view\n{set}")
+}
+
+fn step_line(words: &[String], seconds: u32) -> String {
+    let line: Vec<String> = words.iter().map(|w| if w == "$threads" { w.clone() } else { quoted(w) }).collect();
+    format!("timeout -k 5 {seconds} {}\n", line.join(" "))
+}
+
+/// The name of a function in Rattle's proofs. They write `a::b` as `a-b`.
+fn in_proofs(name: &str) -> String {
+    name.trim_end_matches("::").replace("::", "-")
+}
+
+/// Check only the last unit's functions whose names start with one of these, and what they use. The units below it are
+/// proved. Says whether they passed, and what Rattle said. This is no proof, and nothing that rat keeps says that it was one.
+/// AnTT's cache stays, so the next trial is faster.
+pub fn trial(units: &[&Unit], seconds: u32, only: &[String]) -> Result<(bool, String)> {
+    let (unit, below) = units.split_last().context("nothing to prove")?;
+    if let Some(bad) = prove(below, seconds)?.into_iter().find(|v| !v.proved) {
+        bail!("`{}` uses `{}`, which isn't proved.\n{}", unit.name, bad.name, bad.log.trim());
+    }
+    let mut keys = keys(units);
+    // The same for each trial of this package on top of the same ones.
+    let uses: Vec<String> = unit.uses.iter().map(|u| format!("{u} {}", keys[u])).collect();
+    let said = format!("trial\n{STEPS}\n{}\n{}\n{:?}\n{}", told("id"), unit.krate(), conditions(unit), uses.join("\n"));
+    let key = util::sha256(said.as_bytes())[..32].to_string();
+    keys.insert(unit.name.clone(), format!("{key}/now"));
+    let at = |name: &str, path: &str| format!("work/{}/{path}", keys[name]);
+    let mut words = step_words("trial", unit, &at, &crate::project::below(units, unit))?;
+    let root = words.pop().context("the recipe is empty")?;
+    let out = words.iter().position(|w| w == "--output").context("the recipe has no output")? + 1;
+    // Beside the sources, which each trial writes anew, so that the cache stays.
+    words[out] = format!("work/{key}/{}.theorem", unit.krate());
+    words.extend(only.iter().flat_map(|name| ["--only".to_string(), in_proofs(name)]));
+    words.push(root);
+    let line = start_of_steps() + &step_line(&words, seconds);
+    let mut files: Vec<(String, Vec<u8>)> = unit.files.iter().map(|(p, b)| (format!("now/{p}"), b.clone())).collect();
+    files.push(("steps".to_string(), line.into_bytes()));
+    let steps = format!(
+        "export d; export threads={}
+{VIEW}
+cd \"$d\"; $unpack
+exec 8> /rat/locks/{key}; flock 8; mkdir -p /rat/work/{key}; touch /rat/work/{key}
+rm -rf /rat/work/{key}/now; mv \"$d/now\" /rat/work/{key}/now
+{SLOT}
+said=checked; sh -e steps > log 2>&1 || {{
+  case $? in 124|137|143) echo 'error: a step took more than {seconds} s, {STOPPED}' >> log;; esac
+  said=failed
+}}
+{SHOW}echo $said; show log\n",
+        processors()?.div_ceil(2)
+    );
+    let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
+    let done = script(&container(), &steps, &tar)?;
+    if !done.status.success() {
+        bail!("the prover stopped. {}", String::from_utf8_lossy(&done.stderr).trim());
+    }
+    let said = String::from_utf8_lossy(&done.stdout).into_owned();
+    let (word, log) = said.split_once('\n').context("the prover said nothing")?;
+    let log: String = log.lines().filter_map(|l| l.strip_prefix("| ")).map(|l| format!("{l}\n")).collect();
+    Ok((word == "checked", log.replace(&format!("work/{key}/now/"), &format!("{}/", unit.name))))
+}
+
 /// Prove each unit against the exact versions below it, dependencies first. A proof that was done before is kept.
 pub fn prove(units: &[&Unit], seconds: u32) -> Result<Vec<Verdict>> {
+    if units.is_empty() {
+        return Ok(vec![]);
+    }
     let keys = keys(units);
     let at = |name: &str, path: &str| format!("work/{}/{path}", keys[name]);
     let mut files: Vec<(String, Vec<u8>)> = vec![];
@@ -605,18 +715,9 @@ pub fn prove(units: &[&Unit], seconds: u32) -> Result<Vec<Verdict>> {
     for unit in units {
         let below = crate::project::below(units, unit);
         depth.insert(&unit.name, unit.uses.iter().filter_map(|u| depth.get(u.as_str())).max().map_or(0, |d| d + 1));
-        let mut steps = String::from("cd /rat/view\n");
-        let set: String = RECIPE["environment"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(k, v)| format!("export {k}={}\n", quoted(v.as_str().unwrap_or_default())))
-            .collect();
-        steps += &set;
+        let mut steps = start_of_steps();
         for step in ["interface", "contracts", "theorem", "typing"] {
-            let words = step_words(step, unit, &at, &below)?;
-            let line: Vec<String> = words.iter().map(|w| if w == "$threads" { "$threads".to_string() } else { quoted(w) }).collect();
-            steps += &format!("timeout -k 5 {seconds} {}\n", line.join(" "));
+            steps += &step_line(&step_words(step, unit, &at, &below)?, seconds);
         }
         let key = &keys[&unit.name];
         files.push((format!("{key}.name"), unit.krate().into_bytes()));
@@ -624,13 +725,11 @@ pub fn prove(units: &[&Unit], seconds: u32) -> Result<Vec<Verdict>> {
         files.push((format!("{key}/needs"), unit.uses.iter().map(|u| format!("{}\n", keys[u])).collect::<String>().into_bytes()));
         files.extend(unit.files.iter().map(|(p, b)| (format!("{key}/{p}"), b.clone())));
     }
-    // The recipe's paths start at /rattle, and rat's own work is beside them.
     let mut steps = format!(
         "export d
 free=$(df -Pk /rat | tail -1 | awk '{{print $4}}')
 [ \"$free\" -gt 2000000 ] || {{ echo \"its disk is nearly full, with $((free / 1024)) MB free. Docker holds it: \\`docker system df\\` shows what is there\" >&2; exit 1; }}
-mkdir -p /rat/work /rat/view /rat/locks; exec 9> /rat/locks/view; flock 9
-for p in /rattle/bazel-out /rattle/external /rat/work; do [ -e /rat/view/${{p##*/}} ] || ln -s $p /rat/view/${{p##*/}}; done; exec 9>&-
+{VIEW}
 cd \"$d\"; $unpack
 cat > one <<'END'
 # Another rat may want the same proof. It waits here, and then finds it done.
@@ -638,8 +737,7 @@ exec 8> /rat/locks/$1; flock 8; cd /rat/work
 if [ -e $1/proved ]; then touch $1; cd $1; else
   rm -rf $1; mv \"$d/$1\" $1; cd $1
   for each in $(cat needs); do [ -e ../$each/proved ] || {{ echo 'error: a package that this one uses is not proved' > \"$d/$1.log\"; exit 0; }}; done
-  # A proof can take 5 GB, so only a few run at once, whoever asked for them.
-  while :; do for slot in 1 2 3 4; do exec 7> /rat/locks/slot$slot; flock -n 7 && break 2; done; sleep 1; done
+  {SLOT}
   if sh -e steps > log 2>&1; then touch proved; else
     case $? in 124|137|143) echo 'error: a step took more than {seconds} s, {STOPPED}' >> log;; esac
   fi
@@ -724,6 +822,11 @@ mod tests {
         assert_eq!(long.matches("KB of the log here]").count(), 1);
         // Every line is whole.
         assert!(long.lines().all(|l| l == "next" || l.starts_with("| [rat left out about ") || (l.starts_with("| error ") && l.ends_with("𝓁"))));
+    }
+
+    #[test]
+    fn a_trials_names() {
+        assert_eq!(["a::b", "a::", "impl-P-get", "next"].map(in_proofs), ["a-b", "a", "impl-P-get", "next"]);
     }
 
     #[test]

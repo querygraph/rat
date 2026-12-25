@@ -98,6 +98,19 @@ pick 0.1.0
 
 [The Rattle Guide](https://firstpair.org/rattle-guide/) has more about contracts, and about what to do when the default tactic can't find a proof.
 
+## While you work on a proof
+
+In a large package, a whole proof can take minutes. `--only` checks the functions whose names start with a word, and what they use:
+
+```console
+$ rat prove --only larger
+`larger` checks, with what it uses, in 3.9 s. This was a trial: only `rat prove` proves the package.
+```
+
+This is a trial, and no proof: other functions may fail, and nothing takes it for a verdict. rat keeps what the prover worked out, so the next trial of the package is faster.
+
+Write a function in a module as `shapes::area`. Rattle has its own names for methods, such as `impl-Circle-area`. Its messages show them, and `--only` takes them too.
+
 ## Tests have contracts to keep
 
 A test is code, and it calls your functions as anybody does. `rat test` runs it without a proof. `rat test --prove` also proves that the tests themselves can't fail:
@@ -128,6 +141,16 @@ pick 0.1.0
 That runs the tests with `equals` in their names. Each test has a process of its own, so one that never ends stops only itself, after 60 seconds or what `--timeout` says. A test that needs files gets an empty folder, and finds its path in the variable `TEST_TMPDIR`.
 
 `#[should_panic]` and `#[ignore]` work as in Rust. A package that only your tests need goes in with `rat add --dev NAME`. Those who use your package never get it.
+
+`--affected` leaves out the tests that passed before, if nothing in the package or in what it uses has changed since:
+
+```console
+$ rat test --affected
+pick 0.1.0: 2 tests passed before, and nothing changed since
+0 passed, 0 failed, 2 not run again, in 0.0 s
+```
+
+That looks at whole packages, so one changed line runs all of a package's tests again. It helps most in a workspace with many packages. A test that failed always runs again.
 
 ## What “proved” covers
 

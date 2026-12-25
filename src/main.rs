@@ -5,6 +5,7 @@ mod cargo;
 mod den;
 mod iface;
 mod manifest;
+mod map;
 mod outdated;
 mod pack;
 mod project;
@@ -21,7 +22,7 @@ use manifest::{Cap, ROX};
 use project::{Member, Mode, Project};
 use semver::{Version, VersionReq};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
@@ -101,6 +102,9 @@ enum Cmd {
         /// Run those marked #[ignore] too
         #[arg(long)]
         ignored: bool,
+        /// Leave out tests that passed before, if nothing in their package or in what it uses has changed since
+        #[arg(long)]
+        affected: bool,
         /// Check the proofs too, of the tests and of all that they use
         #[arg(long)]
         prove: bool,
@@ -114,6 +118,9 @@ enum Cmd {
     },
     /// Check the proofs of the project and of all that it uses, together
     Prove {
+        /// While you work: check just this package's functions whose names start with PREFIX, and what they use. That is no proof
+        #[arg(long, value_name = "PREFIX", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        only: Vec<String>,
         /// How many seconds one step may take
         #[arg(long, default_value_t = prover::PATIENCE, value_parser = clap::value_parser!(u32).range(1..))]
         timeout: u32,
@@ -172,6 +179,20 @@ enum Cmd {
     },
     /// Show a package, or a roxified crate as rox:NAME
     Info {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List what packages offer: this project's own, or whatever a pattern such as `json.*` finds in those that it uses too
+    Map {
+        /// Starts of names, or names with `*` for any text. Both `json::parse` and `json.parse` will do
+        patterns: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a function or type: what it requires and ensures, the definitions that this uses, and what is proved
+    Show {
+        /// A path like `json::parse`, or just its end
         name: String,
         #[arg(long)]
         json: bool,
@@ -406,10 +427,12 @@ fn go(cli: Cli) -> Result<()> {
             }
             std::process::exit(prover::run(&bytes, &args)?)
         }
-        Cmd::Test { names, ignored, prove, timeout, locked, json } => {
-            test(&open()?, mode(locked), &prover::Asked { filters: &names, ignored, seconds: timeout }, prove, json)
+        Cmd::Test { names, ignored, affected, prove, timeout, locked, json } => {
+            let asked = prover::Asked { filters: &names, ignored, seconds: timeout, known: BTreeSet::new() };
+            test(&open()?, mode(locked), asked, affected, prove, json)
         }
-        Cmd::Prove { timeout, locked, json } => prove(&open()?, mode(locked), timeout, json),
+        Cmd::Prove { only, timeout, locked, json } if only.is_empty() => prove(&open()?, mode(locked), timeout, json),
+        Cmd::Prove { only, timeout, locked, json } => trial(&open()?, mode(locked), timeout, &only, json),
         Cmd::Vendor => {
             let project = open()?;
             let mut units = project.units(&project.settle(Mode::Usual, &[])?, &project.chosen(), false)?;
@@ -442,6 +465,8 @@ fn go(cli: Cli) -> Result<()> {
         Cmd::Audit { json } => audit(&open()?, json),
         Cmd::Search { words, json } => search(any_client(offline, &only)?, &words, json),
         Cmd::Info { name, json } => info(any_client(offline, &only)?, &name, json),
+        Cmd::Map { patterns, json } => map::list(&open()?, &patterns, json),
+        Cmd::Show { name, json } => map::show(&open()?, &name, json),
         Cmd::Diff { name, old, new, json } => diff(offline, &only, name, old, new, json),
         Cmd::Bump => {
             let project = open()?;
@@ -917,6 +942,35 @@ fn prove(project: &Project, mode: Mode, seconds: u32, as_json: bool) -> Result<(
     Ok(())
 }
 
+/// Check some functions of one package.
+fn trial(project: &Project, mode: Mode, seconds: u32, only: &[String], as_json: bool) -> Result<()> {
+    let member = project.one()?;
+    let units = project.units(&project.settle(mode, &[])?, &[member], false)?;
+    prover::start()?;
+    let started = std::time::Instant::now();
+    let (passed, log) = prover::trial(&units.iter().collect::<Vec<_>>(), seconds, only)?;
+    let names = format!("`{}`", only.join("`, `"));
+    if as_json {
+        let said = json!({"rattle": prover::rattle(), "trial": true, "name": member.name(), "only": only, "checked": passed, "log": log});
+        println!("{}", serde_json::to_string_pretty(&said)?);
+    } else {
+        log.trim().lines().for_each(|line| println!("    {line}"));
+    }
+    if log.contains("no function's name starts with") {
+        bail!("Rattle writes `a::b` as `a-b`, and the method `get` of `P` as `impl-P-get`. Its messages have each function's name.");
+    }
+    if !passed {
+        bail!("not all of {names} checks");
+    }
+    if !as_json {
+        println!(
+            "{names} checks, with what it uses, in {:.1} s. This was a trial: only `rat prove` proves the package.",
+            started.elapsed().as_secs_f32()
+        );
+    }
+    Ok(())
+}
+
 fn verdict_list(verdicts: &[prover::Verdict], units: &[project::Unit]) -> Vec<serde_json::Value> {
     let each = verdicts.iter().zip(units);
     each.map(|(v, u)| json!({"name": v.name, "version": u.manifest.package.version, "proved": v.proved, "log": v.log})).collect()
@@ -932,18 +986,57 @@ fn show_verdicts(verdicts: &[prover::Verdict], units: &[project::Unit]) {
     }
 }
 
-fn test(project: &Project, mode: Mode, asked: &prover::Asked, prove: bool, as_json: bool) -> Result<()> {
+/// What a package's tests said, for `rat test --affected`. It is about one state of the sources: `inputs` is their hash.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Tested {
+    inputs: String,
+    /// Whether all of its tests are below, and not just some that somebody asked for.
+    whole: bool,
+    /// `passed`, `failed` or `ignored`.
+    tests: BTreeMap<String, String>,
+}
+
+fn result(test: &prover::Test) -> &'static str {
+    test.passed.map_or("ignored", |p| if p { "passed" } else { "failed" })
+}
+
+fn test(project: &Project, mode: Mode, mut asked: prover::Asked, affected: bool, prove: bool, as_json: bool) -> Result<()> {
     let members = project.some()?;
     let lock = project.settle(mode, &[])?;
     prover::start()?;
     let started = std::time::Instant::now();
-    let (mut passed, mut failed, mut ignored, mut unproved, mut list) = (0, 0, 0, 0, vec![]);
+    let (mut passed, mut failed, mut ignored, mut unchanged, mut unproved, mut list) = (0, 0, 0, 0, 0, vec![]);
     for member in members {
         let mut units = project.units(&lock, &[member], true)?;
         let version = &member.manifest.package.version;
-        let tests = prover::test(&units.iter().collect::<Vec<_>>(), asked)?;
+        let inputs = prover::inputs(&units.iter().collect::<Vec<_>>()).context("no package")?;
+        let place = member.dir.join(".rat/tested.json");
+        let kept = std::fs::read(&place).ok().and_then(|b| serde_json::from_slice::<Tested>(&b).ok());
+        let mut kept = kept.filter(|k| k.inputs == inputs).unwrap_or(Tested { inputs, ..Tested::default() });
+        let has_passed = kept.tests.iter().filter(|(name, said)| affected && *said == "passed" && asked.has_name(name));
+        asked.known = has_passed.map(|(name, _)| name.clone()).collect();
+        // Building them takes most of the time, so don't if none will run.
+        let left = kept.tests.iter().any(|(name, said)| asked.wants(name) && (said != "ignored" || asked.ignored));
+        let tests = if affected && kept.whole && !left { vec![] } else { prover::test(&units.iter().collect::<Vec<_>>(), &asked)? };
+        kept.whole |= asked.filters.is_empty();
+        kept.tests.extend(
+            tests
+                .iter()
+                .filter(|t| t.passed.is_some() || !kept.tests.contains_key(&t.name))
+                .map(|t| (t.name.clone(), result(t).into()))
+                .collect::<Vec<_>>(),
+        );
+        // This only saves time, so a folder that can't be written to is no error.
+        let _ = util::write(&place, &serde_json::to_vec(&kept)?);
+        let same = asked.known.len();
+        unchanged += same;
         if !as_json {
-            println!("{} {version}{}", member.name(), if tests.is_empty() { ": no tests to run" } else { "" });
+            let said = match (tests.is_empty(), same) {
+                (true, 0) => ": no tests to run".to_string(),
+                (_, 0) => String::new(),
+                (_, n) => format!(": {} passed before, and nothing changed since", count(n, "test")),
+            };
+            println!("{} {version}{said}", member.name());
         }
         for test in &tests {
             let mark = match test.passed {
@@ -964,7 +1057,7 @@ fn test(project: &Project, mode: Mode, asked: &prover::Asked, prove: bool, as_js
             }
         }
         let mut proofs = json!(null);
-        if prove && !tests.is_empty() {
+        if prove && (same > 0 || !tests.is_empty()) {
             units.push(prover::io_harness(units.last().context("no package")?)?);
             let verdicts = prover::prove(&units.iter().collect::<Vec<_>>(), prover::PATIENCE)?;
             unproved += verdicts.iter().filter(|v| !v.proved).count();
@@ -973,18 +1066,21 @@ fn test(project: &Project, mode: Mode, asked: &prover::Asked, prove: bool, as_js
                 show_verdicts(&verdicts, &units);
             }
         }
-        let result = |t: &prover::Test| t.passed.map_or("ignored", |p| if p { "passed" } else { "failed" });
-        let tests: Vec<_> =
+        let mut tests: Vec<_> =
             tests.iter().map(|t| json!({"name": t.name, "result": result(t), "why": t.why, "seconds": t.seconds, "output": t.output})).collect();
+        tests.extend(asked.known.iter().map(|name| json!({"name": name, "result": "unchanged"})));
         list.push(json!({"name": member.name(), "version": version, "tests": tests, "proofs": proofs}));
     }
     if as_json {
         println!("{}", serde_json::to_string_pretty(&json!({"rattle": prover::rattle(), "packages": list}))?);
     } else {
-        let more = if ignored > 0 { format!(", {ignored} ignored") } else { String::new() };
+        let mut more = if ignored > 0 { format!(", {ignored} ignored") } else { String::new() };
+        if unchanged > 0 {
+            more += &format!(", {unchanged} not run again");
+        }
         println!("{passed} passed, {failed} failed{more}, in {:.1} s", started.elapsed().as_secs_f32());
     }
-    if passed + failed + ignored == 0 && !asked.filters.is_empty() {
+    if passed + failed + ignored + unchanged == 0 && !asked.filters.is_empty() {
         bail!("no test has `{}` in its name", asked.filters.join("` or `"));
     }
     match (failed, unproved) {
