@@ -482,16 +482,22 @@ fn a_proof_can_be_stopped() {
     let container = format!("rat-{}", grotto_prover::told("id"));
     let name = format!("slow{}", std::process::id());
     w.ok(".", &["new", &name]);
+    // Far more than can be proved before rat is killed below.
     let many: String =
-        (0..300).map(|n| format!("pub fn f{n}(a: u32, b: u32) -> u32 {{ if a < b {{ a / 2 + {n} % 7 }} else {{ b / 2 }} }}\n")).collect();
+        (0..1500).map(|n| format!("pub fn f{n}(a: u32, b: u32) -> u32 {{ if a < b {{ a / 2 + {n} % 7 }} else {{ b / 2 }} }}\n")).collect();
     w.write(&format!("{name}/src/lib.rt"), &many);
     let (good, said) = w.rat(&name, &["prove", "--timeout", "1"]);
     assert!(!good && said.contains("took more than 1 s"), "{said}");
-    // Whoever stops rat stops the proof.
-    let runs = || {
-        let done = Command::new("docker").args(["exec", &container, "ps", "-o", "args"]).output().unwrap();
-        String::from_utf8_lossy(&done.stdout).lines().filter(|l| l.contains(&format!("--crate-name {name}"))).count()
+    // Whoever stops rat stops the proof. This looks from inside the container, since on a busy machine each `docker exec` can
+    // take longer than a short proof. The brackets keep it from finding itself.
+    let until = |seconds: u32, is: &str, times: u32| {
+        let look = format!("ps -o args | grep -q -e '--crate-name [s]{}'", &name[1..]);
+        let steps = format!(
+            "n=0; seen=0; while [ $n -lt {seconds}0 ]; do if {is} {look}; then seen=$((seen + 1)); else seen=0; fi; [ $seen -lt {times} ] || exit 0; sleep 0.1; n=$((n + 1)); done; exit 1"
+        );
+        Command::new("docker").args(["exec", &container, "sh", "-c", &steps]).spawn().unwrap()
     };
+    let mut started = until(300, "", 1);
     let mut rat = Command::new(env!("CARGO_BIN_EXE_rat"))
         .arg("prove")
         .current_dir(w.at(&name))
@@ -500,19 +506,18 @@ fn a_proof_can_be_stopped() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let wait = |seconds: u32, what: &dyn Fn() -> bool| {
-        (0..10 * seconds).any(|_| {
-            what() || {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                false
-            }
-        })
-    };
     // Others may hold every slot.
-    assert!(wait(300, &|| runs() > 0), "the proof never started");
+    let has_started = started.wait().unwrap().success();
     rat.kill().unwrap();
     rat.wait().unwrap();
-    assert!(wait(10, &|| runs() == 0), "the proof goes on with no rat");
+    assert!(has_started, "the proof never started");
+    // There are moments without one between the steps of a proof.
+    assert!(until(30, "!", 30).wait().unwrap().success(), "the proof goes on with no rat");
+    // It was cut off, and didn't just come to its end.
+    let find = format!("cd /rat/work; for each in $(grep -l -e '{name}' */steps); do ls ${{each%/steps}}; done");
+    let left = Command::new("docker").args(["exec", &container, "sh", "-c", &find]).output().unwrap();
+    let left = String::from_utf8_lossy(&left.stdout).into_owned();
+    assert!(left.contains("steps") && !left.lines().any(|l| l == "proved"), "{left}");
 }
 
 /// A proof is for the features that it was made with. Turning one off can add code too.
