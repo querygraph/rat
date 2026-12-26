@@ -77,6 +77,7 @@ A proof is about exact versions. When a package below gets a new release, new pr
 
 ```console
 $ rat den reprove den
+Proving 1 release from nothing
 ✓ counter 0.1.0 with Rattle 3237c1496
 1 release checked: 1 proved, 0 failed, 0 without an answer. Sign the den to say so.
 ```
@@ -94,7 +95,7 @@ $ rat den index den counter --url https://den.example.com --owner 1000001=you
 Listed counter 0.1.0
 Now `rat den site`, which tells how to use the index, and `rat den check`
 $ rat den site den
-Wrote 2 pages
+Wrote 3 pages
 $ rat den check den
 The den is sound, with 1 release
 ```
