@@ -98,7 +98,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo install --git https://github.com/querygraph/rat --tag v0.2.0
+      - run: cargo install --git https://github.com/querygraph/rat --tag v0.3.0
       - run: rat lock --check     # rat.lock fits rat.toml, and every grant is there
       - run: rat test --locked
       - run: rat prove --locked
