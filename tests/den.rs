@@ -1276,3 +1276,151 @@ fn login_and_logout() {
     let (good, said) = run(&url, ".", &["logout"], "", None);
     assert!(!good && said.contains("has a mistake") && !said.contains("den_secret"), "{said}");
 }
+
+/// Many repositories have a library at the top, and its parts in folders beside src/.
+#[test]
+fn a_package_at_the_top_of_a_workspace() {
+    let w = World::new();
+    w.publish("json", "1.0.0", F, "", 30);
+    let top = "[workspace]\nmembers = [\"parts/*\"]\n\n[package]\nname = \"frame\"\nversion = \"0.1.0\"\ndescription = \"Frames\"\nlicense = \"MIT\"\n\n[dependencies]\nfloats = { version = \"0.1.0\", path = \"parts/floats\" }\n";
+    let part = |name: &str, more: &str| {
+        w.package(&format!("frame/parts/{name}"), "0.1.0", F, "");
+        let text = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"Part\"\nlicense = \"MIT\"\n\n{more}\n");
+        std::fs::write(w.at(&format!("frame/parts/{name}/rat.toml")), text).unwrap();
+    };
+    part("floats", "[dependencies]");
+    // A whole path to another member leads to the same package as its name does.
+    let whole = w.at("frame/parts/floats").display().to_string();
+    part("codecs", &format!("[dependencies]\nfloats = {{ version = \"0.1.0\", path = {whole:?} }}"));
+    // Its parts can use the one at the top.
+    part("tour", "[dependencies]\nframe = { version = \"0.1.0\", path = \"../..\" }\ncodecs = { version = \"0.1.0\", path = \"../codecs\" }");
+    w.package("frame", "0.1.0", F, "");
+    std::fs::write(w.at("frame/rat.toml"), top).unwrap();
+    w.ok("frame", &["lock"]);
+    let lock = w.lock("frame");
+    assert!(lock.contains("members = [\"frame\", \"codecs\", \"floats\", \"tour\"]") && lock.contains("source = \"path:\"\n"), "{lock}");
+    assert!(!lock.contains(&*w.dir.path().to_string_lossy()), "{lock}");
+    assert!(w.ok("frame/parts/tour", &["why", "floats"]).contains("tour → frame 0.1.0 → floats 0.1.0"));
+
+    // At the top a command is about all, and one that needs a single package takes the one that is there.
+    w.ok("frame", &["add", "json", "--grant", "unproved"]);
+    let now = std::fs::read_to_string(w.at("frame/rat.toml")).unwrap();
+    assert!(
+        now.contains("json = [\"unproved\"]")
+            && now.contains("path = \"parts/floats\" }\njson = \"1.0.0\"")
+            && now.contains("members = [\"parts/*\"]"),
+        "{now}"
+    );
+    w.ok("frame", &["remove", "json"]);
+    w.ok("frame", &["add", "-p", "tour", "json", "--grant", "unproved"]);
+    w.ok("frame", &["remove", "-p", "tour", "json"]);
+    assert!(std::fs::read_to_string(w.at("frame/rat.toml")).unwrap().starts_with(top));
+
+    // All of it goes out, with what others use first. What the den gets says nothing of the workspace.
+    std::fs::create_dir(w.at("den/owners")).unwrap();
+    std::fs::write(w.at("den/owners/codecs.json"), "{}").unwrap();
+    let said = w.ok("frame", &["publish", "--to", "../den", "--unproved"]);
+    let order: Vec<_> = ["floats", "frame", "codecs", "tour"].iter().map(|n| said.find(&format!("{n} 0.1.0 is in the den")).unwrap()).collect();
+    assert!(order[0] < order[1] && order[0] < order[2] && order[1] < order[3] && order[2] < order[3], "{said}");
+    let names = said.split("for name in ").nth(1).unwrap().split(';').next().unwrap();
+    let names: std::collections::BTreeSet<_> = names.split(' ').collect();
+    assert_eq!(names, ["floats", "frame", "tour"].into(), "{said}");
+    assert_eq!(said.matches("open a pull request").count(), 1, "{said}");
+    w.ok(".", &["den", "check", "den"]);
+    w.sign();
+    w.package("user", "0.1.0", F, "");
+    w.ok("user", &["add", "frame", "floats", "--grant", "unproved"]);
+    w.ok("user", &["vendor"]);
+    let theirs = std::fs::read_to_string(w.at("user/vendor/frame/rat.toml")).unwrap();
+    assert!(!theirs.contains("workspace") && theirs.contains("floats = \"^0.1.0\""), "{theirs}");
+    assert!(!w.at("user/vendor/frame/parts").exists());
+    let again = w.ok("frame", &["publish", "--to", "../den", "--unproved"]);
+    assert!(again.contains("tour 0.1.0 is in the den already") && !again.contains("pull request"), "{again}");
+
+    // Bazel's files, where the top has both parts.
+    w.ok("frame", &["bazel"]);
+    let build = |folder: &str| std::fs::read_to_string(w.at(folder).join("BUILD.bazel")).unwrap();
+    assert!(build("frame").contains("@scutes//frame:defs.bzl") && build("frame/parts/tour").contains("@scutes//tour:defs.bzl"));
+    w.ok("frame/parts/tour", &["bazel", "--check"]);
+
+    // A new package joins the list. One in the top's own src/ would be in two packages.
+    w.ok("frame", &["new", "extra"]);
+    assert!(std::fs::read_to_string(w.at("frame/rat.toml")).unwrap().contains("members = [\"parts/*\", \"extra\"]"));
+    w.fails("frame", &["new", "frame"], "has a package called `frame`, in the folder at the top");
+    std::fs::write(w.at("frame/rat.toml"), top.replace("parts/*", "src/deep")).unwrap();
+    w.fails("frame", &["lock"], "inside the package at the top");
+    std::fs::write(w.at("frame/rat.toml"), "[workspace]\nmembers = []\n\n[dependencies]\njson = \"1\"\n").unwrap();
+    w.fails("frame", &["lock"], "there is no [package]");
+}
+
+/// A den that was made by hand could hold one, and rat 0.2.0 can't read that.
+#[test]
+fn a_published_package_lists_no_others() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    let place = w.at("den/pkg/base/1.0.0.tar.gz");
+    let place = if place.exists() { place } else { find(&w.at("den/pkg"), "gz") };
+    let mut old = tar::Archive::new(flate2::read::GzDecoder::new(std::fs::File::open(&place).unwrap()));
+    let mut new = tar::Builder::new(flate2::write::GzEncoder::new(vec![], Default::default()));
+    for entry in old.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let (mut header, path, mut bytes) = (entry.header().clone(), entry.path().unwrap().into_owned(), vec![]);
+        entry.read_to_end(&mut bytes).unwrap();
+        if path.ends_with("rat.toml") {
+            bytes.extend(b"\n[workspace]\nmembers = []\n");
+        }
+        header.set_size(bytes.len() as u64);
+        new.append_data(&mut header, path, &bytes[..]).unwrap();
+    }
+    let bytes = new.into_inner().unwrap().finish().unwrap();
+    std::fs::write(&place, &bytes).unwrap();
+    let hash: String = <sha2::Sha256 as sha2::Digest>::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    w.edit("base", |index| index["versions"][0]["sha256"] = hash.into());
+    std::fs::remove_file(w.at("den/den.json")).unwrap();
+    std::fs::remove_file(w.at("den/den.signed")).unwrap();
+    w.fails(".", &["den", "check", "den"], "lists other packages");
+}
+
+fn find(dir: &Path, end: &str) -> PathBuf {
+    let mut open = vec![dir.to_path_buf()];
+    while let Some(dir) = open.pop() {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            match entry.path() {
+                p if p.is_dir() => open.push(p),
+                p if p.extension().is_some_and(|e| e == end) => return p,
+                _ => {}
+            }
+        }
+    }
+    panic!("no .{end}");
+}
+
+/// A long download can break in the middle. rat gets it again, and gives up in the end.
+#[test]
+fn a_connection_that_breaks() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    let run = |whole_from: usize| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let folder = w.at("den");
+        std::thread::spawn(move || {
+            for (n, mut stream) in listener.incoming().flatten().enumerate() {
+                let mut request = [0; 4096];
+                let size = stream.read(&mut request).unwrap_or(0);
+                let path = String::from_utf8_lossy(&request[..size]).split(' ').nth(1).unwrap_or("/").trim_start_matches('/').to_string();
+                let (status, body) = std::fs::read(folder.join(path)).map_or(("404 Not Found", vec![]), |b| ("200 OK", b));
+                let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let _ = stream.write_all(if n < whole_from { &body[..body.len() / 2] } else { &body });
+            }
+        });
+        w.package("app", "0.1.0", F, "");
+        let _ = std::fs::remove_file(w.at("app/rat.lock"));
+        let _ = std::fs::remove_dir_all(w.at("cache"));
+        w.rat_at(&url, "app", &["add", "base", "--grant", "unproved"])
+    };
+    let (good, said) = run(2);
+    assert!(good && said.contains("+ base 1.0.0") && said.matches("the connection broke").count() == 2, "{said}");
+    let (good, said) = run(usize::MAX);
+    assert!(!good && said.matches("the connection broke").count() == 3 && said.contains("can't get"), "{said}");
+}

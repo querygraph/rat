@@ -108,6 +108,7 @@ pub fn published(manifest: &Manifest) -> Result<Manifest> {
     out.grants.clear();
     out.policy = Default::default();
     out.den = None;
+    out.workspace = None;
     Ok(out)
 }
 

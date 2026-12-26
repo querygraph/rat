@@ -47,6 +47,24 @@ shapes = "0.1.0"
 
 The `rat.toml` at the top has the members, and `[grants]`, `[policy]` and `[den]` for all of them. `rat publish` publishes each library that the den doesn't have yet, in the right order.
 
+The folder at the top can be a package itself. Many repositories have a library there, and its parts in folders beside `src/`. Then one `rat.toml` has both:
+
+```toml
+[package]
+name = "frame"
+version = "0.1.0"
+description = "Tables with named columns"
+license = "MIT"
+
+[dependencies]
+floats = "0.1.0"
+
+[workspace]
+members = ["floats", "codecs"]
+```
+
+At the top, `rat prove`, `rat test` and `rat publish` are about all of them. A command that needs one package, such as `rat add`, takes the one at the top.
+
 ## Bazel
 
 Rattle's own build uses Bazel, and it goes further than `rat prove`. It gives Rattle's verdict on the finished program, and not only on the theorems. For a program that people rely on, take that step too.

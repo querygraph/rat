@@ -74,6 +74,8 @@ The rat.toml at the top lists the packages, and holds `[grants]`, `[policy]` and
 members = ["shapes", "app", "tools/*"]
 ```
 
+If the folder at the top is a package too, put `[workspace]` in its `rat.toml` beside `[package]`. Then `rat publish` there sends the whole repository.
+
 ## Bazel
 
 Rattle's own rules are for Bazel. `rat bazel` sets a project up for them once:

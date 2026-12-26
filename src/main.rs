@@ -507,11 +507,25 @@ fn go(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Publish { to: Some(to), unproved } => {
-            for (name, release) in release::publish(&open()?, &den::Folder(to.clone()), unproved)? {
+            let folder = den::Folder(to.clone());
+            let new = release::publish(&open()?, &folder, unproved)?;
+            for (name, release) in &new {
                 let how = if release.proof.is_some() { "proved" } else { "not proved" };
                 println!("{name} {} is in the den at {}, {how}\nsha256 {}", release.version, to.display(), release.sha256);
-                println!("Commit it there and open a pull request. The den's keeper checks it again and signs.");
             }
+            if new.is_empty() {
+                return Ok(());
+            }
+            // A den that takes pull requests wants to know whose a new name is.
+            let owners = to.join("owners");
+            let unowned = |name: &&str| owners.is_dir() && !owners.join(format!("{name}.json")).exists();
+            let names: Vec<&str> = new.iter().map(|(name, _)| name.as_str()).filter(unowned).collect();
+            if !names.is_empty() {
+                let whose = if names.len() == 1 { "This name is new. To say that it's" } else { "These names are new. To say that they're" };
+                println!("\n{whose} yours, run this in {}:\n", to.display());
+                println!("  for name in {}; do gh api user -q '{{(.login): .id}}' > owners/$name.json; done\n", names.join(" "));
+            }
+            println!("Commit it there and open a pull request. The den's keeper checks it again and signs.");
             Ok(())
         }
         Cmd::Publish { to: None, .. } => account::publish(&open()?),
@@ -687,7 +701,7 @@ fn free_name(here: &Path, name: &str) -> Result<Option<Workspace>> {
     if let Some((home, folders, _)) = &around {
         for folder in folders {
             if manifest::load(&home.join(folder))?.package.name == name {
-                bail!("the workspace in {} has a package called `{name}`, in {folder}", home.display());
+                bail!("the workspace in {} has a package called `{name}`, in {}", home.display(), project::shown(folder));
             }
         }
     }
@@ -734,7 +748,7 @@ fn edit_file(dir: &Path, change: impl FnOnce(&mut DocumentMut) -> Result<()>) ->
     let old = util::read(&path)?;
     let mut doc: DocumentMut = std::str::from_utf8(&old)?.parse()?;
     change(&mut doc)?;
-    if manifest::parse_shared(&doc.to_string())?.is_none() {
+    if manifest::parse_shared(&doc.to_string())?.is_none_or(|s| s.is_package) {
         manifest::parse(&doc.to_string())?;
     }
     util::write(&path, doc.to_string().as_bytes())?;

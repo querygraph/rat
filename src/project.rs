@@ -195,7 +195,7 @@ pub fn sort(units: &[Unit]) -> Result<Vec<&Unit>> {
 /// A package that is worked on here.
 pub struct Member {
     pub dir: PathBuf,
-    /// The same folder as the workspace names it. Empty for a package on its own.
+    /// The same folder as the workspace names it. Empty for a package on its own, or at the top of a workspace.
     pub inside: String,
     pub manifest: Manifest,
 }
@@ -218,6 +218,8 @@ pub struct Project {
     pub members: Vec<Member>,
     /// Those that a command is about.
     chosen: Vec<usize>,
+    /// The package at the top of a workspace, if a command runs there and names no other.
+    here: Option<usize>,
     pub grants: BTreeMap<String, BTreeSet<Cap>>,
     pub policy: Policy,
     pub den: Option<DenAt>,
@@ -227,6 +229,9 @@ pub struct Project {
 /// The folders that a workspace lists.
 fn listed(home: &Path, shared: &manifest::Shared) -> Result<BTreeSet<String>> {
     let mut found = BTreeSet::new();
+    if shared.is_package {
+        found.insert(String::new());
+    }
     for member in &shared.workspace.members {
         let Some(folder) = member.strip_suffix("/*") else {
             if !home.join(member).join(manifest::FILE).is_file() {
@@ -248,6 +253,11 @@ fn listed(home: &Path, shared: &manifest::Shared) -> Result<BTreeSet<String>> {
     Ok(found)
 }
 
+/// A member's folder, for a message.
+pub fn shown(inside: &str) -> &str {
+    if inside.is_empty() { "the folder at the top" } else { inside }
+}
+
 /// The workspace that this folder is in, or could be in.
 pub fn workspace_above(dir: &Path) -> Result<Option<(PathBuf, BTreeSet<String>, manifest::Shared)>> {
     for home in dir.ancestors().filter(|d| d.join(manifest::FILE).is_file()) {
@@ -261,6 +271,8 @@ pub fn workspace_above(dir: &Path) -> Result<Option<(PathBuf, BTreeSet<String>, 
 /// A folder or commit that some manifest names in place of a version.
 struct Near {
     source: String,
+    /// Its folder, however a manifest spells the way there.
+    place: Option<PathBuf>,
     sha256: String,
     unit: Unit,
 }
@@ -281,18 +293,22 @@ impl Project {
             Some((home, folders, shared)) if home == dir || folders.iter().any(|f| home.join(f) == dir) => {
                 let mut members: Vec<Member> = vec![];
                 for inside in folders {
-                    let dir = home.join(&inside);
+                    let dir = if inside.is_empty() { home.clone() } else { home.join(&inside) };
                     let manifest = manifest::load(&dir)?;
-                    if !manifest.grants.is_empty() || manifest.policy != Policy::default() || manifest.den.is_some() {
+                    let is_top = inside.is_empty();
+                    if is_top {
+                        // The same file has them for all.
+                    } else if !manifest.grants.is_empty() || manifest.policy != Policy::default() || manifest.den.is_some() {
                         bail!("[grants], [policy] and [den] are for the whole workspace, so move them from {inside}/rat.toml to the one at the top");
                     }
                     if let Some(other) = members.iter().find(|m| m.name() == manifest.package.name) {
-                        bail!("{} and {inside} both have a package called `{}`", other.inside, manifest.package.name);
+                        bail!("{} and {} both have a package called `{}`", shown(&other.inside), shown(&inside), manifest.package.name);
                     }
                     members.push(Member { dir, inside, manifest });
                 }
                 let chosen = (0..members.len()).filter(|&i| home == dir || members[i].dir == dir).collect();
-                Project { home, is_workspace: true, members, chosen, grants: shared.grants, policy: shared.policy, den: shared.den, offline }
+                let here = members.iter().position(|m| m.inside.is_empty()).filter(|_| home == dir);
+                Project { home, is_workspace: true, members, chosen, here, grants: shared.grants, policy: shared.policy, den: shared.den, offline }
             }
             other => {
                 if let Some((home, ..)) = other {
@@ -307,12 +323,14 @@ impl Project {
                     den: manifest.den.clone(),
                     members: vec![Member { dir, inside: String::new(), manifest }],
                     chosen: vec![0],
+                    here: None,
                     offline,
                 }
             }
         };
         if !only.is_empty() {
             project.chosen.clear();
+            project.here = None;
             for name in only {
                 let at = project.members.iter().position(|m| m.name() == name).with_context(|| format!("no package here is called `{name}`"))?;
                 project.chosen.push(at);
@@ -339,6 +357,7 @@ impl Project {
     pub fn one(&self) -> Result<&Member> {
         match self.chosen[..] {
             [i] => Ok(&self.members[i]),
+            _ if self.here.is_some() => Ok(&self.members[self.here.unwrap_or_default()]),
             [] => bail!("this workspace has no packages. `rat new NAME` makes one here."),
             _ => bail!("which package? Say `-p NAME`, with one of {}", self.members.iter().map(Member::name).collect::<Vec<_>>().join(", ")),
         }
@@ -381,7 +400,8 @@ impl Project {
             all.extend(member.manifest.dev_dependencies.clone());
             open.push((member.dir.clone(), member.inside.clone(), all));
             if self.is_workspace {
-                let near = Near { source: format!("path:{}", member.inside), sha256: String::new(), unit: member.own()? };
+                let (source, place) = (format!("path:{}", member.inside), member.dir.canonicalize().ok());
+                let near = Near { source, place, sha256: String::new(), unit: member.own()? };
                 found.insert(member.name().to_string(), near);
             }
         }
@@ -394,7 +414,8 @@ impl Project {
                             bail!("`{name}` is a path in a package that isn't on this machine");
                         }
                         let place = dir.join(path);
-                        let inner = if inside.is_empty() { path.clone() } else { format!("{inside}/{path}") };
+                        let whole = inside.is_empty() || Path::new(path).is_absolute();
+                        let inner = if whole { path.clone() } else { format!("{inside}/{path}") };
                         (pack::collect(&place)?, format!("path:{}", tidy(&inner)), place, inner)
                     }
                     (_, Some(url), Some(rev)) => (self.commit(url, rev)?, format!("git:{url}#{rev}"), PathBuf::new(), String::new()),
@@ -408,8 +429,9 @@ impl Project {
                 if let Some(req) = version.as_ref().filter(|r| !r.matches(&theirs.package.version)) {
                     bail!("`{name}` should be {req}, but that folder or commit has {}", theirs.package.version);
                 }
+                let at = place.canonicalize().ok().filter(|_| !place.as_os_str().is_empty());
                 if let Some(known) = found.get(&name) {
-                    let same = known.source == source || known.sha256 == pack::digest(&files);
+                    let same = known.source == source || (at.is_some() && known.place == at) || known.sha256 == pack::digest(&files);
                     if !same {
                         bail!("`{name}` comes from both {} and {source}, and a build can hold only one", known.source);
                     }
@@ -417,7 +439,7 @@ impl Project {
                 }
                 open.push((place, inner, theirs.dependencies.clone()));
                 let sha256 = if source.starts_with("git:") { pack::digest(&files) } else { String::new() };
-                found.insert(name, Near { source, sha256, unit: Unit::new(theirs, files)? });
+                found.insert(name, Near { source, place: at, sha256, unit: Unit::new(theirs, files)? });
             }
         }
         Ok(found)
@@ -822,6 +844,7 @@ pub fn rox_unit(copy: &crate::rox::Copy, files: Files) -> Unit {
             grants: BTreeMap::new(),
             policy: Default::default(),
             den: None,
+            workspace: None,
         },
         files,
         root: copy.root.clone(),

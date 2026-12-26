@@ -106,11 +106,11 @@ pub fn write(project: &Project, lock: &Lock, rattle: Option<&str>, check: bool) 
     }
     let (mut hints, mut targets) = (vec![], vec![]);
     let built = |folder: &Path| ["BUILD.bazel", "BUILD"].iter().find(|n| folder.join(n).exists()).copied();
-    if project.is_workspace && built(&project.home).is_none() {
+    if project.is_workspace && built(&project.home).is_none() && !project.members.iter().any(|m| m.inside.is_empty()) {
         files.push(("BUILD.bazel".to_string(), "# Bazel wants this file beside rat.bzl. Each package has its own.\n".to_string()));
     }
     for member in &project.members {
-        let place = |name: &str| if project.is_workspace { format!("{}/{name}", member.inside) } else { name.to_string() };
+        let place = |name: &str| if member.inside.is_empty() { name.to_string() } else { format!("{}/{name}", member.inside) };
         targets.push(format!("//{}:{}", member.inside, krate(member.name())));
         match built(&member.dir) {
             None => files.push((place("BUILD.bazel"), build_file(project, member, lock)?)),

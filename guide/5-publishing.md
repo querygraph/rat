@@ -86,7 +86,7 @@ rat publish
 
 `rat login` asks for the token and keeps it on this machine, in a file that only you can read. `rat logout` forgets it. A token can be limited to some packages, and it expires. If one gets lost, revoke it on your account's page.
 
-`rat publish` proves the package and sends it. In a workspace, it does that for each library that the den doesn't have yet. A new name belongs to your account from then on, and goes back if its first release is refused.
+`rat publish` proves the package and sends it. In a [workspace](7-bazel-and-ci.md), it does that for each library that the den doesn't have yet. If the den takes no more from you that day, `rat publish` goes on from there the next day. A new name belongs to your account from then on, and goes back if its first release is refused.
 
 You need rat 0.2.0 or newer, and Docker. If your package has only Bazel files, start with `rat init`, which writes a `rat.toml`.
 
@@ -98,6 +98,6 @@ The den proves the package again. A keeper reads your first one, and there is on
 rat publish --to ../den
 ```
 
-For a new name, add a file that says which GitHub account owns it. The [den's README](https://github.com/querygraph/den#readme) shows how, and it has the rules. GitHub then checks the pull request and proves the package again. The rest is the same.
+For a new name, add a file that says which GitHub account owns it. rat prints the command for that, and the [den's README](https://github.com/querygraph/den#readme) has the rules. GitHub then checks the pull request and proves the package again. The rest is the same.
 
 Next: [Rust crates in Rattle projects](6-rust-crates.md).

@@ -177,9 +177,14 @@ pub fn publish(project: &Project) -> Result<()> {
             bail!("{name} leaves modules unproved, and the den takes only what is proved");
         }
     }
-    for (name, release) in &new {
-        let said = call(&service, &token, "/api/v1/releases", Some(&parcel(name, release, &folder.archive(name, release)?)?))
-            .with_context(|| format!("{name} {} wasn't sent", release.version))?;
+    for (sent, (name, release)) in new.iter().enumerate() {
+        let said =
+            call(&service, &token, "/api/v1/releases", Some(&parcel(name, release, &folder.archive(name, release)?)?)).with_context(
+                || match sent {
+                    0 => format!("{name} {} wasn't sent", release.version),
+                    _ => format!("{} sent. {name} {} wasn't, and `rat publish` goes on from there", crate::count(sent, "package"), release.version),
+                },
+            )?;
         println!("Sent {name} {} as {}. {}", release.version, who["handle"].as_str().unwrap_or("you"), said["url"].as_str().unwrap_or_default());
     }
     if !new.is_empty() {

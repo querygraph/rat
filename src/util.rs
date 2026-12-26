@@ -55,7 +55,18 @@ pub fn cache() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".cache/rat"))
 }
 
-/// Get a file. A den allows an address so many requests a while, so rat waits when it is told to.
+/// Whether the way broke, and may hold the next time. A machine with no network hears so at once.
+fn broke(error: &ureq::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset, TimedOut, UnexpectedEof};
+    match error {
+        ureq::Error::Io(e) => matches!(e.kind(), ConnectionAborted | ConnectionReset | TimedOut | UnexpectedEof),
+        ureq::Error::Timeout(_) | ureq::Error::Protocol(_) => true,
+        _ => false,
+    }
+}
+
+/// Get a file. A den allows an address so many requests a while, so rat waits when it is told to. The prover is a few
+/// hundred megabytes, and over that a connection can break, so rat tries that again too.
 pub fn download(from: &str, most: u64) -> Result<Vec<u8>> {
     static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
         let config = ureq::Agent::config_builder()
@@ -66,11 +77,21 @@ pub fn download(from: &str, most: u64) -> Result<Vec<u8>> {
         config.build().into()
     });
     for turn in 1.. {
-        let mut answer = AGENT.get(from).call().with_context(|| format!("can't get {from}"))?;
+        let got = AGENT.get(from).call().and_then(|mut answer| match answer.status().as_u16() {
+            200 => answer.body_mut().with_config().limit(most).read_to_vec().map(Ok),
+            _ => Ok(Err(answer)),
+        });
+        let answer = match got {
+            Ok(Ok(bytes)) => return Ok(bytes),
+            Ok(Err(answer)) => answer,
+            Err(error) if turn < 4 && broke(&error) => {
+                eprintln!("note: the connection broke, so rat gets {from} again");
+                std::thread::sleep(Duration::from_secs(turn));
+                continue;
+            }
+            Err(error) => return Err(error).with_context(|| format!("can't get {from}")),
+        };
         let status = answer.status().as_u16();
-        if status == 200 {
-            return answer.body_mut().with_config().limit(most).read_to_vec().with_context(|| format!("can't get {from}"));
-        }
         if !matches!(status, 429 | 502 | 503 | 504) || turn == 5 {
             bail!("can't get {from}: the server answers {status}");
         }

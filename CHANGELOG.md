@@ -16,6 +16,10 @@
 - `map` lists what the project's packages offer, and `map 'json.*'` looks in those that it uses too. `show NAME` has the contract of one function or type, the definitions that this uses, and what is proved. Both have `--json`.
 - `build --release` and `run --release` optimize the program and all that it uses as one, with Rattle's `-O3 --whole-program`.
 - `test --affected` leaves out the tests that passed before, if nothing in their package or in what it uses has changed since.
+- The folder at the top of a workspace can be a package too, with `[package]` and `[workspace]` in one `rat.toml`. So `publish` can send a whole repository that has a library at the top.
+- `publish --to` prints the command that says whose the new names are, in a den that asks for that. If the service refuses one package of several, `publish` says how many were sent, and goes on from there the next time.
+- A whole path to another package of the same workspace works. It said that the package comes from two places.
+- If the connection breaks during a download, such as that of the prover, rat tries again.
 
 ## 0.2.0 (2026-12-23)
 

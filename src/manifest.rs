@@ -61,6 +61,9 @@ pub struct Manifest {
     pub policy: Policy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub den: Option<DenAt>,
+    /// The package at the top of a workspace has the list of the others in the same file. `parse_shared` reads that.
+    #[serde(default, skip_serializing)]
+    pub workspace: Option<Members>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -168,6 +171,9 @@ pub struct Shared {
     pub policy: Policy,
     #[serde(default)]
     pub den: Option<DenAt>,
+    /// Whether the folder at the top is a package too.
+    #[serde(skip)]
+    pub is_package: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -308,15 +314,22 @@ fn check_grants(grants: &BTreeMap<String, BTreeSet<Cap>>) -> Result<()> {
 
 /// The rat.toml of a workspace, if this is one.
 pub fn parse_shared(text: &str) -> Result<Option<Shared>> {
-    let table: toml::Table = toml::from_str(text).context("rat.toml has a mistake")?;
+    let mut table: toml::Table = toml::from_str(text).context("rat.toml has a mistake")?;
     if !table.contains_key("workspace") {
         return Ok(None);
     }
-    if table.contains_key("package") || table.contains_key("dependencies") {
-        bail!("a rat.toml has either [workspace] or [package]. Move the package into a folder of its own, and list that in `members`.");
+    // What is about the package at the top, `parse` reads.
+    let is_package = table.remove("package").is_some();
+    for name in ["dependencies", "dev-dependencies"] {
+        if table.remove(name).is_some() && !is_package {
+            bail!("a workspace has [{name}] only if the folder at the top is a package too, and there is no [package]");
+        }
     }
-    let shared: Shared = table.try_into().context("rat.toml has a mistake")?;
+    let shared = Shared { is_package, ..table.try_into().context("rat.toml has a mistake")? };
     for member in &shared.workspace.members {
+        if is_package && ["src", "specs", "lemmas", "proofs"].contains(&member.split('/').next().unwrap_or_default()) {
+            bail!("`{member}` is inside the package at the top, which would hold its files too. Move it to another folder.");
+        }
         if !pack::is_safe(member.strip_suffix("/*").unwrap_or(member)) {
             bail!("`members` lists folders below this one, and FOLDER/* for each package in one, but not `{member}`");
         }

@@ -236,6 +236,9 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
             }
             let unit = unit(pack::unpack(&bytes)?).with_context(|| format!("in {at}"))?;
             let package = &unit.manifest.package;
+            if unit.manifest.workspace.is_some() {
+                bail!("the rat.toml of {at} lists other packages, and `rat publish` leaves that out");
+            }
             let theirs: BTreeMap<_, _> = unit.manifest.dependencies.iter().map(|(n, d)| (d.key(n), d.req())).collect();
             if package.name != *name || package.version != *version || theirs != release.dependencies || package.license != release.license {
                 bail!("the index of {at} says other things than its rat.toml");

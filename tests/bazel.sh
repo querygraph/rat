@@ -74,3 +74,12 @@ bazel build --nobuild //top //top:top.tests
 bazel query 'deps(//top:top.tests, 1)' | tee ../deps
 grep -q '^//base:base$' ../deps; grep -q 'rat_extra//:extra$' ../deps
 echo "Bazel reads a workspace"
+
+# The folder at the top can be a package too, and others in it can use that one.
+cd ..; "$rat" new whole; cd whole; printf '\n[workspace]\nmembers = []\n' >> rat.toml
+"$rat" new part; "$rat" add -p part whole
+"$rat" bazel; "$rat" bazel --check
+bazel build --nobuild //:whole //part
+bazel query 'deps(//part, 1)' | tee ../deps
+grep -q '^//:whole$' ../deps
+echo "Bazel reads a workspace with a package at the top"
