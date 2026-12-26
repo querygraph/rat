@@ -71,6 +71,24 @@ pkg
 
 `site` writes the pages for people. Upload the folder, and `den.signed` last: until that arrives, readers see the old den, whole.
 
+## For `cargo rattle` too
+
+The Rattle Foundation has a package command of its own, `cargo rattle`, with another format. A den can serve that as well:
+
+```console
+$ rat den index den counter --url https://den.example.com --owner 1000001=you
+Listed counter 0.1.0
+Now `rat den site`, which tells how to use the index, and `rat den check`
+$ rat den site den
+Wrote 2 pages
+$ rat den check den
+The den is sound, with 1 release
+```
+
+This makes the folder `rattle-index`, with an archive for each release that you list. `--owner` is the number and name of your GitHub account, which that format asks for. List only what `cargo rattle prove` accepts. It proves a package's tests too, so try `rat test --prove` first. Then anybody can write `cargo rattle add counter --index https://den.example.com/rattle-index/`. If a package needs others, `cargo rattle update` with the same `--index` adds those.
+
+Two things don't come along. `cargo rattle` doesn't check the den's signature, only the hash of each archive in the index. And it doesn't ask before a package may do IO.
+
 ## Use it
 
 A project says which den it trusts in its `rat.toml`:

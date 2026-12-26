@@ -10,6 +10,7 @@ mod outdated;
 mod pack;
 mod project;
 mod prover;
+mod rattle_index;
 mod release;
 mod resolve;
 mod rox;
@@ -334,6 +335,20 @@ enum DenCmd {
     },
     /// Write the den's pages
     Site { den: PathBuf },
+    /// List releases for `cargo rattle` too, in an index of its own format. Only those that `cargo rattle prove` accepts:
+    /// it proves a package's own tests too, which `rat prove` leaves out
+    Index {
+        den: PathBuf,
+        /// NAME for its newest release, or NAME@VERSION
+        #[arg(required = true)]
+        names: Vec<String>,
+        /// The address that the den is served from
+        #[arg(long, default_value = den::HOME)]
+        url: String,
+        /// The GitHub account that keeps the index, which its format asks for
+        #[arg(long, value_name = "ID=LOGIN", default_value = rattle_index::OWNER)]
+        owner: String,
+    },
 }
 
 fn main() {
@@ -561,6 +576,7 @@ fn den_command(command: DenCmd) -> Result<()> {
             let key = den::read_key(&key)?;
             let folder = den::Folder(den);
             rox::look_for_unsafe(&folder)?;
+            rattle_index::refresh(&folder)?;
             release::check_den(&folder, None)?;
             let signed = folder.sign(&key)?;
             site::status(&folder)?;
@@ -652,6 +668,17 @@ fn den_command(command: DenCmd) -> Result<()> {
             }
         }
         DenCmd::Site { den } => println!("Wrote {}", count(site::write(&den::Folder(den))?, "page")),
+        DenCmd::Index { den, names, url, owner } => {
+            let made = rattle_index::add(&den::Folder(den), &names, &url, &owner)?;
+            for at in &made {
+                println!("Listed {at}");
+            }
+            if made.is_empty() {
+                println!("The index has them already");
+            } else {
+                println!("Now `rat den site`, which tells how to use the index, and `rat den check`");
+            }
+        }
     }
     Ok(())
 }

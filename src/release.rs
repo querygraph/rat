@@ -261,6 +261,7 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
             bail!("index/{name}.json isn't in order");
         }
     }
+    crate::rattle_index::check(folder, base)?;
     let copies = rox::copies(&folder.0)?;
     for copy in &copies {
         let bytes = util::read(&folder.0.join("rox").join(rox::archive_path(&copy.name, &copy.version, &copy.sha256)))?;

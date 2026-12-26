@@ -1,5 +1,9 @@
 # Changes
 
+## Next
+
+- `den index DEN NAME...` lists a den's releases for the Rattle Foundation's `cargo rattle` too, in the format of its package index. `den check` makes every line and archive again from the den's own files, `den sign` passes on what was yanked, and a package's page has the command that adds it.
+
 ## 0.3.0 (2026-12-25)
 
 Still a preview. Formats may change.

@@ -2,9 +2,11 @@
 use crate::backlog::{self, Backlog};
 use crate::count;
 use crate::den::{Folder, Index, Proof, Prover, Release, archive_path, best};
+use crate::rattle_index;
 use crate::rox::{self, Copy};
 use crate::util;
 use anyhow::Result;
+use semver::Version;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -100,7 +102,7 @@ fn row(link: &str, icon: &str, name: &str, version: &str, about: &str, note: &st
     )
 }
 
-fn scute(index: &Index, users: &BTreeSet<String>) -> String {
+fn scute(index: &Index, users: &BTreeSet<String>, served: Option<(String, Version)>) -> String {
     let Some(top) = best(index).or(index.versions.last()) else { return String::new() };
     let mut body = format!(
         "<div class=\"top\"><div><h1>{}</h1>\n<p class=\"lead\">{}</p></div>\n<a class=\"scute\" href=\"/{}\">{}<span>Get<br>{}</span></a></div>\n<pre>rat add {}</pre>\n<p>{}. {}</p>\n",
@@ -113,6 +115,10 @@ fn scute(index: &Index, users: &BTreeSet<String>) -> String {
         proof(&top.proof),
         caps(top)
     );
+    if let Some((how, version)) = served {
+        let which = if version == top.version { String::new() } else { format!(", which gets version {version}") };
+        body += &format!("<p>With the Rattle Foundation’s <code>cargo rattle</code>{which}:</p>\n<pre>{}</pre>\n", e(&how));
+    }
     body += &format!("<dl><dt>Licence</dt><dd>{}</dd>", e(&top.license));
     if top.repository.starts_with("https://") {
         body += &format!("<dt>Source</dt><dd><a rel=\"nofollow\" href=\"{0}\">{0}</a></dd>", e(&top.repository));
@@ -389,6 +395,7 @@ pub fn status(folder: &Folder) -> Result<()> {
 }
 
 pub fn write(folder: &Folder) -> Result<usize> {
+    rattle_index::refresh(folder)?;
     let mut indexes = vec![];
     for name in folder.names()? {
         indexes.extend(folder.index(&name)?);
@@ -427,7 +434,7 @@ pub fn write(folder: &Folder) -> Result<usize> {
             let html = page(
                 &format!("{} · den.rattle.fast", index.name),
                 &top.description,
-                &scute(index, users.get(&index.name).unwrap_or(&BTreeSet::new())),
+                &scute(index, users.get(&index.name).unwrap_or(&BTreeSet::new()), rattle_index::serves(folder, &index.name)?),
             );
             util::write(&folder.0.join(format!("p/{}.html", index.name)), html.as_bytes())?;
             util::write(&folder.0.join(format!("p/{}.svg", index.name)), button(index, top).as_bytes())?;

@@ -152,6 +152,18 @@ rat den sign den --key KEY      # KEY stays out of the folder
 
 Then upload the folder, with `den.signed` last.
 
+The Rattle Foundation's `cargo rattle` can use a den's packages too. `rat den index den NAME` lists one in `rattle-index/`, in the
+[format](https://github.com/rattle-foundation/rattle/blob/main/rfcs/0000-package-index.md) that it reads:
+
+```sh
+cargo rattle add zlib --index https://den.rattle.fast/rattle-index/
+cargo rattle update --index https://den.rattle.fast/rattle-index/     # adds what zlib needs
+```
+
+`cargo rattle prove` asks for more than rat does: the package's own tests have to be proved too, and no axioms or unproved modules
+are let in. List only what it accepts. It checks each archive against the hash in the index, but no den's signature, and it
+knows nothing of grants.
+
 ## Roxies
 
 A roxie is a copy of a Rust crate, changed by [Rox](https://github.com/querygraph/rox) or by hand so that Rattle can read more of it. That alone doesn't make it proved.

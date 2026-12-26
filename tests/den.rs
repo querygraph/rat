@@ -1424,3 +1424,127 @@ fn a_connection_that_breaks() {
     let (good, said) = run(usize::MAX);
     assert!(!good && said.matches("the connection broke").count() == 3 && said.contains("can't get"), "{said}");
 }
+
+/// The files of a zip that isn't compressed, by the list at its end.
+fn unzip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let half = |at: usize| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()) as usize;
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let end = bytes.len() - 22;
+    assert_eq!((&bytes[end..end + 4], word(end + 16) + word(end + 12)), (&b"PK\x05\x06"[..], end));
+    let (mut at, mut files) = (word(end + 16), vec![]);
+    for _ in 0..half(end + 10) {
+        let (size, long, from) = (word(at + 24), half(at + 28), word(at + 42));
+        let name = String::from_utf8(bytes[at + 46..at + 46 + long].to_vec()).unwrap();
+        assert_eq!((half(at + 10), word(at + 20), &bytes[from..from + 4]), (0, size, &b"PK\x03\x04"[..]));
+        assert_eq!((word(from + 14), &bytes[from + 30..from + 30 + long]), (word(at + 16), name.as_bytes()));
+        files.push((name, bytes[from + 30 + long..from + 30 + long + size].to_vec()));
+        at += 46 + long;
+    }
+    files
+}
+
+#[test]
+fn an_index_for_cargo_rattle() {
+    let w = World::new();
+    fn index<'a>(args: &[&'a str]) -> Vec<&'a str> {
+        [&["den", "index", "den"], args].concat()
+    }
+    let read = |path: &str| std::fs::read_to_string(w.at("den/rattle-index").join(path)).unwrap();
+    let lines = |name: &str| -> Vec<Value> {
+        read(&format!("packages/{}/{name}.json", &name[..2])).lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    };
+    let proved = |name: &str, with: &[(&str, &str)]| {
+        let with: Value = with.iter().map(|(n, v)| (n.to_string(), Value::from(*v))).collect::<serde_json::Map<_, _>>().into();
+        w.edit(name, |index| {
+            for release in index["versions"].as_array_mut().unwrap() {
+                release["proof"] = serde_json::json!({"by": "publisher", "rattle": "a".repeat(40), "with": with});
+            }
+        });
+        w.sign();
+    };
+    w.publish("part", "1.0.0", F, "", 30);
+    w.publish("part", "1.1.0", F, "", 29);
+    w.publish("whole", "1.0.0", F, "part = \"1\"\n[grants]\npart = [\"unproved\"]", 28);
+    // Without an index nothing changes in a den.
+    w.ok(".", &["den", "site", "den"]);
+    assert!(!w.at("den/rattle-index").exists());
+    w.fails(".", &index(&["part"]), "can't list part 1.1.0: nobody has proved it");
+    proved("part", &[]);
+    proved("whole", &[("part", "1.1.0")]);
+    w.fails(".", &index(&["whole"]), "whole 1.0.0 needs part ^1, which isn't in the index");
+    w.fails(".", &index(&["part", "nothing"]), "the den has no `nothing`");
+    w.fails(".", &index(&["part@3.0.0"]), "the den has no part 3.0.0");
+    w.fails(".", &index(&["part", "--url", "http://den.example.com"]), "isn't an address");
+    w.fails(".", &index(&["part", "--owner", "someone"]), "--owner is a GitHub account");
+    assert!(!w.at("den/rattle-index").exists(), "a refusal leaves nothing behind");
+
+    // What another needs goes first, and it asks for the version that it was proved with.
+    let said = w.ok(".", &index(&["whole", "part@1.0.0"]));
+    assert!(said.contains("Listed part 1.0.0\nListed whole 1.0.0"), "{said}");
+    assert_eq!(lines("whole")[1]["requires"]["part"], "1.0.0", "1.1.0 isn't there");
+    w.ok(".", &index(&["part"]));
+    assert!(w.ok(".", &index(&["part", "whole"])).contains("has them already"));
+    w.ok(".", &["den", "site", "den"]);
+    w.ok(".", &["den", "check", "den"]);
+    copy(&w.at("den"), &w.at("before"));
+
+    let part = lines("part");
+    assert_eq!(part[0], serde_json::json!({"t": "owners", "github": [{"id": 276401898, "login": "querygraph"}]}));
+    assert_eq!(part.iter().skip(1).map(|l| l["vers"].as_str().unwrap()).collect::<Vec<_>>(), ["1.0.0", "1.1.0"]);
+    let start = "{\"t\":\"version\",\"vers\":\"1.0.0\",\"url\":\"https://den.rattle.fast/rattle-index/archives/part/part-1.0.0.zip\",\"sha256\":\"";
+    assert!(read("packages/pa/part.json").lines().nth(1).unwrap().starts_with(start));
+    let bytes = std::fs::read(w.at("den/rattle-index/archives/whole/whole-1.0.0.zip")).unwrap();
+    assert_eq!(lines("whole")[1]["size"], bytes.len());
+    let files = unzip(&bytes);
+    assert_eq!(
+        files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        ["whole-1.0.0/LICENSE", "whole-1.0.0/Rattle.json", "whole-1.0.0/src/lib.rt"]
+    );
+    assert_eq!(files[2].1, F.as_bytes());
+    let about: Value = serde_json::from_slice(&files[1].1).unwrap();
+    let want = serde_json::json!({
+        "name": "whole", "version": "1.0.0", "rattle": "a".repeat(40), "requires": {"part": "1.0.0"},
+        "crates": {"whole": {"path": ".", "deps": ["std", "part"]}},
+    });
+    assert_eq!(about, want);
+    let found: Value = serde_json::from_str(&read("search.json")).unwrap();
+    assert_eq!(found[0], serde_json::json!({"name": "part", "version": "1.1.0", "yanked": false, "description": "About part"}));
+    assert_eq!((read("config.json").as_str(), read("hosts.txt").as_str()), ("{\"schema\":1}\n", "den.rattle.fast\n"));
+    let page = std::fs::read_to_string(w.at("den/p/whole.html")).unwrap();
+    let at = "https://den.rattle.fast/rattle-index/";
+    let how = format!("</code>:</p>\n<pre>cargo rattle add whole --index {at}\ncargo rattle update --index {at}</pre>");
+    assert!(page.contains(&how), "{page}");
+    assert!(std::fs::read_to_string(w.at("den/p/part.html")).unwrap().contains(&format!("<pre>cargo rattle add part --index {at}</pre>")));
+
+    // A yank in the den is one there too, once the den is signed.
+    w.ok(".", &["den", "yank", "den", "part", "1.1.0", "Counts\nwrong"]);
+    w.fails(".", &["den", "check", "den"], "doesn't say rightly whether it is yanked");
+    w.sign();
+    w.ok(".", &["den", "check", "den", "--base", "before"]);
+    assert_eq!(lines("part")[3], serde_json::json!({"t": "yank", "vers": "1.1.0", "reason": "Counts wrong"}));
+    assert_eq!(serde_json::from_str::<Value>(&read("search.json")).unwrap()[0]["version"], "1.0.0");
+    w.fails(".", &index(&["part@1.1.0"]), "part 1.1.0 is yanked");
+
+    // A page says so if the index has an older version than the den.
+    w.publish("whole", "1.0.1", "pub fn f(n: u8) -> u8 { n + 0 }", "part = \"1\"\n[grants]\npart = [\"unproved\"]", 1);
+    w.ok(".", &["den", "site", "den"]);
+    assert!(std::fs::read_to_string(w.at("den/p/whole.html")).unwrap().contains("</code>, which gets version 1.0.0:</p>"));
+
+    // Nothing else gets in, and nothing that was said changes.
+    let (file, zip) = (w.at("den/rattle-index/packages/wh/whole.json"), w.at("den/rattle-index/archives/whole/whole-1.0.0.zip"));
+    let refused = |path: &Path, bytes: &[u8], why: &str| {
+        let old = std::fs::read(path).ok();
+        std::fs::write(path, bytes).unwrap();
+        w.fails(".", &["den", "check", "den", "--base", "before"], why);
+        old.map_or_else(|| std::fs::remove_file(path), |old| std::fs::write(path, old)).unwrap();
+    };
+    let text = std::fs::read_to_string(&file).unwrap();
+    refused(&zip, &[&bytes[..], b"x"].concat(), "whole 1.0.0 in rattle-index isn't what the den's release gives");
+    refused(&file, text.replace("About whole", "About it").as_bytes(), "isn't what the den's release gives");
+    refused(&file, text.replace("\"part\":\"1.0.0\"", "\"part\":\"1.2.0\"").as_bytes(), "asks for other packages");
+    refused(&file, text.replace("276401898", "1").as_bytes(), "it may only grow");
+    refused(&file, (text.clone() + "{\"t\":\"unyank\",\"vers\":\"1.0.0\"}\n").as_bytes(), "line 3 is none that rat writes");
+    refused(&w.at("den/rattle-index/search.json"), b"[]\n", "isn't up to date");
+    refused(&w.at("den/rattle-index/odd.txt"), b"", "rattle-index/odd.txt doesn't belong there");
+    w.ok(".", &["den", "check", "den", "--base", "before"]);
+}
