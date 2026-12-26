@@ -1548,3 +1548,123 @@ fn an_index_for_cargo_rattle() {
     refused(&w.at("den/rattle-index/odd.txt"), b"", "rattle-index/odd.txt doesn't belong there");
     w.ok(".", &["den", "check", "den", "--base", "before"]);
 }
+
+/// A check of Rattle's own as `rat den reprove` writes it, which would need Docker.
+fn checked(w: &World, name: &str, version: &str, with: Value, why: &str, at: u64) {
+    let path = w.at("den/assets/proofs.json");
+    let mut all: Value = std::fs::read(&path).map_or(serde_json::json!({"packages": {}}), |b| serde_json::from_slice(&b).unwrap());
+    let mut check = serde_json::json!({
+        "version": version, "prover": {"name": "Rattle", "version": "a".repeat(40)}, "with": with,
+        "result": if why.is_empty() { "proved" } else { "failed" }, "first": at, "last": at, "runs": 1
+    });
+    if !why.is_empty() {
+        check["why"] = why.into();
+    }
+    let list = &mut all["packages"][name];
+    if list.is_null() {
+        *list = Value::Array(vec![]);
+    }
+    list.as_array_mut().unwrap().push(check);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serde_json::to_vec_pretty(&all).unwrap()).unwrap();
+}
+
+#[test]
+fn a_den_remembers_every_proof() {
+    let w = World::new();
+    let read = |path: &str| std::fs::read_to_string(w.at(path)).unwrap();
+    w.publish("base", "1.0.0", F, "", 30);
+    w.publish("top", "1.0.0", F, "base = \"1\"\n[grants]\nbase = [\"io\", \"unproved\"]", 20);
+    w.edit("top", |i| i["versions"][0]["proof"] = serde_json::json!({"by": "publisher", "rattle": "a", "with": {"base": "1.0.0"}}));
+    w.ok(".", &["den", "site", "den"]);
+    // A den that proved nothing again claims nothing.
+    assert!(!read("den/index.html").contains("Continuous Proving") && !w.at("den/assets/proving.html").exists());
+    w.sign();
+    copy(&w.at("den"), &w.at("before"));
+
+    let day = 1_800_000_000;
+    checked(&w, "top", "1.0.0", serde_json::json!({"base": "1.0.0"}), "", day);
+    w.ok(".", &["den", "site", "den"]);
+    w.sign();
+    w.ok(".", &["den", "check", "den", "--base", "before"]);
+    assert!(
+        read("den/index.html")
+            .contains("Last proved again on 2027-01-15, from nothing and with the newest versions below: 1 of 1 scute release passed.")
+    );
+    assert!(read("den/p/top.html").contains("Proved by the den</span> with Rattle aaaaaaaaa, last on 2027-01-15"));
+    assert!(read("den/p/top.svg").contains("proved</text>") && !read("den/p/top.svg").contains("not proved"));
+    assert!(w.ok(".", &["info", "top"]).contains("2027-01-15: proved again with Rattle aaaaaaaaa, base 1.0.0"));
+    granted(&w, &["base", "top"], "top = \"1\"");
+    w.ok("app", &["lock"]);
+    assert!(w.ok("app", &["audit"]).contains("proved again on 2027-01-15 with these versions"));
+
+    // A newer version below breaks it, and every place says so. The project that has the old one stays as it is.
+    copy(&w.at("den"), &w.at("good"));
+    w.publish("base", "1.0.1", &format!("{F} fn helper() {{}}"), "", 1);
+    checked(&w, "top", "1.0.0", serde_json::json!({"base": "1.0.1"}), "error: <no> proof", day + 2 * DAY);
+    w.ok(".", &["den", "site", "den"]);
+    w.sign();
+    w.ok(".", &["den", "check", "den", "--base", "good"]);
+    let (front, own) = (read("den/index.html"), read("den/p/top.html"));
+    assert!(front.contains("0 of 1 scute release passed, 1 failed.") && front.contains("Not proved any more"), "{front}");
+    assert!(own.contains("Not proved any more</span>: it failed on 2027-01-17") && own.contains("error: &lt;no&gt; proof"), "{own}");
+    assert!(own.contains("Proved</span> 2027-01-15, with Rattle aaaaaaaaa, base 1.0.0"), "the older check stays on the page");
+    assert!(read("den/p/top.svg").contains("not proved"));
+    let status: Value = serde_json::from_str(&read("den/assets/status.json")).unwrap();
+    assert_eq!((&status["proving"]["failed"], &status["scutes_proved"]), (&1.into(), &0.into()));
+    let said = w.ok("app", &["audit"]);
+    assert!(said.contains("not proved any more: the den's run of 2027-01-17 failed with Rattle aaaaaaaaa, base 1.0.1. error: <no> proof"), "{said}");
+    let said: Value = serde_json::from_str(&w.ok(".", &["info", "top", "--json"])).unwrap();
+    assert_eq!((said["name"].as_str(), said["checks"].as_array().unwrap().len()), (Some("top"), 2));
+    assert!(w.ok(".", &["den", "history"]).contains('1'));
+
+    // Nobody can take the failure back, or the whole record. A client that saw it notices as well.
+    copy(&w.at("den"), &w.at("bad"));
+    let path = w.at("bad/assets/proofs.json");
+    let mut all: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    all["packages"]["top"].as_array_mut().unwrap().pop();
+    std::fs::write(&path, serde_json::to_vec_pretty(&all).unwrap()).unwrap();
+    w.ok(".", &["den", "sign", "bad", "--key", "den.key"]);
+    w.fails(".", &["den", "check", "bad", "--base", "den"], "a check of top 1.0.0 is gone");
+    let bad = w.at("bad").to_str().unwrap().to_string();
+    let (good, said) = w.rat_at(&bad, ".", &["den", "history"]);
+    assert!(!good && said.contains("a check of top 1.0.0 is gone"), "{said}");
+    std::fs::remove_file(&path).unwrap();
+    w.ok(".", &["den", "sign", "bad", "--key", "den.key"]);
+    let (good, said) = w.rat_at(&bad, ".", &["info", "top"]);
+    assert!(!good && said.contains("no longer has its record of proofs"), "{said}");
+}
+
+#[test]
+fn other_provers_have_a_say() {
+    let w = World::new();
+    w.publish("top", "1.0.0", F, "", 20);
+    let given = |change: &dyn Fn(&mut Value)| {
+        let mut one = serde_json::json!({"name": "top", "version": "1.0.0", "prover": {"name": "Lean", "version": "4.30"}, "result": "proved", "at": 1_800_000_000});
+        change(&mut one);
+        std::fs::write(w.at("results.json"), Value::Array(vec![one]).to_string()).unwrap();
+    };
+    let record = ["den", "record", "den", "results.json"];
+    given(&|_| ());
+    w.ok(".", &record);
+    given(&|r| r["at"] = 1_800_100_000.into());
+    w.ok(".", &record);
+    w.sign();
+    assert!(w.ok(".", &["info", "top"]).contains("2027-01-15 to 2027-01-16, 2 runs: proved again with Lean 4.30"));
+    type Change<'a> = &'a dyn Fn(&mut Value);
+    let bad: [(Change, &str); 7] = [
+        (&|r| r["at"] = 5.into(), "has a later check"),
+        (&|r| (r["at"], r["version"]) = (1_800_200_000.into(), "2.0.0".into()), "is about a release that the den doesn't have"),
+        (&|r| (r["at"], r["name"]) = (1_800_200_000.into(), "other".into()), "which the den doesn't have"),
+        (&|r| (r["at"], r["result"]) = (1_800_200_000.into(), "failed".into()), "has to say why"),
+        (&|r| (r["at"], r["with"]) = (1_800_200_000.into(), serde_json::json!({"gone": "1.0.0"})), "was made with gone 1.0.0"),
+        (&|r| r["prover"]["name"] = "Rattle".into(), "come from `rat den reprove`"),
+        (&|r| r["prover"]["name"] = "a\nb".into(), "words that don't belong there"),
+    ];
+    let before = std::fs::read(w.at("den/assets/proofs.json")).unwrap();
+    for (change, why) in bad {
+        given(change);
+        w.fails(".", &record, why);
+    }
+    assert_eq!(std::fs::read(w.at("den/assets/proofs.json")).unwrap(), before, "what is refused leaves the record alone");
+}

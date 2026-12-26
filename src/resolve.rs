@@ -1,6 +1,6 @@
 //! One version of each package, found with PubGrub. A Rattle build holds each crate name once, so there is no other way,
 //! and there is never a second copy to wonder about.
-use crate::den::{Client, Index, Release};
+use crate::den::{Client, Folder, Index, Release};
 use crate::manifest::{Policy, ROX};
 use crate::util;
 use anyhow::{Result, anyhow};
@@ -85,9 +85,34 @@ pub struct Inputs<'a> {
     pub policy: &'a Policy,
 }
 
+/// Where the releases come from: a den as its clients see it, or the folder that one is served from.
+pub trait Source {
+    fn index(&mut self, name: &str) -> Result<Option<Index>>;
+    /// The roxified copies that Rattle can compile.
+    fn fit_copies(&mut self, name: &str) -> Result<Option<Index>>;
+}
+
+impl Source for Client {
+    fn index(&mut self, name: &str) -> Result<Option<Index>> {
+        Client::index(self, name)
+    }
+    fn fit_copies(&mut self, name: &str) -> Result<Option<Index>> {
+        Client::fit_copies(self, name)
+    }
+}
+
+impl Source for &Folder {
+    fn index(&mut self, name: &str) -> Result<Option<Index>> {
+        Folder::index(self, name)
+    }
+    fn fit_copies(&mut self, name: &str) -> Result<Option<Index>> {
+        Folder::fit_copies(self, name)
+    }
+}
+
 struct Provider<'a> {
     inputs: &'a Inputs<'a>,
-    client: RefCell<&'a mut Client>,
+    client: RefCell<&'a mut dyn Source>,
     indexes: RefCell<BTreeMap<String, Option<Index>>>,
     held: RefCell<BTreeSet<String>>,
 }
@@ -194,7 +219,7 @@ pub struct Picked {
     pub held: BTreeSet<String>,
 }
 
-pub fn resolve(inputs: &Inputs, client: &mut Client) -> Result<Picked> {
+pub fn resolve(inputs: &Inputs, client: &mut dyn Source) -> Result<Picked> {
     let provider = Provider { inputs, client: RefCell::new(client), indexes: Default::default(), held: Default::default() };
     match pubgrub::resolve(&provider, inputs.name.clone(), inputs.root.version.clone()) {
         Ok(found) => {

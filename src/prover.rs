@@ -517,11 +517,16 @@ pub struct Verdict {
 
 /// The name of a proof: a hash of all that it depends on.
 fn keys(units: &[&Unit]) -> BTreeMap<String, String> {
+    keys_of("", units)
+}
+
+/// The names that proofs have in one run only. The usual ones belong to no run.
+fn keys_of(run: &str, units: &[&Unit]) -> BTreeMap<String, String> {
     let mut keys = BTreeMap::new();
     for unit in units {
         let below: Vec<String> = unit.uses.iter().map(|u| format!("{u} {}", keys.get(u).cloned().unwrap_or_default())).collect();
         let said = format!(
-            "{STEPS}\n{}\n{}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{}",
+            "{run}{STEPS}\n{}\n{}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{}",
             told("id"),
             unit.krate(),
             unit.root,
@@ -709,10 +714,24 @@ said=checked; sh -e steps > log 2>&1 || {{
 
 /// Prove each unit against the exact versions below it, dependencies first. A proof that was done before is kept.
 pub fn prove(units: &[&Unit], seconds: u32) -> Result<Vec<Verdict>> {
+    prove_as("", units, seconds)
+}
+
+/// The same from nothing: only what this run did itself counts as done. What it made goes away again.
+pub fn prove_anew(units: &[&Unit], seconds: u32, run: &str) -> Result<Vec<Verdict>> {
+    let verdicts = prove_as(run, units, seconds);
+    let forget: String = keys_of(run, units).values().map(|key| format!("rm -rf /rat/work/{key} /rat/locks/{key}\n")).collect();
+    let cleared = ran(&["exec", "-i", &container(), "sh"], Some(&mut forget.as_bytes()));
+    let verdicts = verdicts?;
+    cleared?;
+    Ok(verdicts)
+}
+
+fn prove_as(run: &str, units: &[&Unit], seconds: u32) -> Result<Vec<Verdict>> {
     if units.is_empty() {
         return Ok(vec![]);
     }
-    let keys = keys(units);
+    let keys = keys_of(run, units);
     let at = |name: &str, path: &str| format!("work/{}/{path}", keys[name]);
     let mut files: Vec<(String, Vec<u8>)> = vec![];
     let mut depth: BTreeMap<&str, usize> = BTreeMap::new();

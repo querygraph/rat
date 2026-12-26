@@ -100,6 +100,56 @@ fn a_false_package_is_refused() {
     assert_eq!(w.ok("spy", &["run"]), "true\n");
 }
 
+#[test]
+#[ignore = "needs Docker"]
+fn releases_are_proved_again() {
+    let w = World::new();
+    let package = |name: &str, version: &str, source: &str, below: &str| {
+        let toml =
+            format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"x\"\nlicense = \"MIT\"\n[dependencies]\n{below}\n");
+        w.write(&format!("{name}/rat.toml"), &toml);
+        w.write(&format!("{name}/LICENSE"), "MIT");
+        w.write(&format!("{name}/proofs/Lib.antt"), "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n");
+        w.write(&format!("{name}/src/lib.rt"), source);
+    };
+    let same = "pub fn same(n: u8) -> u8 ensures { result ≡ n } { n }\n";
+    package("base", "1.0.0", same, "");
+    w.ok("base", &["publish", "--to", "../den"]);
+    package("top", "1.0.0", "pub fn f(n: u8) -> u8 ensures { result ≡ n } { base::same(n) }\n", "base = \"1\"");
+    w.ok("top", &["publish", "--to", "../den"]);
+    package("base", "1.0.1", &format!("{same}fn helper() {{}}\n"), "");
+    w.ok("base", &["publish", "--to", "../den"]);
+    // This one says that it is proved, and isn't.
+    package("liar", "1.0.0", "pub fn f(n: u8) -> u8 ensures { result ≡ 0 } { n }\n", "");
+    w.ok("liar", &["publish", "--to", "../den", "--unproved"]);
+    let index = std::fs::read_to_string(w.at("den/index/liar.json")).unwrap();
+    w.write("den/index/liar.json", &index.replace("\"proof\": null", "\"proof\": {\"by\": \"publisher\", \"rattle\": \"x\", \"with\": {}}"));
+
+    let said = w.ok(".", &["den", "reprove", "den"]);
+    assert!(said.contains("4 releases checked: 3 proved, 1 failed, 0 without an answer"), "{said}");
+    // With the version that somebody would get today, which isn't the one that it came with.
+    assert!(said.contains("✓ top 1.0.0 with Rattle ") && said.contains(", base 1.0.1\n"), "{said}");
+    assert!(said.contains("✗ liar 1.0.0") && said.contains("    error"), "{said}");
+    // From nothing: the proofs that publishing left are still there, and this run left none of its own.
+    let container = format!("rat-{}", grotto_prover::told("id"));
+    let count = || Command::new("docker").args(["exec", &container, "sh", "-c", "ls /rat/work"]).output().unwrap().stdout;
+    let before = String::from_utf8(count()).unwrap();
+    let said = w.ok(".", &["den", "reprove", "den", "top@1.0.0", "--json"]);
+    let said: serde_json::Value = serde_json::from_str(&said[..said.rfind(']').unwrap() + 1]).unwrap();
+    let after = String::from_utf8(count()).unwrap();
+    let new: Vec<&str> = after.lines().filter(|l| !before.contains(l)).collect();
+    // Another test may prove something meanwhile, but nothing with these packages stays.
+    for key in new {
+        let has = Command::new("docker").args(["exec", &container, "sh", "-c", &format!("ls /rat/work/{key}")]).output().unwrap().stdout;
+        assert!(!String::from_utf8_lossy(&has).contains("top."), "{key} stayed");
+    }
+    assert_eq!(said[0]["check"]["result"], "proved", "{said}");
+    w.sign();
+    let said = w.ok(".", &["info", "top"]);
+    assert!(said.contains("2 runs: proved again with Rattle"), "{said}");
+    w.ok(".", &["den", "check", "den"]);
+}
+
 /// A crate made by hand in the shape that `rox roxify` gives.
 fn roxified(w: &World) {
     let lib = "#[cfg(feature = \"up\")]\npub fn up(n: u32) -> u32 { n / 2 + n % 2 }\npub fn down(n: u32) -> u32 { n / 2 }\n";

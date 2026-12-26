@@ -9,7 +9,9 @@ mod map;
 mod outdated;
 mod pack;
 mod project;
+mod proofs;
 mod prover;
+mod proving;
 mod rattle_index;
 mod release;
 mod resolve;
@@ -21,6 +23,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use manifest::{Cap, ROX};
 use project::{Member, Mode, Project};
+use proofs::Outcome;
 use semver::{Version, VersionReq};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -297,6 +300,19 @@ enum DenCmd {
     },
     /// Prove a release again here, and say so in the den's name
     Prove { den: PathBuf, name: String, version: Version },
+    /// Prove releases again from nothing, with the newest versions below them, and put the results in the den's record
+    Reprove {
+        den: PathBuf,
+        /// NAME or NAME@VERSION. Without any, all that say that they are proved
+        names: Vec<String>,
+        /// How many seconds one step of a proof may take
+        #[arg(long, default_value_t = prover::PATIENCE, value_parser = clap::value_parser!(u32).range(1..))]
+        timeout: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Put what another prover found in the den's record, from a JSON list
+    Record { den: PathBuf, results: PathBuf },
     /// Put a folder that `rox roxify` made on the den's shelf for Cargo, or a crate that needs no change: NAME@VERSION
     Rox {
         den: PathBuf,
@@ -636,6 +652,36 @@ fn den_command(command: DenCmd) -> Result<()> {
             println!("Yanked {name} {version}. Sign the den to say so.");
         }
         DenCmd::Prove { den, name, version } => release::prove_again(&den::Folder(den), &name, &version)?,
+        DenCmd::Reprove { den, names, timeout, json } => {
+            let found = proofs::again(&den::Folder(den), &names, timeout)?;
+            if json {
+                let list: Vec<_> = found.iter().map(|(name, check)| json!({"name": name, "check": check})).collect();
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
+            let many = |result| found.iter().filter(|(_, c)| c.result == result).count();
+            for (name, check) in &found {
+                let sign = match check.result {
+                    Outcome::Proved => "✓",
+                    Outcome::Failed => "✗",
+                    Outcome::Unfinished => "?",
+                };
+                println!("{sign} {name} {} with {}", check.version, check.using());
+                if !check.why.is_empty() {
+                    println!("    {}", check.why);
+                }
+            }
+            println!(
+                "{} checked: {} proved, {} failed, {} without an answer. Sign the den to say so.",
+                count(found.len(), "release"),
+                many(Outcome::Proved),
+                many(Outcome::Failed),
+                many(Outcome::Unfinished)
+            );
+        }
+        DenCmd::Record { den, results } => {
+            println!("Put down {}. Sign the den to say so.", count(proofs::record(&den::Folder(den), &results)?, "result"))
+        }
         DenCmd::Rox { den, copy, report, original, features, revise, withdraw, unproved, smaller, untried, timeout, url } => {
             let made = rox::publish(
                 &den::Folder(den),
@@ -1203,12 +1249,13 @@ fn why(project: &Project, name: &str) -> Result<()> {
 fn audit(project: &Project, as_json: bool) -> Result<()> {
     let lock = project.settle(Mode::Locked, &[])?;
     let (mut client, mut rows, mut yanked) = (None, vec![], 0);
+    let mut record = proofs::Proofs::default();
     for package in &lock.packages {
         let mut why = None;
         let mut proof = None;
         if ["den", "rox"].contains(&package.source.as_str()) {
             if client.is_none() {
-                client = Some(project.client()?);
+                record = proof_record(client.insert(project.client()?));
             }
             let client = client.as_mut().context("no den")?;
             let release = match package.name.strip_prefix(ROX) {
@@ -1224,10 +1271,18 @@ fn audit(project: &Project, as_json: bool) -> Result<()> {
         yanked += usize::from(why.is_some());
         rows.push((package, why, proof));
     }
+    // The last run of the den, and whether it had the versions that this project has.
+    let checked = |p: &project::Locked| {
+        let check = record.last(&p.name, &p.version, proofs::RATTLE).filter(|_| p.source == "den")?;
+        Some((check, check.with.iter().all(|(n, v)| lock.packages.iter().any(|l| l.name == *n && l.version == *v))))
+    };
     if as_json {
         let list: Vec<_> = rows
             .iter()
-            .map(|(p, why, proof)| json!({"name": p.name, "version": p.version, "source": p.source, "caps": p.caps, "yanked": why, "proof": proof}))
+            .map(|(p, why, proof)| {
+                let check = checked(p).map(|(check, _)| check);
+                json!({"name": p.name, "version": p.version, "source": p.source, "caps": p.caps, "yanked": why, "proof": proof, "checked": check})
+            })
             .collect();
         println!("{}", serde_json::to_string_pretty(&list)?);
     } else {
@@ -1250,12 +1305,28 @@ fn audit(project: &Project, as_json: bool) -> Result<()> {
             if let Some(why) = why {
                 println!("    yanked: {why}");
             }
+            match checked(package) {
+                Some((c, true)) if c.result == Outcome::Proved => println!("    proved again on {} with these versions", util::date(c.last)),
+                Some((c, same)) if c.result == Outcome::Failed => {
+                    let with = if same { "these versions".into() } else { c.using() };
+                    println!("    not proved any more: the den's run of {} failed with {with}. {}", util::date(c.last), c.why);
+                }
+                _ => {}
+            }
         }
     }
     if yanked > 0 {
         bail!("{} yanked. `rat update` moves off them.", count(yanked, "release"));
     }
     Ok(())
+}
+
+/// What the den found when it proved its releases again. A project can go on without it.
+fn proof_record(client: &mut den::Client) -> proofs::Proofs {
+    client.proofs().unwrap_or_else(|error| {
+        eprintln!("warning: {error:#}");
+        proofs::Proofs::default()
+    })
 }
 
 /// The den, held to what this project's rat.lock saw if there is a project.
@@ -1376,8 +1447,11 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
         return Ok(());
     }
     let index = client.index(name)?.with_context(|| format!("the den has no package `{name}`"))?;
+    let record = proof_record(&mut client);
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&index)?);
+        let mut said = json!(index);
+        said["checks"] = json!(record.packages.get(name).map_or(&[][..], |c| c));
+        println!("{}", serde_json::to_string_pretty(&said)?);
         return Ok(());
     }
     if let Some(best) = den::best(&index).or(index.versions.last()) {
@@ -1396,6 +1470,19 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
             util::date(r.published),
             if caps.is_empty() { String::new() } else { format!("  wants {}", caps.join(", ")) }
         );
+        for check in record.of(name, &r.version).rev() {
+            let word = match check.result {
+                Outcome::Proved => "proved again",
+                Outcome::Failed => "not proved",
+                Outcome::Unfinished => "no answer",
+            };
+            println!(
+                "    {}: {word} with {}{}",
+                check.when(),
+                check.using(),
+                if check.why.is_empty() { String::new() } else { format!(". {}", check.why) }
+            );
+        }
     }
     Ok(())
 }

@@ -2,6 +2,8 @@
 use crate::backlog::{self, Backlog};
 use crate::count;
 use crate::den::{Folder, Index, Proof, Prover, Release, archive_path, best};
+use crate::proofs::Proofs;
+use crate::proving;
 use crate::rattle_index;
 use crate::rox::{self, Copy};
 use crate::util;
@@ -22,13 +24,13 @@ fn mark(name: &str, size: u32) -> String {
 }
 
 /// A scute's button for its README and other pages: an image of what the den says now.
-fn button(index: &Index, top: &Release) -> String {
+fn button(index: &Index, top: &Release, proofs: &Proofs) -> String {
     const WIDE: usize = 7;
     let text = format!("{} {}", index.name, top.version);
-    let (word, color) = match (&top.yanked, &top.proof) {
-        (Some(_), _) => ("yanked", "#FF6933"),
-        (None, Some(_)) => ("proved", "#66cebf"),
-        (None, None) => ("not proved", "#fff0d1"),
+    let (word, color) = match &top.yanked {
+        Some(_) => ("yanked", "#FF6933"),
+        None if proving::holds(&index.name, top, proofs) => ("proved", "#66cebf"),
+        None => ("not proved", "#fff0d1"),
     };
     let (first, second) = (text.chars().count() * WIDE, word.len() * WIDE);
     let scute = include_str!("../assets/site/scute.svg").split_once(" d=\"").and_then(|(_, rest)| rest.split_once('"')).map_or("", |(path, _)| path);
@@ -102,7 +104,8 @@ fn row(link: &str, icon: &str, name: &str, version: &str, about: &str, note: &st
     )
 }
 
-fn scute(index: &Index, users: &BTreeSet<String>, served: Option<(String, Version)>) -> String {
+fn scute(index: &Index, users: &BTreeSet<String>, served: Option<(String, Version)>, proofs: &Proofs) -> String {
+    let stands = |r: &Release| proving::standing(&index.name, r, proofs, proof(&r.proof));
     let Some(top) = best(index).or(index.versions.last()) else { return String::new() };
     let mut body = format!(
         "<div class=\"top\"><div><h1>{}</h1>\n<p class=\"lead\">{}</p></div>\n<a class=\"scute\" href=\"/{}\">{}<span>Get<br>{}</span></a></div>\n<pre>rat add {}</pre>\n<p>{}. {}</p>\n",
@@ -112,7 +115,7 @@ fn scute(index: &Index, users: &BTreeSet<String>, served: Option<(String, Versio
         mark("scute", 124),
         e(&top.version.to_string()),
         e(&index.name),
-        proof(&top.proof),
+        stands(top),
         caps(top)
     );
     if let Some((how, version)) = served {
@@ -133,11 +136,12 @@ fn scute(index: &Index, users: &BTreeSet<String>, served: Option<(String, Versio
     for r in index.versions.iter().rev() {
         let yanked = r.yanked.as_ref().map_or(String::new(), |why| format!("<p class=\"no\">Yanked: {}</p>", e(why)));
         body += &format!(
-            "<li><a href=\"/{}\"><strong>{}</strong></a> <small>{}</small><p>{}</p>{yanked}<p class=\"hash\">sha256 {}</p></li>\n",
+            "<li><a href=\"/{}\"><strong>{}</strong></a> <small>{}</small><p>{}</p>{yanked}{}<p class=\"hash\">sha256 {}</p></li>\n",
             archive_path(&index.name, &r.version),
             e(&r.version.to_string()),
             util::date(r.published),
-            proof(&r.proof),
+            stands(r),
+            proving::history(&index.name, r, proofs),
             e(&r.sha256)
         );
     }
@@ -353,13 +357,15 @@ pub fn status(folder: &Folder) -> Result<()> {
         indexes.extend(folder.index(&name)?);
     }
     let live: Vec<(&Index, &Release)> = indexes.iter().filter_map(|i| Some((i, best(i)?))).collect();
+    let proofs = Proofs::read(folder)?;
+    let holds = |index: &Index, r: &Release| proving::holds(&index.name, r, &proofs);
     let users = |name: &str| live.iter().filter(|(_, r)| r.dependencies.contains_key(name)).count();
     let shown = |(index, top): &(&Index, &Release)| {
         json!({
             "name": index.name,
             "version": top.version,
             "description": top.description,
-            "proved": top.proof.as_ref().is_some_and(|p| p.covers_code != Some(false)),
+            "proved": holds(index, top),
             "published": top.published,
             "used_by": users(&index.name),
         })
@@ -384,7 +390,8 @@ pub fn status(folder: &Folder) -> Result<()> {
         "list": root.as_ref().map_or(0, |r| r.serial),
         "updated": root.as_ref().map_or(0, |r| r.time),
         "scutes": live.len(),
-        "scutes_proved": live.iter().filter(|(_, r)| r.proof.as_ref().is_some_and(|p| p.covers_code != Some(false))).count(),
+        "scutes_proved": live.iter().filter(|(i, r)| holds(i, r)).count(),
+        "proving": proving::status(&indexes, &proofs),
         "crates": newest.values().filter(|c| !c.is_macro).count(),
         "macros": newest.values().filter(|c| c.is_macro).count(),
         "crates_proved": newest.values().filter(|c| c.best_proof().is_some_and(|p| p.covers_code != Some(false))).count(),
@@ -417,6 +424,8 @@ pub fn write(folder: &Folder) -> Result<usize> {
     }
     let unproved: Vec<&Copy> = by_name.values().map(|list| list[0]).filter(|top| top.best_proof().is_none()).collect();
     let backlog = Backlog::read(folder, &unproved)?;
+    let proofs = Proofs::read(folder)?;
+    let grown = proving::grown(&by_name);
     let mut pages = 1;
     let mut scutes = String::new();
     // Proved, not proved, with nothing to prove, and macros: first the crates as published, then the roxies.
@@ -429,15 +438,15 @@ pub fn write(folder: &Folder) -> Result<usize> {
                 &index.name,
                 &top.version.to_string(),
                 &top.description,
-                &proof(&top.proof),
+                &proving::standing(&index.name, top, &proofs, proof(&top.proof)),
             );
             let html = page(
                 &format!("{} · den.rattle.fast", index.name),
                 &top.description,
-                &scute(index, users.get(&index.name).unwrap_or(&BTreeSet::new()), rattle_index::serves(folder, &index.name)?),
+                &scute(index, users.get(&index.name).unwrap_or(&BTreeSet::new()), rattle_index::serves(folder, &index.name)?, &proofs),
             );
             util::write(&folder.0.join(format!("p/{}.html", index.name)), html.as_bytes())?;
-            util::write(&folder.0.join(format!("p/{}.svg", index.name)), button(index, top).as_bytes())?;
+            util::write(&folder.0.join(format!("p/{}.svg", index.name)), button(index, top, &proofs).as_bytes())?;
             pages += 1;
         }
     }
@@ -474,7 +483,7 @@ pub fn write(folder: &Folder) -> Result<usize> {
 <p class="lead">Packages for Rattle, and Rust crates that Rattle proved or Rox checked, some of them changed for that. A release here can’t change, and its number has to fit what its contracts say.</p>
 <pre>cargo install --git https://github.com/querygraph/rat
 rat new hello --bin && cd hello && rat run</pre>
-<section id="publish"><h2>Publish</h2>
+{}<section id="publish"><h2>Publish</h2>
 <p>Log in at <a href="https://publish.rattle.fast/">publish.rattle.fast</a> with GitHub or Google and make a token. Then, in your package:</p>
 <pre>rat login
 rat publish</pre>
@@ -490,6 +499,7 @@ rat publish</pre>
 <section id="rox"><h2>{}Rust crates</h2>
 <p>These are as their authors published them, byte for byte. rat proved them or Rox checked them. The changed ones are the <a href="/#roxies">roxies</a>.</p>
 {}</section>"#,
+        proving::section(&indexes, &proofs, &grown),
         mark("scutes", 44),
         if scutes.is_empty() { empty } else { &scutes },
         mark("crate", 44),
@@ -525,6 +535,11 @@ rat publish</pre>
         }
         None if folder.0.join(backlog::PAGE).exists() => std::fs::remove_file(folder.0.join(backlog::PAGE))?,
         None => {}
+    }
+    if let Some(body) = proving::page(&indexes, &proofs, &grown) {
+        let about = "How the den proves its packages again and again, and what it found";
+        util::write(&folder.0.join(proving::PAGE), page("Continuous Proving · den.rattle.fast", about, &body).as_bytes())?;
+        pages += 1;
     }
     status(folder)?;
     Ok(pages)

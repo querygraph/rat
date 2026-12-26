@@ -71,6 +71,20 @@ pkg
 
 `site` writes the pages for people. Upload the folder, and `den.signed` last: until that arrives, readers see the old den, whole.
 
+## Keep proving
+
+A proof is about exact versions. When a package below gets a new release, new projects get that one, and nobody has proved the pair yet. So prove the den again from time to time, and after every new release:
+
+```console
+$ rat den reprove den
+✓ counter 0.1.0 with Rattle 3237c1496
+1 release checked: 1 proved, 0 failed, 0 without an answer. Sign the den to say so.
+```
+
+It proves each release from nothing, with the newest versions that it accepts, and writes the result down in `assets/proofs.json`. Then run `site` and `sign` as before. The package's page now has the date, and your front page a part about Continuous Proving.
+
+If a release fails, its page says so, and `rat audit` tells the projects that use it. That stays in the record even after a later run passes. A failure means that there is no proof with those versions, and not that the code is wrong. The author can publish a release that is proved again, or one that no longer accepts the new version.
+
 ## For `cargo rattle` too
 
 The Rattle Foundation has a package command of its own, `cargo rattle`, with another format. A den can serve that as well:

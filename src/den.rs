@@ -7,6 +7,7 @@
 //! can only make a den look older, and never broken. index/ and den.json have the same content for people and tools.
 use crate::manifest::{Cap, DenAt, ROX};
 use crate::pack::{self, Files};
+use crate::proofs::{self, Proofs};
 use crate::rox::{self, Copy};
 use crate::util;
 use anyhow::{Context, Result, bail};
@@ -32,6 +33,9 @@ pub struct Root {
     /// Roxified crates: each file of the /rox shelf that isn't an archive, by its hash.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rox: BTreeMap<String, String>,
+    /// The hash of the record of what was proved again since it was published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proofs: Option<String>,
     /// The hash of the log: a line with the number and the hash of each list before this one. So one list stands for
     /// all of them, and a den that shows two histories has to keep them apart for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +104,9 @@ impl Root {
         if self.log.is_some() && later.log.is_none() {
             bail!("the den no longer has its log");
         }
+        if self.proofs.is_some() && later.proofs.is_none() {
+            bail!("the den no longer has its record of proofs");
+        }
         Ok(())
     }
 
@@ -107,7 +114,8 @@ impl Root {
     pub fn files(&self) -> Vec<(String, &str)> {
         let indexes = self.packages.iter().map(|(name, p)| (format!("index/{name}.json"), p.index.as_str()));
         let copies = self.rox.iter().filter(|(p, _)| rox::record_path(p).is_some()).map(|(p, h)| (format!("rox/{p}"), h.as_str()));
-        indexes.chain(copies).collect()
+        let proofs = self.proofs.iter().map(|h| (proofs::PLACE.to_string(), h.as_str()));
+        indexes.chain(copies).chain(proofs).collect()
     }
 }
 
@@ -213,6 +221,11 @@ pub struct Taste {
 }
 
 impl Taste {
+    /// One copy of each version. `copies` are in order.
+    fn one_each<'a>(&'a self, copies: &'a [Copy]) -> impl Iterator<Item = &'a Copy> {
+        copies.chunk_by(|a, b| a.version == b.version).filter_map(|same| self.pick(same))
+    }
+
     /// `copies` are of one version. A yanked one, or one that Rattle can't compile, is only taken if there is no other.
     fn pick<'a>(&self, copies: &'a [Copy]) -> Option<&'a Copy> {
         let good: Vec<&Copy> = copies.iter().filter(|c| c.yanked.is_none() && c.unfit.is_none()).collect();
@@ -292,6 +305,11 @@ impl Client {
             if was != is {
                 serde_json::from_slice::<Copy>(&read(was)?)?.kept_by(&serde_json::from_slice(&read(is)?)?)?;
             }
+        }
+        if let (Some(was), Some(is)) = (&old.proofs, &new.proofs)
+            && was != is
+        {
+            serde_json::from_slice::<Proofs>(&read(was)?)?.kept_by(&serde_json::from_slice(&read(is)?)?)?;
         }
         Ok(())
     }
@@ -455,6 +473,13 @@ impl Client {
         Ok(Some(index))
     }
 
+    /// What the den found when it proved its releases again. Empty if it hasn't.
+    pub fn proofs(&mut self) -> Result<Proofs> {
+        let Some(hash) = self.root()?.proofs.clone() else { return Ok(Proofs::default()) };
+        let bytes = self.blob(&by_hash(&hash), &hash).context("can't get the den's record of proofs")?;
+        serde_json::from_slice(&bytes).context("can't read the den's record of proofs, which may need a newer rat")
+    }
+
     /// Get the records of many crates at once, so that asking for each is quick. One that fails here fails again, with
     /// its reason, when somebody asks for it.
     pub fn fetch(&mut self, names: &BTreeSet<&str>) -> Result<()> {
@@ -493,8 +518,7 @@ impl Client {
     /// The roxified copies of a crate, one for each version, as if each were a release.
     pub fn copies(&mut self, name: &str) -> Result<Option<Index>> {
         let all = self.revisions(name)?;
-        let versions: Vec<Release> =
-            all.chunk_by(|a, b| a.version == b.version).filter_map(|same| self.taste.pick(same)).map(Copy::release).collect();
+        let versions: Vec<Release> = self.taste.one_each(&all).map(Copy::release).collect();
         Ok((!versions.is_empty()).then(|| Index { name: name.to_string(), versions }))
     }
 
@@ -616,6 +640,28 @@ impl Folder {
         Ok(names)
     }
 
+    /// The roxified copies of a crate, by version and then by revision.
+    fn revisions(&self, name: &str) -> Result<Vec<Copy>> {
+        let mut found = rox::copies(&self.0)?;
+        found.retain(|c| c.name == name);
+        found.sort_by(|a, b| (&a.version, a.revision).cmp(&(&b.version, b.revision)));
+        Ok(found)
+    }
+
+    /// The copies that Rattle can compile, one for each version, as if each were a release.
+    pub fn fit_copies(&self, name: &str) -> Result<Option<Index>> {
+        let (all, taste) = (self.revisions(name)?, Taste::default());
+        let versions: Vec<Release> = taste.one_each(&all).filter(|c| c.unfit.is_none()).map(Copy::release).collect();
+        Ok((!versions.is_empty()).then(|| Index { name: name.to_string(), versions }))
+    }
+
+    /// The copy of this version that a new project gets.
+    pub fn copy(&self, name: &str, version: &Version) -> Result<Copy> {
+        let mut all = self.revisions(name)?;
+        all.retain(|c| c.version == *version);
+        Taste::default().pick(&all).cloned().with_context(|| format!("the den has no roxified {name} {version}"))
+    }
+
     pub fn save(&self, index: &Index) -> Result<()> {
         util::write(&self.0.join("index").join(format!("{}.json", index.name)), &pretty(index)?)
     }
@@ -645,6 +691,8 @@ impl Folder {
     /// What den.json has to say now, at this serial.
     pub fn summary(&self, serial: u64, time: u64) -> Result<Root> {
         let mut packages = BTreeMap::new();
+        let proofs = self.0.join(proofs::PLACE);
+        let proofs = proofs.exists().then(|| util::read(&proofs)).transpose()?.map(|bytes| util::sha256(&bytes));
         for name in self.names()? {
             let index = self.index(&name)?.context("no index")?;
             let best = best(&index);
@@ -658,7 +706,7 @@ impl Folder {
                 },
             );
         }
-        Ok(Root { format: FORMAT, serial, time, packages, rox: crate::rox::shelf(&self.0)?, log: None })
+        Ok(Root { format: FORMAT, serial, time, packages, rox: crate::rox::shelf(&self.0)?, proofs, log: None })
     }
 
     pub fn sign(&self, key: &SigningKey) -> Result<Option<Root>> {

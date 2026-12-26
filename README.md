@@ -152,6 +152,20 @@ rat den sign den --key KEY      # KEY stays out of the folder
 
 Then upload the folder, with `den.signed` last.
 
+### Continuous Proving
+
+CI tests it. CD ships it. CP keeps proving it. A den also takes Rust crates that are proved only in part, and says what is still
+open. And it proves again what is proved, since a new prover or a new version below can end a proof:
+
+```
+rat den reprove den             # every release that says it's proved, from nothing, with the newest versions below it
+rat den record den RESULTS      # what another prover found, as JSON
+```
+
+The results go in the den's signed record, with their dates. A failure stays there and shows on the package's page. `rat audit`
+tells a project if a release that it uses isn't proved any more. den.rattle.fast does this for its scutes. Its crates have the
+proof or the reports that they came with.
+
 The Rattle Foundation's `cargo rattle` can use a den's packages too. `rat den index den NAME` lists one in `rattle-index/`, in the
 [format](https://github.com/rattle-foundation/rattle/blob/main/rfcs/0000-package-index.md) that it reads:
 

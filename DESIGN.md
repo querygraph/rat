@@ -96,6 +96,34 @@ an import feature:
   when it says so. `rat cargo --check` accepts an older copy and mentions the newer one, unless the older one was yanked.
 - Only copies with a permissive licence and the original's licence files are accepted.
 
+## Continuous proving
+
+A proof is about exact versions of the code, the packages below it and the prover, and all of them move on after a release. And
+few real packages are proved from end to end. So a den takes Rust crates that are proved in part, says what is open, and keeps at it. den.rattle.fast
+still asks a scute to be proved whole.
+
+- `rat den reprove` takes the newest versions that fit, since that is what a new project gets. The proof that a release came
+  with is about older ones, and stays in the index as it was.
+- It proves from nothing. The prover's cache is left alone and doesn't count.
+- The record has an entry for each change: of the prover, a version below or the result. A run that finds the same only counts up
+  the last one. So a night costs a few hundred bytes, and the record reads as a history.
+- Entries never go and never change, and `den.signed` covers the record. `den check --base`, a client that saw the den before and
+  `rat den history` all look. A keeper can't take a failure back without a trace.
+- Failed, and no answer, are two things. Running out of time is no answer. A prover that doesn't start is no result at all, and
+  leaves the record alone.
+- A failure says that there is no proof with those versions, and not that the code is wrong. So nothing is yanked by itself.
+- Another prover's results come in with `rat den record`, each under its own name. The den's pages go by Rattle's.
+
+What it can't do yet: prove only what a change can affect, run for the crates, or improve a proof. Better copies of crates come from
+Rox and from people, and the den shows how far each has got.
+
+The idea has older relatives. Isabelle's Archive of Formal Proofs is kept working with each Isabelle release, and Lean's Reservoir
+builds its packages with new versions of Lean. The Archive takes only entries with every proof done. For Rattle, rattlebell's
+platform checks each version for each Rattle version and for the combinations of versions below it, and an install takes only a
+combination that passed, which rat doesn't do. rattlery takes packages that it marks as partly proved, and logs its own check of
+them. All of these hold packages of one language. We know of no other registry that also takes ordinary Rust crates, proved whole
+or in part, and says function by function what is open.
+
 ## The other two
 
 Both came first and both work. This is what their public clients and documents said on 23 December 2026. "None found" means
@@ -106,13 +134,15 @@ that we searched them and found nothing; their servers may do more.
 | Contracts decide the version | enforced | none found | shown, not enforced |
 | Grants for each package | yes | none found | none found |
 | Signatures | one key for the den, and a log of all its lists with every rat.lock as a witness | its docs: "a version carries no signature" | transparency log with witnesses |
-| Theorems checked again after publishing | by the den's keeper, and by you | by the platform, on every version | yes |
+| Theorems checked again after publishing | by the den's keeper, by you, and again later with the newest versions below | by the platform, for each Rattle version and each combination of versions below | yes, and logged |
+| An install takes only versions that passed together | no, `rat audit` tells you | yes | none found |
+| Packages proved only in part | Rust crates, with the functions that are open | with `--unsafe` | yes, marked so |
 | Final verdict on a program | with Bazel, from the same lock | yes | not checked by us |
 | On a Mac | builds and proves, tested on an Intel Mac | its docs: no run of `bell check` shown yet | "Intel Macs are not supported" |
 | Registry | static files | a service | a service |
 | Rust crates changed for Rattle | yes | none found | none found |
 | Cargo can read it | the roxified shelf | it has an index in Cargo's form for its own packages | none found |
-| Accounts and publishing with no pull request | no | yes | yes |
+| Accounts and publishing with no pull request | yes | yes | yes |
 
 rattlebell is ahead on the final verdict: `bell check` runs Rattle's whole verified build. `rat prove` stops at the theorems, and leaves the verdict to Bazel. rattlery works with Bazel too, through a
 registry of Bazel modules.

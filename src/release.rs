@@ -5,6 +5,7 @@ use crate::iface::{self, Change, Finding};
 use crate::manifest::{self, ROX};
 use crate::pack::{self, Files};
 use crate::project::{Lock, Member, Mode, Project, Unit};
+use crate::proofs::Proofs;
 use crate::{prover, rox, util};
 use anyhow::{Context, Result, bail};
 use semver::Version;
@@ -262,6 +263,11 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
         }
     }
     crate::rattle_index::check(folder, base)?;
+    let proofs = Proofs::read(folder)?;
+    proofs.check(folder)?;
+    if let Some(base) = base {
+        Proofs::read(base)?.kept_by(&proofs)?;
+    }
     let copies = rox::copies(&folder.0)?;
     for copy in &copies {
         let bytes = util::read(&folder.0.join("rox").join(rox::archive_path(&copy.name, &copy.version, &copy.sha256)))?;
@@ -331,17 +337,16 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
     Ok(count)
 }
 
-/// Prove a release here, from the den's own files, against the versions that its proof names or the newest that fit.
-pub fn prove_again(folder: &Folder, name: &str, version: &Version) -> Result<()> {
-    let mut index = folder.index(name)?.with_context(|| format!("the den has no `{name}`"))?;
-    let release = index.versions.iter_mut().find(|r| r.version == *version).with_context(|| format!("the den has no {name} {version}"))?;
-    let (named, revisions) = release
-        .proof
-        .as_ref()
-        .map(|p| (p.with.clone(), p.revisions.clone()))
-        .with_context(|| format!("nobody has said which versions {name} {version} was proved with"))?;
+/// A release and these versions of what is below it, from the den's own files.
+pub fn units(
+    folder: &Folder,
+    name: &str,
+    version: &Version,
+    with: &BTreeMap<String, Version>,
+    revisions: &BTreeMap<String, u32>,
+) -> Result<Vec<Unit>> {
     let mut units = vec![];
-    for (used, at) in &named {
+    for (used, at) in with.iter().chain([(&name.to_string(), version)]) {
         if used.starts_with(ROX) {
             let copy = rox::copies(&folder.0)?
                 .into_iter()
@@ -351,13 +356,25 @@ pub fn prove_again(folder: &Folder, name: &str, version: &Version) -> Result<()>
             units.push(crate::project::rox_unit(&copy, rox::unpack(&bytes, &copy.name, &copy.version)?));
             continue;
         }
-        let other = folder
+        let release = folder
             .index(used)?
             .and_then(|i| i.versions.into_iter().find(|r| r.version == *at))
             .with_context(|| format!("the den has no {used} {at}"))?;
-        units.push(unit(pack::unpack(&folder.archive(used, &other)?)?)?);
+        units.push(unit(pack::unpack(&folder.archive(used, &release)?)?)?);
     }
-    units.push(unit(pack::unpack(&folder.archive(name, release)?)?)?);
+    Ok(units)
+}
+
+/// Prove a release here, from the den's own files, against the versions that its proof names or the newest that fit.
+pub fn prove_again(folder: &Folder, name: &str, version: &Version) -> Result<()> {
+    let mut index = folder.index(name)?.with_context(|| format!("the den has no `{name}`"))?;
+    let release = index.versions.iter_mut().find(|r| r.version == *version).with_context(|| format!("the den has no {name} {version}"))?;
+    let (named, revisions) = release
+        .proof
+        .as_ref()
+        .map(|p| (p.with.clone(), p.revisions.clone()))
+        .with_context(|| format!("nobody has said which versions {name} {version} was proved with"))?;
+    let units = units(folder, name, version, &named, &revisions)?;
     let sorted = crate::project::sort(&units)?;
     prover::start()?;
     if let Some(bad) = prover::prove(&sorted, prover::PATIENCE)?.into_iter().find(|v| !v.proved) {

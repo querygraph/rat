@@ -2,6 +2,9 @@
 
 ## Next
 
+- Continuous Proving. `den reprove DEN` proves a den's releases again, from nothing and with the newest versions below them, and puts what comes out in `assets/proofs.json`, which `den.signed` covers. Runs that find the same only count up. `den check` and every client refuse a den whose record lost or changed an entry, and a failure stays on the page. `den record DEN FILE` takes the results of other provers.
+- `audit` says when the den last proved a release again, whether that was with the project's own versions, and if it failed. `info` shows the whole record.
+- A den that proved something again has a part about Continuous Proving on its front page, a page with the whole record, and a list of the crates about which more is known than when they came in.
 - `den index DEN NAME...` lists a den's releases for the Rattle Foundation's `cargo rattle` too, in the format of its package index. `den check` makes every line and archive again from the den's own files, `den sign` passes on what was yanked, and a package's page has the command that adds it.
 
 ## 0.3.0 (2026-12-25)
