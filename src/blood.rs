@@ -300,10 +300,12 @@ fn repository(folder: &Folder, name: &str) -> PathBuf {
     folder.0.join(format!("blood/git/{name}.git"))
 }
 
-/// Git with none of this machine's settings.
+/// Git with none of this machine's settings, and without the upkeep that it does after some commands. That would write
+/// indexes of its own, and newer versions pack the files anew, while a pack in the den has to stay as it is.
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let done = Command::new("git")
-        .args(["-c", "core.hooksPath=/dev/null", "--git-dir"])
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "core.multiPackIndex=false"])
+        .arg("--git-dir")
         .arg(repo)
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
