@@ -115,8 +115,10 @@ fn releases_are_proved_again() {
     let same = "pub fn same(n: u8) -> u8 ensures { result ≡ n } { n }\n";
     package("base", "1.0.0", same, "");
     w.ok("base", &["publish", "--to", "../den"]);
+    w.sign();
     package("top", "1.0.0", "pub fn f(n: u8) -> u8 ensures { result ≡ n } { base::same(n) }\n", "base = \"1\"");
     w.ok("top", &["publish", "--to", "../den"]);
+    w.sign();
     package("base", "1.0.1", &format!("{same}fn helper() {{}}\n"), "");
     w.ok("base", &["publish", "--to", "../den"]);
     // This one says that it is proved, and isn't.
