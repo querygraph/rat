@@ -1,6 +1,7 @@
 mod account;
 mod backlog;
 mod bazel;
+mod blood;
 mod cargo;
 mod den;
 mod iface;
@@ -349,6 +350,14 @@ enum DenCmd {
         #[arg(long, default_value = den::HOME)]
         url: String,
     },
+    /// Take in a Blood package that was checked in a container: a folder with report.json and source.bundle
+    Blood {
+        den: PathBuf,
+        checked: PathBuf,
+        /// What it asks for that you have looked at and allow, such as `Net,ffi`
+        #[arg(long, value_delimiter = ',')]
+        approve: Vec<String>,
+    },
     /// Write the den's pages
     Site { den: PathBuf },
     /// List releases for `cargo rattle` too, in an index of its own format. Only those that `cargo rattle prove` accepts:
@@ -630,6 +639,11 @@ fn den_command(command: DenCmd) -> Result<()> {
         }
         DenCmd::Yank { den, name, version, why, revision } => {
             let folder = den::Folder(den);
+            if let Some(name) = name.strip_prefix(blood::PREFIX).filter(|_| revision.is_none()) {
+                blood::yank(&folder, name, &version, why)?;
+                println!("Yanked the Blood package {name} {version}. Sign the den to say so.");
+                return Ok(());
+            }
             if let Some(name) = name.strip_prefix(ROX) {
                 let mut copies = rox::copies(&folder.0)?;
                 copies.retain(|c| c.name == name && c.version == version && revision.is_none_or(|r| r == c.revision));
@@ -712,6 +726,10 @@ fn den_command(command: DenCmd) -> Result<()> {
             if let Some(why) = made.unfit {
                 println!("For Cargo only: Rattle can't compile it yet. {why}");
             }
+        }
+        DenCmd::Blood { den, checked, approve } => {
+            let (name, release) = blood::take(&den::Folder(den), &checked, &approve)?;
+            println!("Took in the Blood package {name} {}, {}. Sign the den to say so.", release.version, release.hash);
         }
         DenCmd::Site { den } => println!("Wrote {}", count(site::write(&den::Folder(den))?, "page")),
         DenCmd::Index { den, names, url, owner } => {
@@ -895,6 +913,9 @@ fn add(project: &Project, add: &Add) -> Result<()> {
             Some((name, req)) => (name, Some(VersionReq::parse(req).with_context(|| format!("`{req}` isn't a version requirement"))?.to_string())),
             None => (word.as_str(), None),
         };
+        if name.starts_with(blood::PREFIX) {
+            bail!("`{name}` is a Blood package, and this is a Rattle project. `rat info {name}` has the line for a Blood project.");
+        }
         // As `search` and `tree` write it.
         let (name, rox) = name.strip_prefix(ROX).map_or((name, add.rox), |bare| (bare, true));
         let near = add.path.is_some() || add.git.is_some();
@@ -1357,6 +1378,12 @@ fn search(mut client: den::Client, words: &[String], as_json: bool) -> Result<()
     let fits = |name: &str, about: &str| words.iter().all(|w| name.contains(w.as_str()) || about.to_lowercase().contains(w.as_str()));
     let mut found: Vec<_> =
         root.packages.iter().filter(|(n, p)| fits(n, &p.description)).map(|(n, p)| (n.clone(), p.latest.clone(), p.description.clone())).collect();
+    let blood: Vec<_> = root
+        .blood
+        .iter()
+        .filter(|(n, p)| fits(n, &p.description))
+        .map(|(n, p)| (format!("{}{n}", blood::PREFIX), p.latest.clone(), p.description.clone()))
+        .collect();
     let copies: BTreeSet<String> = root.rox.keys().filter_map(|p| p.strip_prefix("copies/")?.split('/').next().map(str::to_string)).collect();
     for name in copies.into_iter().filter(|n| fits(n, "")) {
         if let Some(index) = client.copies(&name)? {
@@ -1364,6 +1391,7 @@ fn search(mut client: den::Client, words: &[String], as_json: bool) -> Result<()
             found.push((format!("{ROX}{name}"), best.map(|r| r.version.clone()), best.map_or(String::new(), |r| r.description.clone())));
         }
     }
+    found.extend(blood);
     if as_json {
         let list: Vec<_> = found.iter().map(|(n, v, d)| json!({"name": n, "latest": v, "description": d})).collect();
         println!("{}", serde_json::to_string_pretty(&list)?);
@@ -1378,7 +1406,26 @@ fn search(mut client: den::Client, words: &[String], as_json: bool) -> Result<()
     Ok(())
 }
 
+fn blood_info(client: &mut den::Client, name: &str, as_json: bool) -> Result<()> {
+    let index = client.blood(name)?.with_context(|| format!("the den has no Blood package `{name}`"))?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&index)?);
+        return Ok(());
+    }
+    let top = blood::best(&index).or(index.versions.last()).context("it has no release")?;
+    println!("{name}, a Blood package: {}\n  {}\n  {}\n\n{}\n", top.description, top.repository, blood::asks(top), blood::command(name, top));
+    for r in index.versions.iter().rev() {
+        let yanked = r.yanked.as_ref().map_or(String::new(), |y| format!("  yanked: {y}"));
+        println!("  {}  {}  {}{yanked}", r.version, util::date(r.published), r.hash);
+    }
+    println!("  What was proved and checked: {}/blood/p/{name}.html", den::HOME);
+    Ok(())
+}
+
 fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
+    if let Some(name) = name.strip_prefix(blood::PREFIX) {
+        return blood_info(&mut client, name, as_json);
+    }
     if let Some(name) = name.strip_prefix(ROX) {
         let copies = client.revisions(name)?;
         if copies.is_empty() {

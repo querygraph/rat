@@ -10,9 +10,17 @@ use std::collections::BTreeMap;
 
 pub const PAGE: &str = "assets/proving.html";
 
-const MOTTO: &str = "<p class=\"motto\">CI tests it. CD ships it. <strong>CP keeps proving it.</strong></p>\n";
+pub const MOTTO: &str = "<p class=\"motto\">CI tests it. CD ships it. <strong>CP keeps proving it.</strong></p>\n";
 /// What it is, and why. The front page and its own page both begin with this.
-const IDEA: &str = "<p>Few real packages are proved from end to end. And a proof can stop holding when the code, a package below it or the prover changes. So the den also takes Rust crates that are proved only in part, shows function by function what is still open, and keeps working on the rest. What is proved already gets proved again. We call this Continuous Proving.</p>\n<p>As far as we know, this is the first proving registry for more than one language: Rattle packages and Rust crates today, and Blood next. One package manager works with it, <a href=\"https://github.com/querygraph/rat\">rat</a>.</p>\n";
+const IDEA: &str = "<p>Few real packages are proved from end to end. And a proof can stop holding when the code, a package below it or the prover changes. So the den also takes Rust crates that are proved only in part, shows function by function what is still open, and keeps working on the rest. What is proved already gets proved again. We call this Continuous Proving.</p>\n";
+
+/// `blood`: whether the den has packages for Blood too.
+fn languages(blood: bool) -> String {
+    let which = if blood { "packages for Rattle and Blood, and Rust crates" } else { "Rattle packages and Rust crates today, and Blood next" };
+    format!(
+        "<p>As far as we know, this is the first proving registry for more than one language: {which}. One package manager works with it, <a href=\"https://github.com/querygraph/rat\">rat</a>.</p>\n"
+    )
+}
 
 /// A crate that came in proved in part, or not at all, and about which more is known now.
 pub struct Grown<'a> {
@@ -74,7 +82,7 @@ impl<'a> Runs<'a> {
 }
 
 /// The front page's part. A den that never proved anything again has none.
-pub fn section(indexes: &[Index], proofs: &Proofs, grown: &[Grown]) -> String {
+pub fn section(indexes: &[Index], proofs: &Proofs, grown: &[Grown], blood: bool) -> String {
     let runs = Runs::of(indexes, proofs);
     if runs.last.is_empty() {
         return String::new();
@@ -82,18 +90,19 @@ pub fn section(indexes: &[Index], proofs: &Proofs, grown: &[Grown]) -> String {
     let more =
         if grown.is_empty() { String::new() } else { format!(" For {}, more is known now than when they came in.", count(grown.len(), "crate")) };
     format!(
-        "<section id=\"proving\" class=\"proving\"><h2>Continuous Proving</h2>\n{MOTTO}{IDEA}<p>{}{more} <a href=\"/{PAGE}\">The whole record</a></p></section>\n",
+        "<section id=\"proving\" class=\"proving\"><h2>Continuous Proving</h2>\n{MOTTO}{IDEA}{}<p>{}{more} <a href=\"/{PAGE}\">The whole record</a></p></section>\n",
+        languages(blood),
         runs.said()
     )
 }
 
 /// The page with the whole record.
-pub fn page(indexes: &[Index], proofs: &Proofs, grown: &[Grown]) -> Option<String> {
+pub fn page(indexes: &[Index], proofs: &Proofs, grown: &[Grown], blood: bool) -> Option<String> {
     let runs = Runs::of(indexes, proofs);
     if runs.last.is_empty() {
         return None;
     }
-    let mut body = format!("<h1>Continuous Proving</h1>\n{MOTTO}{IDEA}");
+    let mut body = format!("<h1>Continuous Proving</h1>\n{MOTTO}{IDEA}{}", languages(blood));
     if !grown.is_empty() {
         body += "<section><h2>Further than at first</h2>\n<p>These crates came in without a proof of the whole, and Rox or somebody by hand got further. An answer is that a function is safe, or that it is if the parts that Rox set aside are. That isn’t a proof of the whole crate, and nobody checked those parts.</p>\n<ul class=\"list\">\n";
         for g in grown {
@@ -154,7 +163,11 @@ pub fn standing(name: &str, release: &Release, proofs: &Proofs, before: String) 
 
 /// Every check of a release, the newest first.
 pub fn history(name: &str, release: &Release, proofs: &Proofs) -> String {
-    let lines: String = proofs.of(name, &release.version).rev().map(|c| format!("<li>{}</li>\n", line(c))).collect();
+    lines(proofs.of(name, &release.version))
+}
+
+pub fn lines<'a>(checks: impl DoubleEndedIterator<Item = &'a Check>) -> String {
+    let lines: String = checks.rev().map(|c| format!("<li>{}</li>\n", line(c))).collect();
     if lines.is_empty() { lines } else { format!("<ul class=\"checks\">\n{lines}</ul>\n") }
 }
 

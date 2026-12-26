@@ -178,6 +178,22 @@ cargo rattle update --index https://den.rattle.fast/rattle-index/     # adds wha
 are let in. List only what it accepts. It checks each archive against the hash in the index, but no den's signature, and it
 knows nothing of grants.
 
+### Two languages
+
+A den can keep packages for [Blood](https://blood.fast/) beside those for Rattle, under the same signature. `den blood` takes in a
+release that a container checked, and then `site`, `sign` and `check` work as for the rest:
+
+```console
+$ rat den blood den checked/ferry
+$ rat search ferry
+ferry 0.1.0  Who gets a seat, proved
+blood:ferry 0.1.0  Who gets a seat
+$ rat info blood:ferry
+```
+
+`info` has the line for `blood pkg add`, which installs it. Most Blood packages are proved only in part, and their pages say how
+many safety checks Blood proved and how many are left to run time. No Blood packages are in the public den yet.
+
 ## Roxies
 
 A roxie is a copy of a Rust crate, changed by [Rox](https://github.com/querygraph/rox) or by hand so that Rattle can read more of it. That alone doesn't make it proved.

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -58 100 112" role="img" aria-label="Blood">
+  <title>Blood</title>
+  <path fill="#000" d="M0 -56.0C11.5 -30.0 33.0 -8.0 33.0 12.0A33.0 33.0 0 1 1 -33.0 12.0C-33.0 -8.0 -11.5 -30.0 0 -56.0Z"/>
+  <path fill="none" stroke="#fff" stroke-width="8.5" stroke-linejoin="round" stroke-linecap="round" d="M-36 14h16l8-19 13 34 9-21 4 6h22"/>
+  <path fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" d="M9 -28Q18 -14 22 -4"/>
+</svg>

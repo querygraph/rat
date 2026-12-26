@@ -347,7 +347,8 @@ fn serve(folder: PathBuf) -> String {
             let mut request = [0; 4096];
             let n = stream.read(&mut request).unwrap_or(0);
             let line = String::from_utf8_lossy(&request[..n]).into_owned();
-            let path = line.split(' ').nth(1).unwrap_or("/").trim_start_matches('/').to_string();
+            // Like any web server for files, it looks past a question mark.
+            let path = line.split([' ', '?']).nth(1).unwrap_or("/").trim_start_matches('/').to_string();
             let (status, body) = std::fs::read(folder.join(path)).map_or(("404 Not Found", vec![]), |b| ("200 OK", b));
             let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
             let _ = stream.write_all(&body);
@@ -1667,4 +1668,134 @@ fn other_provers_have_a_say() {
         w.fails(".", &record, why);
     }
     assert_eq!(std::fs::read(w.at("den/assets/proofs.json")).unwrap(), before, "what is refused leaves the record alone");
+}
+
+/// What the checks of a Blood release leave, for a package with these files: a report, and a bundle with one commit.
+fn blood_release(w: &World, version: &str, change: impl FnOnce(&mut Value)) -> String {
+    let (name, tag) = (format!("checked-{version}"), format!("v{version}"));
+    let dir = w.at(&name);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let manifest = format!("package {{\n  name: \"ferry\"\n  version: \"{version}\"\n  caps: []\n}}\n");
+    for (path, text) in [("package.blood", manifest.as_str()), ("LICENSE", "MIT"), ("src/ferry.blood", version)] {
+        std::fs::write(dir.join(path), text).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"];
+        let done = Command::new("git").args(who).args(args).current_dir(&dir).output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8(done.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "package.blood", "LICENSE", "src"]);
+    git(&["commit", "-q", "-m", &tag]);
+    git(&["tag", &tag]);
+    git(&["bundle", "create", "-q", "source.bundle", &format!("refs/tags/{tag}")]);
+    let run = serde_json::json!({"picked": 3, "passed": 3});
+    let mut report = serde_json::json!({
+        "name": "ferry", "version": version, "tag": tag, "commit": git(&["rev-parse", "HEAD"]), "hash": format!("blake3:{}", "b".repeat(64)),
+        "author_url": "https://example.com/ferry.git", "author_commit": "c".repeat(40), "caps": [], "ffi": false, "summary": "Boats <and> seats",
+        "compiler": "blood 0.0.24 (x)", "api": ["fn board()"], "tests": {"native": run, "vm": run},
+        "safety": {"proved": 4, "total": 5, "at_run_time": ["src/ferry.blood:1"]}, "contracts": [{"name": "board", "requires": 1, "ensures": 2}]
+    });
+    change(&mut report);
+    std::fs::write(dir.join("report.json"), report.to_string()).unwrap();
+    name
+}
+
+#[test]
+fn two_languages_in_one_den() {
+    let w = World::new();
+    w.publish("ferry", "0.1.0", F, "", 9);
+    assert!(!std::fs::read_to_string(w.at("den/den.json")).unwrap().contains("blood"), "a den for one language looks as before");
+    let take = |folder: &str| w.rat(".", &["den", "blood", "den", folder]);
+
+    // The same name in both languages, on one list.
+    let first = blood_release(&w, "0.1.0", |_| ());
+    let (good, said) = take(&first);
+    assert!(good && said.contains("Took in the Blood package ferry 0.1.0"), "{said}");
+    w.sign();
+    w.ok(".", &["den", "site", "den"]);
+    w.ok(".", &["den", "check", "den"]);
+    copy(&w.at("den"), &w.at("before"));
+    assert_eq!(w.ok(".", &["search", "ferry"]), "ferry 0.1.0  About ferry\nblood:ferry 0.1.0  Boats <and> seats\n");
+    let said = w.ok(".", &["info", "blood:ferry"]);
+    assert!(said.contains("blood pkg add https://den.blood.fast/ferry.git --name ferry --tag v0.1.0 --hash blake3:bbbb"), "{said}");
+    w.package("app", "0.1.0", F, "");
+    w.fails("app", &["add", "blood:ferry"], "is a Blood package");
+    let page = std::fs::read_to_string(w.at("den/blood/p/ferry.html")).unwrap();
+    assert!(page.contains("Boats &lt;and&gt; seats") && page.contains("Blood proved 4 of 5 overflow and bounds checks in advance"), "{page}");
+    let front = |path: &str| std::fs::read_to_string(w.at(path)).unwrap();
+    assert!(front("den/index.html").contains("Show the Blood packages") && front("den/blood/index.html").contains("Show the Rattle packages"));
+
+    // Git reads it from a plain web server, with no Git there.
+    let at = serve(w.at("den"));
+    let done = Command::new("git")
+        .args(["clone", "-q", "--branch", "v0.1.0", &format!("{at}/blood/git/ferry.git"), "cloned"])
+        .current_dir(w.at("."))
+        .output();
+    let done = done.unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert_eq!(std::fs::read_to_string(w.at("cloned/src/ferry.blood")).unwrap(), "0.1.0");
+
+    // A den can't forget it, and rat refuses a list without it.
+    copy(&w.at("den"), &w.at("lost"));
+    std::fs::remove_file(w.at("lost/blood/index/ferry.json")).unwrap();
+    w.ok(".", &["den", "sign", "lost", "--key", "den.key"]);
+    w.fails(".", &["den", "check", "lost", "--base", "before"], "never forgets a package");
+    let (good, said) = w.rat_at(w.at("lost").to_str().unwrap(), ".", &["search", "ferry"]);
+    assert!(!good && said.contains("no longer has the Blood package `ferry`"), "{said}");
+
+    // The den's rules for the next release.
+    let refused = |version: &str, why: &str, change: fn(&mut Value)| {
+        let folder = blood_release(&w, version, change);
+        let (good, said) = take(&folder);
+        std::fs::remove_dir_all(w.at(&folder)).unwrap();
+        assert!(!good && said.contains(why), "{version} should say `{why}`\n{said}");
+    };
+    std::fs::remove_dir_all(w.at(&first)).unwrap();
+    refused("0.1.0", "isn't newer", |_| ());
+    refused("0.1.1", "breaks something", |r| r["api"] = serde_json::json!(["fn leave()"]));
+    refused("0.1.1", "comes from", |r| r["author_url"] = "https://example.com/other.git".into());
+    refused("0.1.1", "asks for Net, ffi", |r| (r["caps"], r["ffi"]) = (serde_json::json!(["Net"]), true.into()));
+    refused("0.1.1", "one commit", |r| r["commit"] = "d".repeat(40).into());
+    refused("0.1.1", "another name", |r| r["name"] = "other_boat".into());
+    w.ok(".", &["den", "check", "den", "--base", "before"]);
+
+    let next = blood_release(&w, "0.1.1", |r| r["caps"] = serde_json::json!(["Net"]));
+    w.ok(".", &["den", "blood", "den", &next, "--approve", "Net"]);
+    w.sign();
+    w.ok(".", &["den", "check", "den", "--base", "before"]);
+    assert!(w.ok(".", &["info", "blood:ferry"]).contains("--caps Net"));
+    // A new release adds files to the repository. The old pack stays as it was.
+    for entry in std::fs::read_dir(w.at("before/blood/git/ferry.git/objects/pack")).unwrap().flatten() {
+        let now = w.at("den/blood/git/ferry.git/objects/pack").join(entry.file_name());
+        assert_eq!(std::fs::read(entry.path()).unwrap(), std::fs::read(now).unwrap());
+    }
+
+    // What another prover or a newer Blood finds goes into the same record.
+    std::fs::write(
+        w.at("found.json"),
+        r#"[{"name": "blood:ferry", "version": "0.1.1", "prover": {"name": "Blood", "version": "0.0.25"}, "result": "unfinished", "why": "5 of 6 safety checks proved", "at": 1800000000}]"#,
+    )
+    .unwrap();
+    w.ok(".", &["den", "record", "den", "found.json"]);
+    w.ok(".", &["den", "yank", "den", "blood:ferry", "0.1.1", "sinks"]);
+    w.sign();
+    w.ok(".", &["den", "site", "den"]);
+    w.ok(".", &["den", "check", "den", "--base", "before"]);
+    assert!(front("den/blood/p/ferry.html").contains("5 of 6 safety checks proved"));
+    assert!(w.ok(".", &["info", "blood:ferry"]).contains("--tag v0.1.0"));
+
+    // Nothing on this shelf can go or change, and nothing strange is served.
+    let path = "den/blood/git/ferry.git/hooks/post-checkout";
+    std::fs::create_dir_all(w.at(path).parent().unwrap()).unwrap();
+    std::fs::write(w.at(path), "x").unwrap();
+    w.fails(".", &["den", "check", "den"], "doesn't belong there");
+    std::fs::remove_dir_all(w.at(path).parent().unwrap()).unwrap();
+    let index = w.at("den/blood/index/ferry.json");
+    let text = std::fs::read_to_string(&index).unwrap();
+    std::fs::write(&index, text.replace("Boats", "Ships")).unwrap();
+    w.fails(".", &["den", "check", "den"], "says other things than its report");
+    std::fs::remove_file(&index).unwrap();
+    w.fails(".", &["den", "sign", "den", "--key", "den.key"], "there are checks of `blood:ferry`, which the den doesn't have");
 }

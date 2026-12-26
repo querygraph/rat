@@ -5,6 +5,7 @@
 //!
 //! What rat reads after den.signed is under by-hash/ or never changes. So a cache that holds files of different ages
 //! can only make a den look older, and never broken. index/ and den.json have the same content for people and tools.
+use crate::blood;
 use crate::manifest::{Cap, DenAt, ROX};
 use crate::pack::{self, Files};
 use crate::proofs::{self, Proofs};
@@ -36,6 +37,9 @@ pub struct Root {
     /// The hash of the record of what was proved again since it was published.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proofs: Option<String>,
+    /// The packages for Blood, which have their own names. A den without any looks as it did before there were two languages.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blood: BTreeMap<String, Summary>,
     /// The hash of the log: a line with the number and the hash of each list before this one. So one list stands for
     /// all of them, and a den that shows two histories has to keep them apart for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,6 +105,9 @@ impl Root {
         if let Some(gone) = self.rox.keys().find(|path| rox::record_path(path).is_some() && !later.rox.contains_key(*path)) {
             bail!("the den no longer has rox/{gone}, and a den never forgets a crate");
         }
+        if let Some(gone) = self.blood.keys().find(|name| !later.blood.contains_key(*name)) {
+            bail!("the den no longer has the Blood package `{gone}`, and a den never forgets a package");
+        }
         if self.log.is_some() && later.log.is_none() {
             bail!("the den no longer has its log");
         }
@@ -115,7 +122,8 @@ impl Root {
         let indexes = self.packages.iter().map(|(name, p)| (format!("index/{name}.json"), p.index.as_str()));
         let copies = self.rox.iter().filter(|(p, _)| rox::record_path(p).is_some()).map(|(p, h)| (format!("rox/{p}"), h.as_str()));
         let proofs = self.proofs.iter().map(|h| (proofs::PLACE.to_string(), h.as_str()));
-        indexes.chain(copies).chain(proofs).collect()
+        let blood = self.blood.iter().map(|(name, p)| (blood::index_path(name), p.index.as_str()));
+        indexes.chain(copies).chain(proofs).chain(blood).collect()
     }
 }
 
@@ -473,6 +481,22 @@ impl Client {
         Ok(Some(index))
     }
 
+    /// The same for a Blood package.
+    pub fn blood(&mut self, name: &str) -> Result<Option<blood::Index>> {
+        let Some(want) = self.root()?.blood.get(name).map(|p| p.index.clone()) else { return Ok(None) };
+        let place = self.state.join(blood::index_path(name));
+        let bytes = self.blob(&by_hash(&want), &want).with_context(|| format!("can't get the index of the Blood package `{name}`"))?;
+        let index: blood::Index = serde_json::from_slice(&bytes).with_context(|| format!("can't read the index of the Blood package `{name}`"))?;
+        if index.name != name {
+            bail!("the index of the Blood package `{name}` is for `{}`", index.name);
+        }
+        if let Some(old) = std::fs::read(&place).ok().and_then(|k| serde_json::from_slice(&k).ok()) {
+            blood::only_grew(&old, &index)?;
+        }
+        util::write(&place, &bytes)?;
+        Ok(Some(index))
+    }
+
     /// What the den found when it proved its releases again. Empty if it hasn't.
     pub fn proofs(&mut self) -> Result<Proofs> {
         let Some(hash) = self.root()?.proofs.clone() else { return Ok(Proofs::default()) };
@@ -706,7 +730,7 @@ impl Folder {
                 },
             );
         }
-        Ok(Root { format: FORMAT, serial, time, packages, rox: crate::rox::shelf(&self.0)?, proofs, log: None })
+        Ok(Root { format: FORMAT, serial, time, packages, rox: crate::rox::shelf(&self.0)?, proofs, blood: blood::summaries(self)?, log: None })
     }
 
     pub fn sign(&self, key: &SigningKey) -> Result<Option<Root>> {

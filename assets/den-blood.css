@@ -1,0 +1,3 @@
+:root{--cream:#fff0dc;--soft:#c3cde0;--rule:#35486c;--teal:#72b8ff;--accent:#ff5a5f;--gold:#ffb59a;background:#0c1a33}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}.lead{color:#d6deee}pre,.proving{background:#081429;border-color:#293b60}pre{color:#ffd9c9}.proving{border-left-color:var(--accent)}.motto strong{color:var(--accent)}.hash{color:#a3b0c9}
+@media print,(monochrome){:root{--cream:#000;--soft:#000;--rule:#000;--teal:#000;--accent:#000;--gold:#000;background:#fff}.lead,.hash,pre{color:#000}pre,.proving{background:none;border-color:#000}}

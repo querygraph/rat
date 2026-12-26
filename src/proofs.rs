@@ -2,6 +2,7 @@
 //!
 //! assets/proofs.json has the record, and den.signed has its hash. A run that finds what the last one found only counts up, so
 //! the record grows when the prover, a version below or the result changes. Nothing in it ever goes, a failure least of all.
+use crate::blood;
 use crate::count;
 use crate::den::{self, Folder, Index, Release};
 use crate::manifest::{Policy, ROX};
@@ -175,10 +176,14 @@ impl Proofs {
         let copies =
             if self.packages.values().flatten().any(|c| c.with.keys().any(|n| n.starts_with(ROX))) { rox::copies(&folder.0)? } else { vec![] };
         for (name, checks) in &self.packages {
-            let index = folder.index(name)?.with_context(|| format!("there are checks of `{name}`, which the den doesn't have"))?;
+            let known: Option<Vec<Version>> = match name.strip_prefix(blood::PREFIX) {
+                Some(bare) => blood::index(folder, bare)?.map(|i| i.versions.into_iter().map(|r| r.version).collect()),
+                None => folder.index(name)?.map(|i| i.versions.into_iter().map(|r| r.version).collect()),
+            };
+            let known = known.with_context(|| format!("there are checks of `{name}`, which the den doesn't have"))?;
             for (n, check) in checks.iter().enumerate() {
                 let at = format!("a check of {name} {}", check.version);
-                if !index.versions.iter().any(|r| r.version == check.version) {
+                if !known.contains(&check.version) {
                     bail!("{at} is about a release that the den doesn't have");
                 }
                 if check.first > check.last || check.runs == 0 || checks[..n].iter().rfind(|c| c.of_kind(check)).is_some_and(|c| c.last > check.first)

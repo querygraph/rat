@@ -124,6 +124,30 @@ combination that passed, which rat doesn't do. rattlery takes packages that it m
 them. All of these hold packages of one language. We know of no other registry that also takes ordinary Rust crates, proved whole
 or in part, and says function by function what is open.
 
+## A second language
+
+One den, one key and one signed list hold packages for Rattle and for Blood. Each language has its own names, so both can have a
+`ferry`, and its own front page, which links to the other. `den.json` lists the Blood packages in `blood`, a key that an older
+rat skips. So a den gives both or neither: whoever keeps it can't sign one half and forget the other, and `den check` has to
+pass for all of it.
+
+What is proved differs. Rattle proves a package's contracts, or it isn't proved. Blood proves some overflow and bounds checks
+before the program runs and leaves the others to run time, where its `requires` and `ensures` are checked too. A package's page
+says how many of each, and never calls that proved.
+
+**The checks run apart from the key.** Checking a Blood package runs its tests, which is somebody else's code. That happens in a
+container with no network, which leaves `report.json` and `source.bundle`. rat takes in only those two. It works out again what
+needs no compiler: the commit, plain files only, a license, the name and version, a number that fits a changed interface, and no
+new permission that nobody approved. The rest of the report, such as how many tests passed, it has to believe. So a package that
+broke out of its test run could lie about its own results. It couldn't change another package or sign anything.
+
+**Blood needs no new client.** `blood pkg add` reads any Git repository and checks a hash. So the den keeps one repository for
+each package, as plain files that any web server can hand out. A release is one commit with no parent. A new one adds a pack of
+its own and leaves the old ones as they are.
+
+Not built yet: counting a package's proved checks again by itself when a new Blood comes out. The results can go in the record with
+`rat den record`, under `blood:NAME`.
+
 ## The other two
 
 Both came first and both work. This is what their public clients and documents said on 23 December 2026. "None found" means

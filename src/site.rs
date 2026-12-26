@@ -1,5 +1,6 @@
 //! The den's pages: plain HTML with no scripts, made from the same files that rat reads.
 use crate::backlog::{self, Backlog};
+use crate::blood;
 use crate::count;
 use crate::den::{Folder, Index, Proof, Prover, Release, archive_path, best};
 use crate::proofs::Proofs;
@@ -18,7 +19,7 @@ pub fn e(text: &str) -> String {
 }
 
 /// A logo in color, and in black for paper and screens without color.
-fn mark(name: &str, size: u32) -> String {
+pub fn mark(name: &str, size: u32) -> String {
     let img = |file: &str, class: &str| format!("<img class=\"{class}\" src=\"/assets/{file}.svg\" alt=\"\" width=\"{size}\" height=\"{size}\">");
     img(name, "color") + &img(&format!("{name}-black"), "black")
 }
@@ -51,7 +52,35 @@ fn button(index: &Index, top: &Release, proofs: &Proofs) -> String {
     )
 }
 
-fn page(title: &str, about: &str, body: &str) -> String {
+/// Whose den a page belongs to. Both are one den, and each language has its own front door.
+#[derive(Clone, Copy)]
+pub struct View {
+    blood: bool,
+    /// Whether there is anything in the other language to link to.
+    both: bool,
+}
+
+impl View {
+    pub const BLOOD: View = View { blood: true, both: true };
+
+    fn header(self) -> String {
+        let rat = mark("rat", 40);
+        if self.blood {
+            return format!(
+                "<a class=\"brand\" href=\"/blood/index.html\">{rat}<b>den<span>.blood.fast</span></b></a><nav><a href=\"/blood/index.html#packages\">Packages</a><a href=\"https://den.rattle.fast/\">{}Rattle packages</a><a href=\"https://blood.fast/\">{}Blood.fast</a></nav>",
+                mark("rattle", 24),
+                mark("blood", 24)
+            );
+        }
+        let other = if self.both { format!("<a href=\"/blood/index.html\">{}Blood packages</a>", mark("blood", 24)) } else { String::new() };
+        format!(
+            "<a class=\"brand\" href=\"/\">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href=\"/#publish\">Publish</a><a href=\"https://firstpair.org/books/rat/\">Guide</a><a href=\"/#scutes\">Scutes</a><a href=\"/#roxies\">Roxies</a><a href=\"/#rox\">Crates</a>{other}<a href=\"https://rattle.fast/\">{}Rattle.fast</a></nav>",
+            mark("rattle", 24)
+        )
+    }
+}
+
+pub fn page(view: View, title: &str, about: &str, body: &str) -> String {
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -61,10 +90,10 @@ fn page(title: &str, about: &str, body: &str) -> String {
 <title>{title}</title>
 <meta name="description" content="{about}">
 <link rel="icon" href="/assets/rat.svg">
-<link rel="stylesheet" href="/assets/den.css">
+<link rel="stylesheet" href="/assets/den.css">{style}
 </head>
 <body>
-<header><a class="brand" href="/">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href="/#publish">Publish</a><a href="https://firstpair.org/books/rat/">Guide</a><a href="/#scutes">Scutes</a><a href="/#roxies">Roxies</a><a href="/#rox">Crates</a><a href="https://rattle.fast/">{rattle}Rattle.fast</a></nav></header>
+<header>{header}</header>
 <main>
 {body}
 </main>
@@ -72,8 +101,8 @@ fn page(title: &str, about: &str, body: &str) -> String {
 </body>
 </html>
 "#,
-        rat = mark("rat", 40),
-        rattle = mark("rattle", 24),
+        style = if view.blood { "\n<link rel=\"stylesheet\" href=\"/assets/den-blood.css\">" } else { "" },
+        header = view.header(),
         title = e(title),
         about = e(about)
     )
@@ -95,7 +124,7 @@ fn caps(release: &Release) -> String {
     if words.is_empty() { "It asks for nothing.".into() } else { format!("Your project has to grant {}.", words.join(", ")) }
 }
 
-fn row(link: &str, icon: &str, name: &str, version: &str, about: &str, note: &str) -> String {
+pub fn row(link: &str, icon: &str, name: &str, version: &str, about: &str, note: &str) -> String {
     format!(
         "<li><a href=\"{link}\">{icon}<strong>{}</strong> <small>{}</small></a><p>{}</p><p class=\"note\">{note}</p></li>\n",
         e(name),
@@ -426,7 +455,9 @@ pub fn write(folder: &Folder) -> Result<usize> {
     let backlog = Backlog::read(folder, &unproved)?;
     let proofs = Proofs::read(folder)?;
     let grown = proving::grown(&by_name);
-    let mut pages = 1;
+    let blood = blood::pages(folder, &proofs)?;
+    let view = View { blood: false, both: blood > 0 };
+    let mut pages = 1 + blood;
     let mut scutes = String::new();
     // Proved, not proved, with nothing to prove, and macros: first the crates as published, then the roxies.
     let mut shelves: [[(usize, String); 4]; 2] = Default::default();
@@ -441,6 +472,7 @@ pub fn write(folder: &Folder) -> Result<usize> {
                 &proving::standing(&index.name, top, &proofs, proof(&top.proof)),
             );
             let html = page(
+                view,
                 &format!("{} · den.rattle.fast", index.name),
                 &top.description,
                 &scute(index, users.get(&index.name).unwrap_or(&BTreeSet::new()), rattle_index::serves(folder, &index.name)?, &proofs),
@@ -466,9 +498,9 @@ pub fn write(folder: &Folder) -> Result<usize> {
             &row(&format!("/c/{}.html", e(name)), &mark("crate", 44), name, &list[0].shown(), &list[0].description, &format!("{changes}{known}"));
         let body = copies(name, list, &reports)? + &backlog.as_ref().map_or(String::new(), |b| b.line(name));
         let html = if as_is {
-            page(&format!("{name} · den.rattle.fast"), &format!("{name} as published, with what was proved or checked about it"), &body)
+            page(view, &format!("{name} · den.rattle.fast"), &format!("{name} as published, with what was proved or checked about it"), &body)
         } else {
-            page(&format!("{name}, a roxie · den.rattle.fast"), &format!("A changed copy of {name} that Rattle can check"), &body)
+            page(view, &format!("{name}, a roxie · den.rattle.fast"), &format!("A changed copy of {name} that Rattle can check"), &body)
         };
         util::write(&folder.0.join(format!("c/{name}.html")), html.as_bytes())?;
         pages += 1;
@@ -498,18 +530,29 @@ rat publish</pre>
 {}</section>
 <section id="rox"><h2>{}Rust crates</h2>
 <p>These are as their authors published them, byte for byte. rat proved them or Rox checked them. The changed ones are the <a href="/#roxies">roxies</a>.</p>
-{}</section>"#,
-        proving::section(&indexes, &proofs, &grown),
+{}</section>{}"#,
+        proving::section(&indexes, &proofs, &grown, view.both),
         mark("scutes", 44),
         if scutes.is_empty() { empty } else { &scutes },
         mark("crate", 44),
         section("roxies-", &shelves[1]),
         mark("crate", 44),
         section("", &shelves[0]),
+        if view.both {
+            format!(
+                "\n<section id=\"blood\"><h2>{}Blood packages</h2>\n<p>This den keeps another language too. <a href=\"/blood/index.html\">Show the Blood packages</a>. One signed list covers both, and a change in either has to pass the checks of the whole den.</p></section>",
+                mark("blood", 44)
+            )
+        } else {
+            String::new()
+        },
     );
-    util::write(&folder.0.join("index.html"), page("den.rattle.fast", "The package registry for Rattle", &body).as_bytes())?;
-    let assets: [(&str, &[u8]); 14] = [
+    util::write(&folder.0.join("index.html"), page(view, "den.rattle.fast", "The package registry for Rattle", &body).as_bytes())?;
+    let assets: [(&str, &[u8]); 17] = [
         ("den.css", include_bytes!("../assets/den.css")),
+        ("den-blood.css", include_bytes!("../assets/den-blood.css")),
+        ("blood.svg", include_bytes!("../assets/site/blood.svg")),
+        ("blood-black.svg", include_bytes!("../assets/site/blood-black.svg")),
         ("crate.svg", include_bytes!("../assets/site/crate.svg")),
         ("crate-black.svg", include_bytes!("../assets/site/crate-black.svg")),
         ("rat.svg", include_bytes!("../assets/site/rat.svg")),
@@ -529,16 +572,16 @@ rat publish</pre>
     }
     match &backlog {
         Some(all) => {
-            let html = page("Backlog · den.rattle.fast", "The crates in the den that aren’t proved yet, and what comes next", &all.page());
+            let html = page(view, "Backlog · den.rattle.fast", "The crates in the den that aren’t proved yet, and what comes next", &all.page());
             util::write(&folder.0.join(backlog::PAGE), html.as_bytes())?;
             pages += 1;
         }
         None if folder.0.join(backlog::PAGE).exists() => std::fs::remove_file(folder.0.join(backlog::PAGE))?,
         None => {}
     }
-    if let Some(body) = proving::page(&indexes, &proofs, &grown) {
+    if let Some(body) = proving::page(&indexes, &proofs, &grown, view.both) {
         let about = "How the den proves its packages again and again, and what it found";
-        util::write(&folder.0.join(proving::PAGE), page("Continuous Proving · den.rattle.fast", about, &body).as_bytes())?;
+        util::write(&folder.0.join(proving::PAGE), page(view, "Continuous Proving · den.rattle.fast", about, &body).as_bytes())?;
         pages += 1;
     }
     status(folder)?;
