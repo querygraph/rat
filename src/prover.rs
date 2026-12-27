@@ -588,8 +588,8 @@ cat \"$t\"/*.said",
                 (_, "124" | "137" | "143") if millis.parse::<u64>().is_ok_and(|m| m + 100 >= u64::from(asked.seconds) * 1000) => {
                     format!("it took more than {} s", asked.seconds)
                 }
-                // Rattle leaves the message out there, so that such code needs nothing to print with. `timeout` names the signal.
-                (_, "132") if matches!(err.trim_ascii(), b"" | b"Illegal instruction") => {
+                // Rattle leaves the message out there, so that such code needs nothing to print with.
+                (_, "132") if own_words(&String::from_utf8_lossy(&err)).trim().is_empty() => {
                     "it panicked. For the message, put `use std::{assert, panic};` in the test module".into()
                 }
                 (_, "132") => "it panicked".into(),
@@ -600,19 +600,21 @@ cat \"$t\"/*.said",
             };
             test.passed = Some(test.why.is_empty());
             test.seconds = millis.parse::<f64>().unwrap_or(0.0) / 1000.0;
-            test.output = String::from_utf8_lossy(&[out, err].concat()).into_owned();
-            // `timeout` names the signal that ended it, and `why` says that better.
-            for signal in ["Illegal instruction", "Terminated", "Killed", "Trace/breakpoint trap", "File size limit exceeded"] {
-                if let Some(rest) = test.output.trim_end().strip_suffix(signal) {
-                    test.output = rest.to_string();
-                }
-            }
+            test.output = own_words(&String::from_utf8_lossy(&[out, err].concat())).to_string();
         }
     }
     if let Some((_, lost)) = found.iter().find(|(k, t)| k.runs && t.passed.is_none()) {
         bail!("the test `{}` has no result", lost.name);
     }
     Ok(found.into_iter().map(|(_, test)| test).collect())
+}
+
+/// What a test wrote itself. `timeout` names the signal that ended it, and says so if the machine kept a core. `why` says that better.
+fn own_words(said: &str) -> &str {
+    let end = said.trim_end();
+    let end = end.strip_suffix(" (core dumped)").unwrap_or(end);
+    let signals = ["Illegal instruction", "Terminated", "Killed", "Trace/breakpoint trap", "File size limit exceeded"];
+    signals.iter().find_map(|signal| end.strip_suffix(signal)).unwrap_or(said)
 }
 
 /// Whether the panic's message has this text. It follows the last `panicked: ` or `panicked at PLACE:` that starts a line,
@@ -999,6 +1001,17 @@ done\n";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signal_isnt_the_tests_own_word() {
+        for said in ["", "Illegal instruction\n", "Illegal instruction (core dumped)\n"] {
+            assert_eq!(own_words(said), "", "{said}");
+        }
+        assert_eq!(own_words("two\nKilled (core dumped)\n"), "two\n");
+        for said in ["a line\n", "it was (core dumped)\n"] {
+            assert_eq!(own_words(said), said);
+        }
+    }
 
     #[test]
     fn a_log_tells_where_a_proof_fails() {
