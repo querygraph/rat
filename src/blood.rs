@@ -12,7 +12,7 @@
 //!
 //! A repository has one commit for each release, with no parent. So a new release adds objects and never replaces one.
 use crate::count;
-use crate::den::{Folder, Summary, pretty};
+use crate::den::{Client, Folder, Summary, pretty};
 use crate::proofs::{Count, Proofs, short};
 use crate::proving;
 use crate::release::lookalike;
@@ -21,6 +21,7 @@ use crate::util;
 use anyhow::{Context, Result, bail};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -423,7 +424,7 @@ pub fn summaries(folder: &Folder) -> Result<BTreeMap<String, Summary>> {
     Ok(all)
 }
 
-fn report_path(hash: &str) -> String {
+pub fn report_path(hash: &str) -> String {
     format!("blood/reports/{hash}.json")
 }
 
@@ -752,6 +753,44 @@ pub fn check(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
         }
     }
     Ok(many)
+}
+
+/// Each count of a release for programs, the one that it came in with first. `why` is there if that Blood doesn't accept it.
+pub fn counted(client: &Client, proofs: &Proofs, name: &str, release: &Release) -> Result<Vec<Value>> {
+    let first = numbers(client, &release.report, release.published, release.published)?;
+    let later = proofs.counted(name, &release.version).map(|c| match &c.report {
+        Some(hash) => numbers(client, hash, c.first, c.last),
+        None => Ok(json!({"compiler": c.compiler, "first": c.first, "last": c.last, "why": c.why})),
+    });
+    std::iter::once(Ok(first)).chain(later).collect()
+}
+
+/// The numbers in a report. `proved` counts overflow and bounds checks, and nothing else in a Blood package is proved.
+fn numbers(client: &Client, hash: &str, first: u64, last: u64) -> Result<Value> {
+    let r = Report::read(&client.blood_report(hash)?)?;
+    let (requires, ensures) = r.contracts();
+    let known = r.safety.unavailable.is_none();
+    Ok(json!({
+        "compiler": r.compiler(), "report": hash, "first": first, "last": last,
+        "checks": known.then_some(r.safety.total), "proved": known.then_some(r.safety.proved), "open": r.safety.at_run_time,
+        "skipped_functions": known.then_some(r.safety.skipped_functions),
+        "requires": requires, "ensures": ensures, "tests": r.tests.native.passed,
+    }))
+}
+
+/// The last count of a release, for a person.
+pub fn last_count(client: &Client, proofs: &Proofs, name: &str, release: &Release) -> Result<String> {
+    let last = proofs.counted(name, &release.version).next_back();
+    let (hash, at) = match last {
+        Some(Count { report: None, compiler, why, last, .. }) => {
+            return Ok(format!("on {}, and {compiler} doesn't accept it any more: {why}", util::date(*last)));
+        }
+        Some(Count { report: Some(hash), last, .. }) => (hash, *last),
+        None => (&release.report, release.published),
+    };
+    let report = Report::read(&client.blood_report(hash)?)?;
+    let lines: String = report.said().iter().map(|(what, said)| format!("\n  {what}: {}", said.replace('’', "'"))).collect();
+    Ok(format!("on {}, with {}:{lines}", util::date(at), report.compiler()))
 }
 
 /// The command that puts a release into a program.

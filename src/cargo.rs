@@ -6,6 +6,7 @@ use crate::count;
 use crate::den::Client;
 use crate::manifest::ROX;
 use crate::rox::{self, Again, Copy};
+use crate::said::{found, say};
 use crate::util;
 use anyhow::{Context, Result, bail};
 use semver::Version;
@@ -22,6 +23,8 @@ const CRATES_IO: &[&str] = &["registry+https://github.com/rust-lang/crates.io-in
 pub struct Asked<'a> {
     pub check: bool,
     pub remove: bool,
+    /// Say what would change, and change nothing.
+    pub dry_run: bool,
     /// Do the den's proofs again here, with this many seconds for a step.
     pub prove: Option<u32>,
     pub except: &'a [String],
@@ -279,7 +282,7 @@ fn prove_again(client: &mut Client, chosen: &[(&Used, &Copy)], seconds: u32) -> 
     match (bad.into_inner(), unclear.into_inner()) {
         (0, 0) => Ok(()),
         (0, n) => bail!("{} couldn't be done here, which says nothing against the den", count(n, "proof")),
-        (n, _) => bail!(
+        (n, _) => found!(
             "{} that the den calls proved {} not proved here. Please tell whoever keeps the den.",
             count(n, "crate"),
             if n == 1 { "is" } else { "are" }
@@ -419,7 +422,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         bail!("Cargo needs a den with an address, and this one is a folder");
     }
     let here = std::env::current_dir()?;
-    let read = cargo(&here, asked, asked.check)?;
+    let read = cargo(&here, asked, asked.check || asked.dry_run)?;
     let root = PathBuf::from(read["workspace_root"].as_str().context("cargo names no workspace")?);
     let (place, lock_place) = (root.join(".cargo/config.toml"), root.join("Cargo.lock"));
     if root.join(".cargo/config").exists() {
@@ -454,7 +457,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         let (sum, ours) = locked(&lock, &used, &index).with_context(|| format!("Cargo.lock has no {} {}", used.name, used.version))?;
         let now = ours.and_then(|r| copies.iter().find(|c| c.revision == r));
         if let Some(r) = ours.filter(|_| now.is_none()) {
-            bail!("the den has no revision {r} of {} {}", used.name, used.version);
+            found!("the den has no revision {r} of {} {}", used.name, used.version);
         }
         // A new revision doesn't make a project wrong that has an older one, unless that was yanked.
         let settled = if ours.is_some() { now.filter(|c| c.yanked.is_none()) } else { live().find(|c| c.as_published()) };
@@ -464,7 +467,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         }
         let want = now.map_or(&copy.origin.original.checksum, |c| &c.sha256);
         if sum != *want {
-            bail!("{} {} in Cargo.lock isn't the one that the den signed for: {sum}, not {want}", used.name, used.version);
+            found!("{} {} in Cargo.lock isn't the one that the den signed for: {sum}, not {want}", used.name, used.version);
         }
         if asked.except.contains(&used.name) {
             others.push(format!("{} {}", used.name, used.version));
@@ -480,9 +483,22 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     let changed: Vec<&Copy> = if asked.remove { vec![] } else { chosen.iter().map(|c| &c.1).filter(|c| !c.as_published()).collect() };
     let new = settings(&old, &index, &changed)?;
     let same = new == old;
+    let mut sums = vec![];
     if asked.check {
         if !same || chosen.iter().any(|(u, c)| u.ours != Some(c.revision) && !c.as_published()) {
-            bail!("this project isn't up to date with the den. Run `rat cargo`.");
+            found!("this project isn't up to date with the den. Run `rat cargo`.");
+        }
+    } else if asked.dry_run {
+        // Cargo.lock is Cargo's to write. rat knows what will stand there for each copy that comes or goes.
+        for (used, copy) in &chosen {
+            let goes = asked.remove || copy.as_published();
+            if if goes { used.ours.is_none() } else { used.ours == Some(copy.revision) } {
+                continue;
+            }
+            let to = if goes { &copy.origin.original.checksum } else { &copy.sha256 };
+            let from = locked(&lock, used, &index).map(|(sum, _)| sum);
+            let revision = (!goes).then_some(copy.revision);
+            sums.push(json!({"name": used.name, "version": used.version, "revision": revision, "from": from, "to": to}));
         }
     } else if !same {
         let undo = Undo(vec![(place.clone(), was.clone()), (lock_place.clone(), Some(lock.into_bytes()))]);
@@ -511,7 +527,25 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         }
         std::mem::forget(undo);
     }
-    if asked.remove {
+    let settled = |text: &str| (!text.trim().is_empty()).then(|| text.to_string());
+    if asked.dry_run && !asked.json {
+        if same && sums.is_empty() {
+            println!("Nothing would change");
+            return Ok(());
+        }
+        match settled(&new) {
+            _ if same => {}
+            Some(text) => println!(".cargo/config.toml would be:\n\n{}\n", text.trim()),
+            None => println!(".cargo/config.toml would go\n"),
+        }
+        for sum in &sums {
+            let word = |key: &str| sum[key].as_str().unwrap_or("nothing").to_string();
+            println!("Cargo.lock, {} {}: {} instead of {}", word("name"), word("version"), word("to"), word("from"));
+        }
+        println!("\nNothing was changed");
+        return Ok(());
+    }
+    if asked.remove && !asked.json {
         println!("{}", if same { "This project has nothing from the den" } else { "Took the den's copies out. Cargo uses the originals again." });
         return Ok(());
     }
@@ -519,9 +553,14 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     if asked.json {
         let like = like_rattle(&root)?;
         let remarks = [newer, better].concat();
-        let crates: Vec<Value> = chosen.iter().map(|(used, copy)| told(copy, used, &chosen, like)).collect();
-        println!("{:#}", json!({"den": client.url(), "crates": crates, "others": others, "remarks": remarks}));
-        return Ok(());
+        // Without the den's copies there is nothing to say about them.
+        let left = chosen.iter().filter(|_| !asked.remove);
+        let crates: Vec<Value> = left.map(|(used, copy)| told(copy, used, &chosen, like)).collect();
+        let mut said = json!({"den": client.url(), "crates": crates, "others": others, "remarks": remarks});
+        if asked.dry_run {
+            said["would_write"] = json!({"config": {"changes": !same, "from": settled(&old), "to": settled(&new)}, "lock": sums});
+        }
+        return say("cargo-1", said);
     }
     show(&chosen);
     for line in newer.iter().chain(&better) {

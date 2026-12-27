@@ -4,6 +4,7 @@ use crate::iface;
 use crate::manifest::{self, Cap, DenAt, Dep, DepTable, Manifest, Package, Policy, ROX};
 use crate::pack::{self, Files};
 use crate::resolve::{self, Fixed, Inputs};
+use crate::said::found;
 use crate::util;
 use anyhow::{Context, Result, bail};
 use semver::{Version, VersionReq};
@@ -567,7 +568,7 @@ impl Project {
             return Ok(lock.clone());
         }
         if mode == Mode::Locked {
-            bail!("rat.lock doesn't fit rat.toml. Run `rat lock`, and commit what it writes.");
+            found!("rat.lock doesn't fit rat.toml. Run `rat lock`, and commit what it writes.");
         }
         let all = update.iter().any(String::is_empty);
         let locked: BTreeMap<String, Version> =

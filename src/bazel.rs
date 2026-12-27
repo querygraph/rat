@@ -4,6 +4,7 @@
 use crate::den;
 use crate::project::{Lock, Member, Project, krate};
 use crate::prover::{self, RECIPE, told};
+use crate::said::found;
 use crate::util;
 use anyhow::{Result, bail};
 use std::path::Path;
@@ -127,7 +128,7 @@ pub fn write(project: &Project, lock: &Lock, rattle: Option<&str>, check: bool) 
     let stale: Vec<&(String, String)> = files.iter().filter(|(name, text)| read(name) != *text).collect();
     if check {
         if let Some((name, _)) = stale.first() {
-            bail!("{name} isn't up to date. Run `rat bazel`, and commit what it writes.");
+            found!("{name} isn't up to date. Run `rat bazel`, and commit what it writes.");
         }
         println!("Bazel's files are up to date");
         return Ok(());

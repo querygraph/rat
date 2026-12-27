@@ -3,6 +3,7 @@
 use crate::den::Release;
 use crate::manifest::ROX;
 use crate::project::{Locked, Mode, Project};
+use crate::said::say;
 use crate::{count, util};
 use anyhow::{Context, Result, bail};
 use semver::Version;
@@ -89,7 +90,7 @@ pub fn run(project: &Project, as_json: bool) -> Result<()> {
             .iter()
             .map(|r| json!({"name": r.name, "version": r.has, "yanked": r.yanked, "fits": r.fits, "newest": r.newest, "held": r.held, "revision": r.revision}))
             .collect();
-        println!("{}", serde_json::to_string_pretty(&list)?);
+        say("outdated-1", json!({"packages": list, "trouble": trouble}))?;
         return trouble.map_or(Ok(()), |why| bail!("`rat update` can't move: {why}"));
     }
     for r in &found {

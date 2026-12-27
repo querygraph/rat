@@ -87,6 +87,15 @@ fn from_nothing_to_a_proved_release() {
     );
     let (good, said) = w.rat("app", &["prove"]);
     assert!(!good && said.contains("✓ counter") && said.contains("✗ app"), "{said}");
+    // Programs get the place, and the status of an answer that isn't good.
+    let done = w.command("app", &["prove", "--json"]).output().unwrap();
+    let told: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
+    let (counter, app) = (&told["packages"][0], &told["packages"][1]);
+    assert!(done.status.code() == Some(1) && told["format"] == "rat-prove-1" && counter["places"] == serde_json::json!([]), "{told}");
+    assert!(
+        app["places"][0]["file"] == "src/main.rt" && app["places"][0]["line"].is_u64() && app["places"][0]["goals"][0]["name"].is_string(),
+        "{told}"
+    );
     w.ok(".", &["den", "site", "den"]);
     assert!(std::fs::read_to_string(w.at("den/p/counter.html")).unwrap().contains("Proved by the den"));
     let button = std::fs::read_to_string(w.at("den/p/counter.svg")).unwrap();
@@ -147,7 +156,7 @@ fn releases_are_proved_again() {
     let count = || Command::new("docker").args(["exec", &container, "sh", "-c", "ls /rat/work"]).output().unwrap().stdout;
     let before = String::from_utf8(count()).unwrap();
     let said = w.ok(".", &["den", "reprove", "den", "top@1.0.0", "--json"]);
-    let said: serde_json::Value = serde_json::from_str(&said[..said.rfind(']').unwrap() + 1]).unwrap();
+    let said: serde_json::Value = serde_json::from_str(&said[..said.rfind('}').unwrap() + 1]).unwrap();
     let after = String::from_utf8(count()).unwrap();
     let new: Vec<&str> = after.lines().filter(|l| !before.contains(l)).collect();
     // Another test may prove something meanwhile, but nothing with these packages stays.
@@ -155,7 +164,7 @@ fn releases_are_proved_again() {
         let has = Command::new("docker").args(["exec", &container, "sh", "-c", &format!("ls /rat/work/{key}")]).output().unwrap().stdout;
         assert!(!String::from_utf8_lossy(&has).contains("top."), "{key} stayed");
     }
-    assert_eq!(said[0]["check"]["result"], "proved", "{said}");
+    assert_eq!((&said["format"], &said["releases"][0]["check"]["result"]), (&"rat-reprove-1".into(), &"proved".into()), "{said}");
     w.sign();
     let said = w.ok(".", &["info", "top"]);
     assert!(said.contains("2 runs: proved again with Rattle"), "{said}");
@@ -309,6 +318,13 @@ fn cargo_projects() {
 
     let (good, said) = w.rat("app", &["cargo", "--check"]);
     assert!(!good && said.contains("Run `rat cargo`"), "{said}");
+    // A dry run shows what will be there, and leaves everything as it is.
+    let said = w.ok("app", &["cargo", "--dry-run"]);
+    assert!(said.contains(&format!("sparse+{url}/rox/")) && said.contains(&format!("instead of {SLAB}")) && said.contains("Nothing was changed"));
+    let plan: serde_json::Value = serde_json::from_str(&w.ok("app", &["cargo", "--dry-run", "--json"])).unwrap();
+    let (config, lock) = (&plan["would_write"]["config"], &plan["would_write"]["lock"]);
+    assert_eq!((&plan["format"], &config["changes"], &lock[0]["from"]), (&"rat-cargo-1".into(), &true.into(), &SLAB.into()), "{plan}");
+    assert_eq!(files(&w), before);
     // From a member's folder, the workspace gets it.
     let said = w.ok("app/one", &["cargo"]);
     assert!(
@@ -325,6 +341,12 @@ fn cargo_projects() {
     w.write("app/Cargo.toml", &manifest);
     w.ok("app", &["cargo"]);
     w.ok("app", &["cargo", "--check"]);
+    assert_eq!(files(&w), after);
+    assert_eq!(after[0], config["to"].as_str().unwrap(), "the dry run said what came");
+    assert!(after[1].contains(lock[0]["to"].as_str().unwrap()));
+    assert!(w.ok("app", &["cargo", "--dry-run"]).contains("Nothing would change"));
+    let back: serde_json::Value = serde_json::from_str(&w.ok("app", &["cargo", "--remove", "--dry-run", "--json"])).unwrap();
+    assert_eq!(back["would_write"]["lock"][0]["to"], SLAB, "{back}");
     assert_eq!(files(&w), after);
     let built = Command::new("cargo").args(["check", "--locked"]).current_dir(w.at("app")).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
@@ -419,8 +441,13 @@ mod tests {{
     };
     w.write("work/sum/src/lib.rt", &tests("1"));
     let (good, said) = w.rat("work", &["test"]);
-    for line in ["two 0.1.0: no tests", "✓ tests::right", "✗ tests::wrong: it panicked", "✓ tests::panics", "✗ tests::does_not: it didn't panic"]
-    {
+    for line in [
+        "two 0.1.0: no tests",
+        "✓ tests::right",
+        "✗ tests::wrong: it panicked. For the message, put `use std::{assert, panic};`",
+        "✓ tests::panics",
+        "✗ tests::does_not: it didn't panic",
+    ] {
         assert!(said.contains(line), "{line}\n{said}");
     }
     assert!(

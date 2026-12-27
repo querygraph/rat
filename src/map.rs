@@ -3,6 +3,7 @@
 //! This is what `iface` reads in the source, so macros that write items hide those.
 use crate::iface::{Api, Item};
 use crate::project::{Mode, Project, Unit};
+use crate::said::say;
 use crate::{den, prover};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -264,7 +265,7 @@ pub fn list(project: &Project, patterns: &[String], as_json: bool) -> Result<()>
         }
     }
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&listed)?);
+        say("map-1", json!({"items": listed}))?;
     } else if listed.is_empty() {
         println!(
             "{}",
@@ -365,7 +366,7 @@ pub fn show(project: &Project, name: &str, as_json: bool) -> Result<()> {
         }
     }
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&listed)?);
+        say("show-1", json!({"items": listed}))?;
     }
     Ok(())
 }

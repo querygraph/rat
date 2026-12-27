@@ -18,6 +18,7 @@ mod rattle_index;
 mod release;
 mod resolve;
 mod rox;
+mod said;
 mod site;
 mod util;
 
@@ -26,6 +27,7 @@ use clap::{Parser, Subcommand};
 use manifest::{Cap, ROX};
 use project::{Member, Mode, Project};
 use proofs::Outcome;
+use said::{found, say};
 use semver::{Version, VersionReq};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -164,6 +166,9 @@ enum Cmd {
         /// Go back to the originals
         #[arg(long, conflicts_with = "check")]
         remove: bool,
+        /// Only show what this would write, and change nothing
+        #[arg(long, conflicts_with_all = ["check", "prove"])]
+        dry_run: bool,
         /// Leave this crate as it is
         #[arg(long, value_name = "NAME")]
         except: Vec<String>,
@@ -174,7 +179,7 @@ enum Cmd {
         #[arg(long, default_value_t = prover::PATIENCE, requires = "prove", value_parser = clap::value_parser!(u32).range(1..))]
         timeout: u32,
         /// Say it for programs
-        #[arg(long, conflicts_with_all = ["prove", "remove"])]
+        #[arg(long, conflicts_with = "prove")]
         json: bool,
     },
     /// Show newer releases of what this project uses, and what holds each back
@@ -388,9 +393,21 @@ enum DenCmd {
 }
 
 fn main() {
-    if let Err(error) = go(Cli::parse()) {
+    let cli = Cli::parse();
+    let asks = asks(&cli.command);
+    if let Err(error) = go(cli) {
         eprintln!("error: {error:#}");
-        std::process::exit(1);
+        std::process::exit(said::status(&error, asks));
+    }
+}
+
+/// Whether a command answers a question, so that no answer is something else than a bad one.
+fn asks(command: &Cmd) -> bool {
+    match command {
+        Cmd::Prove { .. } | Cmd::Test { .. } | Cmd::Audit { .. } => true,
+        Cmd::Lock { check } | Cmd::Bazel { check, .. } => *check,
+        Cmd::Cargo { check, prove, .. } => *check || *prove,
+        _ => false,
     }
 }
 
@@ -517,8 +534,9 @@ fn go(cli: Cli) -> Result<()> {
             let lock = project.settle(if check { Mode::Locked } else { Mode::Usual }, &[])?;
             bazel::write(&project, &lock, rattle.as_deref(), check)
         }
-        Cmd::Cargo { check, remove, except, prove, timeout, json } => {
-            cargo::run(some_client(offline, &only)?, &cargo::Asked { check, remove, prove: prove.then_some(timeout), except: &except, offline, json })
+        Cmd::Cargo { check, remove, dry_run, except, prove, timeout, json } => {
+            let asked = cargo::Asked { check, remove, dry_run, prove: prove.then_some(timeout), except: &except, offline, json };
+            cargo::run(some_client(offline, &only)?, &asked)
         }
         Cmd::Outdated { json } => outdated::run(&open()?, json),
         Cmd::Audit { json } => audit(&open()?, json),
@@ -638,8 +656,7 @@ fn den_command(command: DenCmd) -> Result<()> {
             let lists = client.history()?;
             if json {
                 let list: Vec<_> = lists.iter().map(|(n, hash, r)| json!({"serial": n, "sha256": hash, "time": r.time, "packages": r.packages.len(), "crates": r.rox.keys().filter(|p| rox::record_path(p).is_some()).count()})).collect();
-                println!("{}", serde_json::to_string_pretty(&list)?);
-                return Ok(());
+                return say("history-1", json!({"lists": list}));
             }
             for (serial, hash, root) in &lists {
                 let crates = root.rox.keys().filter(|p| rox::record_path(p).is_some()).count();
@@ -682,8 +699,7 @@ fn den_command(command: DenCmd) -> Result<()> {
             let found = proofs::again(&den::Folder(den), &names, timeout)?;
             if json {
                 let list: Vec<_> = found.iter().map(|(name, check)| json!({"name": name, "check": check})).collect();
-                println!("{}", serde_json::to_string_pretty(&list)?);
-                return Ok(());
+                return say("reprove-1", json!({"releases": list}));
             }
             let many = |result| found.iter().filter(|(_, c)| c.result == result).count();
             for (name, check) in &found {
@@ -1062,18 +1078,24 @@ fn prove(project: &Project, mode: Mode, seconds: u32, as_json: bool) -> Result<(
     let started = std::time::Instant::now();
     let verdicts = prover::prove(&units.iter().collect::<Vec<_>>(), seconds)?;
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&json!({"rattle": prover::rattle(), "packages": verdict_list(&verdicts, &units)}))?);
+        say("prove-1", json!({"rattle": prover::rattle(), "packages": verdict_list(&verdicts, &units)}))?;
     } else {
         show_verdicts(&verdicts, &units);
     }
     let bad = verdicts.iter().filter(|v| !v.proved).count();
     if bad > 0 {
-        bail!("{} of {} not proved", bad, count(units.len(), "package"));
+        return Err(unproved(&verdicts, format!("{} of {} not proved", bad, count(units.len(), "package"))));
     }
     if !as_json {
         println!("Every proof checks, against these exact versions, in {:.1} s", started.elapsed().as_secs_f32());
     }
     Ok(())
+}
+
+/// The first that isn't proved says which kind of end this is. If time ran out for it, nobody knows whether it can be proved.
+fn unproved(verdicts: &[prover::Verdict], said: String) -> anyhow::Error {
+    let stopped = verdicts.iter().find(|v| !v.proved).is_some_and(|v| v.log.contains(prover::STOPPED));
+    if stopped { anyhow::anyhow!(said) } else { said::Found(said).into() }
 }
 
 /// Check some functions of one package.
@@ -1086,7 +1108,7 @@ fn trial(project: &Project, mode: Mode, seconds: u32, only: &[String], as_json: 
     let names = format!("`{}`", only.join("`, `"));
     if as_json {
         let said = json!({"rattle": prover::rattle(), "trial": true, "name": member.name(), "only": only, "checked": passed, "log": log});
-        println!("{}", serde_json::to_string_pretty(&said)?);
+        say("trial-1", said)?;
     } else {
         log.trim().lines().for_each(|line| println!("    {line}"));
     }
@@ -1094,7 +1116,10 @@ fn trial(project: &Project, mode: Mode, seconds: u32, only: &[String], as_json: 
         bail!("Rattle writes `a::b` as `a-b`, and the method `get` of `P` as `impl-P-get`. Its messages have each function's name.");
     }
     if !passed {
-        bail!("not all of {names} checks");
+        if log.contains(prover::STOPPED) {
+            bail!("{names} took too long, so there is no answer");
+        }
+        found!("not all of {names} checks");
     }
     if !as_json {
         println!(
@@ -1107,7 +1132,8 @@ fn trial(project: &Project, mode: Mode, seconds: u32, only: &[String], as_json: 
 
 fn verdict_list(verdicts: &[prover::Verdict], units: &[project::Unit]) -> Vec<serde_json::Value> {
     let each = verdicts.iter().zip(units);
-    each.map(|(v, u)| json!({"name": v.name, "version": u.manifest.package.version, "proved": v.proved, "log": v.log})).collect()
+    each.map(|(v, u)| json!({"name": v.name, "version": u.manifest.package.version, "proved": v.proved, "places": v.places(), "log": v.log}))
+        .collect()
 }
 
 fn show_verdicts(verdicts: &[prover::Verdict], units: &[project::Unit]) {
@@ -1139,7 +1165,7 @@ fn test(project: &Project, mode: Mode, mut asked: prover::Asked, affected: bool,
     let lock = project.settle(mode, &[])?;
     prover::start()?;
     let started = std::time::Instant::now();
-    let (mut passed, mut failed, mut ignored, mut unchanged, mut unproved, mut list) = (0, 0, 0, 0, 0, vec![]);
+    let (mut passed, mut failed, mut ignored, mut unchanged, mut missing, mut list) = (0, 0, 0, 0, vec![], vec![]);
     for member in members {
         let mut units = project.units(&lock, &[member], true)?;
         let version = &member.manifest.package.version;
@@ -1194,11 +1220,11 @@ fn test(project: &Project, mode: Mode, mut asked: prover::Asked, affected: bool,
         if prove && (same > 0 || !tests.is_empty()) {
             units.push(prover::io_harness(units.last().context("no package")?)?);
             let verdicts = prover::prove(&units.iter().collect::<Vec<_>>(), prover::PATIENCE)?;
-            unproved += verdicts.iter().filter(|v| !v.proved).count();
             proofs = json!(verdict_list(&verdicts, &units));
             if !as_json {
                 show_verdicts(&verdicts, &units);
             }
+            missing.extend(verdicts.into_iter().filter(|v| !v.proved));
         }
         let mut tests: Vec<_> =
             tests.iter().map(|t| json!({"name": t.name, "result": result(t), "why": t.why, "seconds": t.seconds, "output": t.output})).collect();
@@ -1206,7 +1232,7 @@ fn test(project: &Project, mode: Mode, mut asked: prover::Asked, affected: bool,
         list.push(json!({"name": member.name(), "version": version, "tests": tests, "proofs": proofs}));
     }
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&json!({"rattle": prover::rattle(), "packages": list}))?);
+        say("test-1", json!({"rattle": prover::rattle(), "packages": list}))?;
     } else {
         let mut more = if ignored > 0 { format!(", {ignored} ignored") } else { String::new() };
         if unchanged > 0 {
@@ -1217,17 +1243,17 @@ fn test(project: &Project, mode: Mode, mut asked: prover::Asked, affected: bool,
     if passed + failed + ignored + unchanged == 0 && !asked.filters.is_empty() {
         bail!("no test has `{}` in its name", asked.filters.join("` or `"));
     }
-    match (failed, unproved) {
+    match (failed, missing.len()) {
         (0, 0) => Ok(()),
-        (0, n) => bail!("{} not proved", count(n, "package")),
-        (n, _) => bail!("{} failed", count(n, "test")),
+        (0, n) => Err(unproved(&missing, format!("{} not proved", count(n, "package")))),
+        (n, _) => found!("{} failed", count(n, "test")),
     }
 }
 
 fn tree(project: &Project, as_json: bool) -> Result<()> {
     let lock = project.settle(Mode::Usual, &[])?;
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&lock.packages)?);
+        say("tree-1", json!({"packages": lock.packages}))?;
         return Ok(());
     }
     fn show(lock: &project::Lock, names: &[String], before: &str, seen: &mut BTreeSet<String>) {
@@ -1288,28 +1314,30 @@ fn why(project: &Project, name: &str) -> Result<()> {
 
 fn audit(project: &Project, as_json: bool) -> Result<()> {
     let lock = project.settle(Mode::Locked, &[])?;
-    let (mut client, mut rows, mut yanked) = (None, vec![], 0);
+    let (mut client, mut rows, mut yanked, mut wrong) = (None, vec![], 0, 0);
     let mut record = proofs::Proofs::default();
     for package in &lock.packages {
-        let mut why = None;
-        let mut proof = None;
+        let (mut why, mut proof, mut fault) = (None, None, None);
         if ["den", "rox"].contains(&package.source.as_str()) {
             if client.is_none() {
                 record = proof_record(client.insert(project.client()?));
             }
             let client = client.as_mut().context("no den")?;
-            let release = match package.name.strip_prefix(ROX) {
-                Some(name) => client.revisions(name)?.iter().find(|c| c.sha256 == package.sha256).map(|c| c.release()),
-                None => client.index(&package.name)?.and_then(|i| i.versions.into_iter().find(|r| r.version == package.version)),
+            let mut releases = match package.name.strip_prefix(ROX) {
+                Some(name) => client.revisions(name)?.iter().map(|c| c.release()).collect(),
+                None => client.index(&package.name)?.map_or(vec![], |i| i.versions),
             };
-            let release = release.with_context(|| format!("the den doesn't list {} {}", package.name, package.version))?;
-            if release.sha256 != package.sha256 {
-                bail!("the den and rat.lock have different hashes for {} {}", package.name, package.version);
+            releases.retain(|r| r.version == package.version);
+            let listed = !releases.is_empty();
+            match releases.into_iter().find(|r| r.sha256 == package.sha256) {
+                Some(release) => (why, proof) = (release.yanked, release.proof),
+                None if listed => fault = Some("the den signed another hash for it"),
+                None => fault = Some("the den doesn't list it"),
             }
-            (why, proof) = (release.yanked, release.proof);
         }
         yanked += usize::from(why.is_some());
-        rows.push((package, why, proof));
+        wrong += usize::from(fault.is_some());
+        rows.push((package, why, proof, fault));
     }
     // The last run of the den, and whether it had the versions that this project has.
     let checked = |p: &project::Locked| {
@@ -1319,14 +1347,19 @@ fn audit(project: &Project, as_json: bool) -> Result<()> {
     if as_json {
         let list: Vec<_> = rows
             .iter()
-            .map(|(p, why, proof)| {
+            .map(|(p, why, proof, fault)| {
                 let check = checked(p).map(|(check, _)| check);
-                json!({"name": p.name, "version": p.version, "source": p.source, "caps": p.caps, "yanked": why, "proof": proof, "checked": check})
+                // Whether these are the very bytes that the den signed. Nobody signed what comes from a folder or from Git.
+                let signed = ["den", "rox"].contains(&p.source.as_str()).then_some(fault.is_none());
+                json!({
+                    "name": p.name, "version": p.version, "source": p.source, "sha256": p.sha256, "caps": p.caps,
+                    "signed": signed, "fault": fault, "yanked": why, "proof": proof, "checked": check,
+                })
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&list)?);
+        say("audit-1", json!({"packages": list}))?;
     } else {
-        for (package, why, proof) in &rows {
+        for (package, why, proof, fault) in &rows {
             let caps: Vec<String> = package.caps.iter().map(|c| c.to_string()).collect();
             let proof = match proof {
                 Some(p) => format!(
@@ -1334,6 +1367,7 @@ fn audit(project: &Project, as_json: bool) -> Result<()> {
                     if p.by == den::Prover::Den { "den" } else { "publisher" },
                     &p.rattle[..p.rattle.len().min(9)]
                 ),
+                None if fault.is_some() => "NOT WHAT THE DEN SIGNED".into(),
                 None => format!("no proof on record, from {}", package.source),
             };
             println!(
@@ -1342,6 +1376,10 @@ fn audit(project: &Project, as_json: bool) -> Result<()> {
                 package.version,
                 if caps.is_empty() { String::new() } else { format!("  may use: {}", caps.join(", ")) }
             );
+            if let Some(fault) = fault {
+                println!("    {fault}: rat.lock has {}", package.sha256);
+                continue;
+            }
             if let Some(why) = why {
                 println!("    yanked: {why}");
             }
@@ -1355,8 +1393,11 @@ fn audit(project: &Project, as_json: bool) -> Result<()> {
             }
         }
     }
+    if wrong > 0 {
+        found!("{} in rat.lock {} what the den signed", count(wrong, "package"), if wrong == 1 { "isn't" } else { "aren't" });
+    }
     if yanked > 0 {
-        bail!("{} yanked. `rat update` moves off them.", count(yanked, "release"));
+        found!("{} yanked. `rat update` moves off them.", count(yanked, "release"));
     }
     Ok(())
 }
@@ -1413,8 +1454,7 @@ fn search(mut client: den::Client, words: &[String], as_json: bool) -> Result<()
     found.extend(blood);
     if as_json {
         let list: Vec<_> = found.iter().map(|(n, v, d)| json!({"name": n, "latest": v, "description": d})).collect();
-        println!("{}", serde_json::to_string_pretty(&list)?);
-        return Ok(());
+        return say("search-1", json!({"packages": list}));
     }
     for (name, latest, description) in &found {
         println!("{name} {}  {description}", latest.as_ref().map_or("(yanked)".to_string(), |v| v.to_string()));
@@ -1427,9 +1467,13 @@ fn search(mut client: den::Client, words: &[String], as_json: bool) -> Result<()
 
 fn blood_info(client: &mut den::Client, name: &str, as_json: bool) -> Result<()> {
     let index = client.blood(name)?.with_context(|| format!("the den has no Blood package `{name}`"))?;
+    let record = proof_record(client);
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&index)?);
-        return Ok(());
+        let mut said = json!(index);
+        for (release, shown) in index.versions.iter().zip(said["versions"].as_array_mut().context("no releases")?) {
+            shown["counts"] = json!(blood::counted(client, &record, name, release)?);
+        }
+        return say("info-blood-1", said);
     }
     let top = blood::best(&index).or(index.versions.last()).context("it has no release")?;
     println!("{name}, a Blood package: {}\n  {}\n  {}\n\n{}\n", top.description, top.repository, blood::asks(top), blood::command(name, top));
@@ -1437,6 +1481,7 @@ fn blood_info(client: &mut den::Client, name: &str, as_json: bool) -> Result<()>
         let yanked = r.yanked.as_ref().map_or(String::new(), |y| format!("  yanked: {y}"));
         println!("  {}  {}  {}{yanked}", r.version, util::date(r.published), r.hash);
     }
+    println!("\n{} was last counted {}\n", top.version, blood::last_count(client, &record, name, top)?);
     println!("  What was proved and checked: {}/blood/p/{name}.html", den::HOME);
     Ok(())
 }
@@ -1450,11 +1495,10 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
         if copies.is_empty() {
             bail!("the den has no roxified `{name}`");
         }
+        if as_json {
+            return say("info-rox-1", json!({"name": name, "copies": copies}));
+        }
         for copy in copies {
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&copy)?);
-                continue;
-            }
             let what =
                 if copy.as_published() { "as published on crates.io".into() } else { format!("a changed copy made by Rox {}", copy.origin.rox) };
             println!(
@@ -1517,8 +1561,7 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
     if as_json {
         let mut said = json!(index);
         said["checks"] = json!(record.packages.get(name).map_or(&[][..], |c| c));
-        println!("{}", serde_json::to_string_pretty(&said)?);
-        return Ok(());
+        return say("info-1", said);
     }
     if let Some(best) = den::best(&index).or(index.versions.last()) {
         println!("{name}: {}\n  licence {}  {}", best.description, best.license, best.repository);
@@ -1555,8 +1598,7 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
 
 fn show(found: &[iface::Finding], as_json: bool) -> Result<()> {
     if as_json {
-        println!("{}", serde_json::to_string_pretty(found)?);
-        return Ok(());
+        return say("diff-1", json!({"changes": found}));
     }
     for f in found {
         let word = match f.change {

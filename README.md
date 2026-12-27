@@ -77,6 +77,19 @@ members = ["shapes", "app", "tools/*"]
 
 If the folder at the top is a package too, put `[workspace]` in its `rat.toml` beside `[package]`. Then `rat publish` there sends the whole repository.
 
+## For programs
+
+Most commands have `--json`. It prints one document, and its `format` names the form: `rat-prove-1`, `rat-test-1`, `rat-audit-1` and so on.
+Within a form, keys may be added, and none goes or changes its meaning.
+
+```
+rat prove --json   # each package, whether it is proved, and the places where a proof fails: file, line and open goals
+rat audit --json   # each release in rat.lock: yanked or not, what it may do, and a hash that is wrong
+```
+
+`prove`, `test`, `audit` and `--check` end with 0 if all is good, with 1 if the answer is that something isn't, and with 2 if there is no answer,
+such as when Docker isn't running or a proof ran out of time. A yanked release doesn't make `audit` fail, only a wrong hash does.
+
 ## Bazel
 
 Rattle's own rules are for Bazel. `rat bazel` sets a project up for them once:

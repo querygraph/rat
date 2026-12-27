@@ -27,16 +27,15 @@ impl World {
         self.dir.path().join(path)
     }
 
+    fn command(&self, den: &str, dir: &str, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rat"));
+        command.args(args).current_dir(self.at(dir)).env("RAT_DEN", den).env("RAT_DEN_KEY", &self.key);
+        command.env("RAT_CACHE", self.at("cache")).env_remove("CI");
+        command
+    }
+
     fn rat_at(&self, den: &str, dir: &str, args: &[&str]) -> (bool, String) {
-        let done = Command::new(env!("CARGO_BIN_EXE_rat"))
-            .args(args)
-            .current_dir(self.at(dir))
-            .env("RAT_DEN", den)
-            .env("RAT_DEN_KEY", &self.key)
-            .env("RAT_CACHE", self.at("cache"))
-            .env_remove("CI")
-            .output()
-            .unwrap();
+        let done = self.command(den, dir, args).output().unwrap();
         (done.status.success(), String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr))
     }
 
@@ -56,6 +55,14 @@ impl World {
         let (good, said) = self.rat(dir, args);
         assert!(!good && said.contains(why), "rat {args:?} should say `{why}`\n{said}");
         said
+    }
+
+    /// How rat ends, and the one document that it prints for programs.
+    #[track_caller]
+    fn told(&self, dir: &str, args: &[&str]) -> (i32, Value) {
+        let done = self.command(self.at("den").to_str().unwrap(), dir, args).arg("--json").output().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).into_owned();
+        (done.status.code().unwrap(), serde_json::from_str(&said).unwrap_or_else(|e| panic!("rat {args:?}: {e}\n{said}")))
     }
 
     fn package(&self, name: &str, version: &str, source: &str, dependencies: &str) {
@@ -1017,12 +1024,58 @@ fn outdated_says_what_holds_a_release_back() {
     assert!(said.contains("base 1.0.0\n  1.1.0 fits\n  2.0.0 is out, but mid wants ^1.0"), "{said}");
     assert!(said.contains("mid 1.0.0\n  1.0.1 is out, but it is 0 min old, and this project waits 72 h"), "{said}");
     let list: Value = serde_json::from_str(&w.ok("app", &["outdated", "--json"])).unwrap();
-    assert_eq!((&list[0]["fits"], &list[0]["newest"], &list[1]["fits"]), (&"1.1.0".into(), &"2.0.0".into(), &Value::Null));
+    let of = |n: usize, key: &str| list["packages"][n][key].clone();
+    assert_eq!((of(0, "fits"), of(0, "newest"), of(1, "fits"), &list["trouble"]), ("1.1.0".into(), "2.0.0".into(), Value::Null, &Value::Null));
     assert_eq!(w.lock("app"), before, "it only looks");
     // What it says fits is what `rat update` takes.
     w.ok("app", &["update"]);
     let said = w.ok("app", &["outdated"]);
     assert!(said.contains("base 1.1.0\n  2.0.0 is out") && !said.contains(" fits"), "{said}");
+}
+
+#[test]
+fn programs_get_one_document_that_names_its_form() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    w.publish("top", "1.0.0", F, "", 30);
+    granted(&w, &["base", "top"], "base = \"1\"\ntop = \"1\"");
+    w.ok("app", &["lock"]);
+    let forms: [(&[&str], &str, &str); 7] = [
+        (&["tree"], "rat-tree-1", "packages"),
+        (&["audit"], "rat-audit-1", "packages"),
+        (&["outdated"], "rat-outdated-1", "packages"),
+        (&["search", "base"], "rat-search-1", "packages"),
+        (&["map"], "rat-map-1", "items"),
+        (&["info", "base"], "rat-info-1", "versions"),
+        (&["den", "history"], "rat-history-1", "lists"),
+    ];
+    for (args, form, key) in forms {
+        let (ended, said) = w.told("app", args);
+        assert_eq!((ended, &said["format"], said[key].is_array()), (0, &form.into(), true), "{args:?} {said}");
+    }
+    let signed = |said: &Value| said["packages"].as_array().unwrap().iter().map(|p| p["signed"].clone()).collect::<Vec<_>>();
+    let (_, said) = w.told("app", &["audit"]);
+    assert_eq!((signed(&said), &said["packages"][0]["fault"]), (vec![true.into(), true.into()], &Value::Null), "{said}");
+
+    // A hash that the den didn't sign is an answer about one package, and the others have theirs too.
+    let lock = w.lock("app");
+    let own = said["packages"][0]["sha256"].as_str().unwrap().to_string();
+    std::fs::write(w.at("app/rat.lock"), lock.replace(&own, &"0".repeat(64))).unwrap();
+    let (ended, said) = w.told("app", &["audit"]);
+    assert_eq!((ended, signed(&said)), (1, vec![false.into(), true.into()]), "{said}");
+    assert_eq!(said["packages"][0]["fault"], "the den signed another hash for it");
+    let said = w.fails("app", &["audit"], "1 package in rat.lock isn't what the den signed");
+    assert!(said.contains("base 1.0.0  NOT WHAT THE DEN SIGNED") && said.contains(&"0".repeat(64)), "{said}");
+
+    // An answer that isn't good ends with 1. No answer ends with 2, for a command that was asked something.
+    std::fs::write(w.at("app/rat.lock"), &lock).unwrap();
+    std::fs::rename(w.at("den/den.signed"), w.at("away")).unwrap();
+    let ends = |args: &[&str]| w.command(w.at("den").to_str().unwrap(), "app", args).output().unwrap().status.code().unwrap();
+    assert_eq!((ends(&["audit"]), ends(&["search", "base"])), (2, 1));
+    std::fs::rename(w.at("away"), w.at("den/den.signed")).unwrap();
+    let text = std::fs::read_to_string(w.at("app/rat.toml")).unwrap().replace("base = \"1\"", "base = \"2\"");
+    std::fs::write(w.at("app/rat.toml"), text).unwrap();
+    assert_eq!(ends(&["lock", "--check"]), 1);
 }
 
 /// Whoever has a rat.lock can catch a den that shows two histories, with nothing else to go by.
@@ -1886,6 +1939,16 @@ fn two_languages_in_one_den() {
     w.ok(".", &["den", "site", "den"]);
     w.sign();
     w.ok(".", &["den", "check", "den", "--base", "counted"]);
+    // Programs get each count, and a person the last one.
+    let (_, said) = w.told(".", &["info", "blood:ferry"]);
+    assert_eq!(said["format"], "rat-info-blood-1");
+    let counts = said["versions"].as_array().unwrap().last().unwrap()["counts"].as_array().unwrap().clone();
+    let of = |n: usize| Value::from(["compiler", "proved", "checks", "skipped_functions"].map(|key| counts[n][key].clone()).to_vec());
+    assert_eq!(counts.len(), 3, "{said}");
+    assert_eq!(of(0), serde_json::json!(["blood 0.0.24", 4, 5, 0]));
+    assert_eq!(of(1), serde_json::json!(["blood 0.0.25", 5, 6, 1]));
+    assert!(counts[2]["why"] == "syntax <error>" && counts[2]["proved"].is_null(), "{said}");
+    assert!(w.ok(".", &["info", "blood:ferry"]).contains("blood 0.0.26 doesn't accept it any more: syntax <error>"));
     let page = front("den/blood/p/ferry.html");
     assert!(page.contains("blood 0.0.26 doesn’t accept it") && page.contains("syntax &lt;error&gt;") && page.contains("5 of 6"), "{page}");
     // The record can't lose it again, and a report can't change.

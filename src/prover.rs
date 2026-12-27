@@ -438,7 +438,7 @@ flock -u 9
     let name = container();
     let went = script(&name, &whole, &tar).and_then(|built| {
         if !built.status.success() {
-            bail!("Rattle can't compile `{}` with its tests.\n{}", tested.name, String::from_utf8_lossy(&built.stderr).trim());
+            crate::said::found!("Rattle can't compile `{}` with its tests.\n{}", tested.name, String::from_utf8_lossy(&built.stderr).trim());
         }
         for line in String::from_utf8_lossy(&built.stderr).lines().filter(|l| !l.contains("this build checks no proof")) {
             eprintln!("{line}");
@@ -511,6 +511,10 @@ cat \"$t\"/*.said",
                 (_, "124" | "137" | "143") if millis.parse::<u64>().is_ok_and(|m| m + 100 >= u64::from(asked.seconds) * 1000) => {
                     format!("it took more than {} s", asked.seconds)
                 }
+                // Rattle leaves the message out there, so that such code needs nothing to print with. `timeout` names the signal.
+                (_, "132") if matches!(err.trim_ascii(), b"" | b"Illegal instruction") => {
+                    "it panicked. For the message, put `use std::{assert, panic};` in the test module".into()
+                }
                 (_, "132") => "it panicked".into(),
                 // The limit above, in blocks of 512 bytes.
                 (_, "153") => "it made a file larger than 2 GB".into(),
@@ -557,6 +561,50 @@ pub struct Verdict {
     /// Whether anything in it was there to prove: Rattle's contracts name each item.
     pub covers_code: bool,
     pub log: String,
+}
+
+/// A goal that is open, as Rattle names it, and the line that asks for it.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct Goal {
+    pub name: String,
+    pub line: Option<u32>,
+    pub goal: String,
+}
+
+/// An error in a proof's log, with its place. `file` is the path inside the package, if the place is in one of its files.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct Place {
+    pub message: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub goals: Vec<Goal>,
+}
+
+impl Verdict {
+    /// Where the proof fails. Rattle has no answer for programs, so this reads what it says to people, and `log` has all of it.
+    pub fn places(&self) -> Vec<Place> {
+        let mut places: Vec<Place> = vec![];
+        for line in self.log.lines() {
+            if let Some(message) = line.strip_prefix("error: ") {
+                places.push(Place { message: message.to_string(), file: None, line: None, column: None, goals: vec![] });
+                continue;
+            }
+            let (Some(place), line) = (places.last_mut(), line.trim_start()) else { continue };
+            if let (Some(at), None) = (line.strip_prefix("--> "), &place.file) {
+                let mut parts = at.trim_end().rsplitn(3, ':');
+                let (column, line, file) = (parts.next(), parts.next(), parts.next());
+                if let (Some(Ok(column)), Some(Ok(line)), Some(file)) = (column.map(str::parse), line.map(str::parse), file) {
+                    let own = file.strip_prefix(&self.name).and_then(|f| f.strip_prefix('/')).unwrap_or(file);
+                    (place.file, place.line, place.column) = (Some(own.to_string()), Some(line), Some(column));
+                }
+            } else if let Some((head, goal)) = line.strip_prefix("goal ").and_then(|l| l.split_once(" : ")) {
+                let (name, line) = head.rsplit_once(", line ").map_or((head, None), |(name, line)| (name, line.parse().ok()));
+                place.goals.push(Goal { name: name.to_string(), line, goal: goal.to_string() });
+            }
+        }
+        places
+    }
 }
 
 /// The name of a proof: a hash of all that it depends on.
@@ -868,6 +916,36 @@ done\n";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_log_tells_where_a_proof_fails() {
+        let log = "error: `get` has goals that proofs/ doesn't answer
+ --> shop/src/lib.rt:12:5
+  |
+12 | pub fn get(s: &[u8], i: usize) -> u8 {
+  | ^
+      i : \u{2115}; --> not/a/place:1:1
+    goal get_unchecked-requires, line 14 : \u{27e6}fits index self\u{27e7} where self = args.s
+    goal returns, line 12 : \u{27e6}result : u8\u{27e7}
+error: nothing here has a place
+
+found 2 errors
+";
+        let verdict = Verdict { name: "shop".into(), proved: false, covers_code: false, log: log.into() };
+        let goal = |name: &str, line, goal: &str| Goal { name: name.into(), line: Some(line), goal: goal.into() };
+        let places = verdict.places();
+        assert_eq!(places.len(), 2);
+        assert_eq!((places[0].file.as_deref(), places[0].line, places[0].column), (Some("src/lib.rt"), Some(12), Some(5)));
+        assert_eq!(places[0].message, "`get` has goals that proofs/ doesn't answer");
+        assert_eq!(
+            places[0].goals,
+            [
+                goal("get_unchecked-requires", 14, "\u{27e6}fits index self\u{27e7} where self = args.s"),
+                goal("returns", 12, "\u{27e6}result : u8\u{27e7}")
+            ]
+        );
+        assert_eq!((places[1].file.as_deref(), places[1].line, places[1].goals.len()), (None, None, 0));
+    }
 
     #[test]
     fn a_long_log_keeps_its_start_and_its_end() {
