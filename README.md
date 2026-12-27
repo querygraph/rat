@@ -229,14 +229,15 @@ package a voxie, and it may be proved only in part. Vox checks it in a container
 ```console
 $ rat den opam den checked/tally --repository opam-repository --repository oxcaml-repository
 $ rat info vox:tally --functions
-tally 1.0 with vox 0.8.0, for 5.4.0+ox: 2 functions, 1 proved, 1 unknown
+tally 1.0 with vox 0.8.0, for 5.4.0+ox (oxcaml-compiler 5.4.0-ox9): 2 functions, 1 proved, 1 unknown
   proved   limit  src/a.ml:3
            given: requires small
   unknown  read  src/a.ml:9
            Vox can't read functors
 ```
 
-The two repositories tell rat whose name `tally` is. It needs both, and refuses to go on with one.
+The two repositories tell rat whose name `tally` is. It needs both, and refuses to go on with one. A new name that looks much like
+one of theirs needs `--approve name`.
 
 - **A package that opam or OxCaml's repository has** stays there. The den adds only the report, under the hashes of all that opam
   builds from, patches included.
@@ -249,12 +250,16 @@ In a project, `rat opam` adds the den to the opam switch in use and says what is
 It fails if
 
 - a package was built from other files than the den's report is about, or only has the name of one,
-- the switch has another compiler than the report is about,
+- the den has no report about the compiler that the switch has. `ocaml-variants.5.4.0+ox` goes with several builds of
+  `oxcaml-compiler`, and both have to be the same,
 - the den took the release back, or a later Vox doesn't accept it,
 - opam's copy of the den's repository has a file that the den didn't sign.
 
 For a package that the den serves itself, it compares the whole `opam` file: dependencies, commands and all. For one from opam's own
-repository it can compare only what the package is built from. Nobody signs the rest there.
+repository it can compare only what the package is built from: the archive, the files beside it and which of them are patches.
+Nobody signs the rest there. It says so too, without failing, if a package below has another version than the report is about.
+
+A project in OCaml can name its own den in a `rat.toml` that has only a `[den]` table.
 
 The verdicts hold for OxCaml and not for stock OCaml. The public den has no OCaml packages yet.
 

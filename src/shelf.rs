@@ -189,12 +189,14 @@ pub fn take<L: Language>(folder: &Folder, from: &Path, approve: &[String]) -> Re
     let new = L::Report::read(&bytes)?;
     let (name, hash) = (new.name().to_string(), util::sha256(&bytes));
     let release = new.release(hash.clone(), util::now());
-    if !release.is_named_elsewhere()
+    let had = index::<L>(folder, &name)?;
+    if had.is_none()
+        && !release.is_named_elsewhere()
         && let Some(near) = names::<L>(folder)?.iter().find(|other| **other != name && lookalike(&name, other))
     {
         bail!("`{name}` looks too much like `{near}`, which the den has");
     }
-    let mut index = index::<L>(folder, &name)?.unwrap_or_else(|| Index { name: name.clone(), versions: vec![] });
+    let mut index = had.unwrap_or_else(|| Index { name: name.clone(), versions: vec![] });
     let proofs = Proofs::read(folder)?;
     let last = index.versions.last().map(|r| newest::<L>(folder, &proofs, &name, r)).transpose()?.map(|(report, _)| report);
     if let Some(last) = &last {
@@ -322,6 +324,9 @@ pub trait Shelf: Sync {
     fn versions(&self, folder: &Folder, name: &str) -> Result<Option<Vec<String>>>;
     /// Check every release, and that the shelf only grew since `base`. It gives the number of releases.
     fn check(&self, folder: &Folder, base: Option<&Folder>) -> Result<usize>;
+    /// What a person has to look at in the releases that `base` doesn't have. Taking one in asks for it, and a shelf that was
+    /// changed in some other way doesn't show whether anybody did.
+    fn news(&self, folder: &Folder, base: &Folder) -> Result<Vec<String>>;
     /// A count in the record is about a release that the den has, and its report about the same files.
     fn check_count(&self, folder: &Folder, name: &str, count: &Count) -> Result<()>;
     fn yank(&self, folder: &Folder, name: &str, version: &str, why: String) -> Result<()>;
@@ -408,6 +413,28 @@ impl<L: Language> Shelf for Of<L> {
             }
         }
         Ok(many)
+    }
+
+    fn news(&self, folder: &Folder, base: &Folder) -> Result<Vec<String>> {
+        let (proofs, mut news) = (Proofs::read(folder)?, vec![]);
+        for name in names::<L>(folder)? {
+            let (index, old) = (index::<L>(folder, &name)?.context("no index")?, index::<L>(base, &name)?);
+            let mut last: Option<L::Report> = None;
+            for release in &index.versions {
+                let version = release.version().to_string();
+                if old.as_ref().is_none_or(|old| find(old, &version).is_none()) {
+                    let new = read_report::<L>(folder, release.report())?;
+                    let asks: Vec<String> = new.asks(last.as_ref()).into_iter().collect();
+                    let lost = last.as_ref().map(|l| new.lost(l)).unwrap_or_default();
+                    if !asks.is_empty() {
+                        let what = if lost.is_empty() { String::new() } else { format!(": {}", lost.join("; ")) };
+                        news.push(format!("{}{name} {version} asks for {}{what}", L::PREFIX, asks.join(", ")));
+                    }
+                }
+                last = Some(newest::<L>(folder, &proofs, &name, release)?.0);
+            }
+        }
+        Ok(news)
     }
 
     fn check_count(&self, folder: &Folder, name: &str, count: &Count) -> Result<()> {

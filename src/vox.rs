@@ -13,6 +13,7 @@ use crate::den::{Client, Folder, HOME, Root};
 use crate::opam::{self, Version};
 use crate::pack::{self, Files};
 use crate::proofs::{Count, Proofs};
+use crate::release::lookalike;
 use crate::shelf::{self, Language, Listed, Release as _, Report as _, index, names, newest};
 use crate::site::{self, View, e};
 use crate::util;
@@ -67,6 +68,9 @@ pub struct Release {
     pub kind: Kind,
     /// The archive, and after it each patch and other file that opam adds, in order.
     pub parts: Vec<Part>,
+    /// Which of these opam applies as patches, as its file says it. Empty if it applies none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub patches: String,
     /// The hash of the `opam` file as it was published, if the den serves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opam: Option<String>,
@@ -87,6 +91,8 @@ pub struct Release {
 pub struct Built {
     parts: Vec<Part>,
     #[serde(default)]
+    patches: String,
+    #[serde(default)]
     opam: Option<String>,
 }
 
@@ -99,7 +105,7 @@ impl shelf::Release for Release {
     }
 
     fn files(&self) -> Built {
-        Built { parts: self.parts.clone(), opam: self.opam.clone() }
+        Built { parts: self.parts.clone(), patches: self.patches.clone(), opam: self.opam.clone() }
     }
 
     fn published(&self) -> u64 {
@@ -139,6 +145,8 @@ pub struct Report {
     license: String,
     repository: String,
     parts: Vec<Part>,
+    #[serde(default)]
+    patches: String,
     #[serde(default)]
     opam: Option<String>,
     #[serde(default)]
@@ -198,6 +206,10 @@ struct Rule {
     function: String,
     digest: String,
 }
+
+/// The package that says which kind of OCaml a switch has, and the one that builds it. The first goes with any version of the second.
+pub const COMPILER: &str = "ocaml-variants";
+pub const CORE: &str = "oxcaml-compiler";
 
 /// `+vox`, or `+vox1` and so on for a better copy.
 pub fn is_copy(version: &str) -> bool {
@@ -270,6 +282,7 @@ impl shelf::Report for Report {
             version: self.version.clone(),
             kind: self.kind,
             parts: self.parts.clone(),
+            patches: self.patches.clone(),
             opam: self.opam.clone(),
             original: self.original.clone(),
             published,
@@ -289,8 +302,8 @@ impl shelf::Report for Report {
         if self.repository != last.repository {
             bail!("{} comes from {}, and this release doesn't", self.name, last.repository);
         }
-        // Whoever has a name in opam's repository keeps it, and so does whoever published here first.
-        if (self.kind == Kind::New) != (last.kind == Kind::New) {
+        // Whoever has a name in opam's repository keeps it. One that was here first can go there later, and `asks` for it.
+        if (self.kind == Kind::New) != (last.kind == Kind::New) && (last.kind, self.kind) != (Kind::New, Kind::AsPublished) {
             bail!("{} was {} before, and this release is something else", self.name, last.kind.word());
         }
         Ok(())
@@ -298,6 +311,10 @@ impl shelf::Report for Report {
 
     fn asks(&self, last: Option<&Report>) -> BTreeSet<String> {
         let mut asks = BTreeSet::new();
+        // Only a person can tell whether opam's repository has the same package under that name.
+        if self.kind != Kind::New && last.is_some_and(|l| l.kind == Kind::New) {
+            asks.insert("name".to_string());
+        }
         if self.commands && !last.is_some_and(|l| l.commands) {
             asks.insert("commands".to_string());
         }
@@ -311,7 +328,8 @@ impl shelf::Report for Report {
     }
 
     /// Nobody can say of a changed rule whether it asks for less. So each one that isn't there word for word, with the same
-    /// digest, is here, and all that was proved about a function and isn't now, also if the function went.
+    /// digest, is here, and all that was proved about a function and isn't now, also if the function went. So is what the proof
+    /// of a function takes for granted and didn't before: with enough of that, anything can be proved.
     fn lost(&self, last: &Report) -> Vec<String> {
         // How often each is said: a file can have two functions of one name.
         let stated = |r: &Report| {
@@ -341,7 +359,22 @@ impl shelf::Report for Report {
             let clause = what.2.strip_prefix('`').and_then(|t| t.strip_suffix("` was proved"));
             clause.is_none_or(|c| is_own(c) || !gone(&(what.0.clone(), what.1.clone(), c.to_string())))
         };
-        was.keys().filter(|what| gone(what)).filter(said).map(|(_, function, what)| format!("{function}: {what}")).collect()
+        let mut lost: Vec<String> =
+            was.keys().filter(|what| gone(what)).filter(said).map(|(_, function, what)| format!("{function}: {what}")).collect();
+        let known: BTreeSet<_> = last.said.iter().map(|f| (&f.file, &f.function)).collect();
+        for f in self.said.iter().filter(|f| known.contains(&(&f.file, &f.function))) {
+            let key = |what: &String| (f.file.clone(), f.function.clone(), what.clone());
+            lost.extend(
+                f.given.iter().filter(|text| !was.contains_key(&key(text))).map(|text| format!("{}: now takes for granted: {text}", f.function)),
+            );
+        }
+        for rule in self.rules.iter().filter(|r| known.contains(&(&r.file, &r.function))) {
+            let what = format!("a rule with the digest {}", rule.digest);
+            if !was.contains_key(&(rule.file.clone(), rule.function.clone(), what.clone())) {
+                lost.push(format!("{}: now has {what}", rule.function));
+            }
+        }
+        lost
     }
 }
 
@@ -381,6 +414,9 @@ impl Report {
         if self.parts.is_empty() || !self.parts.iter().all(|p| is_file(&p.name) && util::is_sha256(&p.sha256) && is_sha512(&p.sha512)) {
             bail!("{at} doesn't say what opam builds from");
         }
+        if self.patches.contains(char::is_control) || (!self.patches.is_empty() && self.kind != Kind::AsPublished) {
+            bail!("{at} has patches where none belong");
+        }
         if is_copy(&self.version.to_string()) != (self.kind == Kind::Changed) {
             bail!("a changed copy, and nothing else, has a version that ends with +vox");
         }
@@ -403,6 +439,10 @@ impl Report {
         if !checked.compiler.contains("+ox") || checked.int != 63 {
             bail!("{at} isn't about OxCaml with an int of 63 bits, and this shelf has nothing else yet");
         }
+        // `ocaml-variants` only names the kind of compiler. The one that builds is a package of its own, with a version of its own.
+        if self.with.get(COMPILER) != Some(&checked.compiler) || !self.with.contains_key(CORE) {
+            bail!("{at} has to say in `with` which {COMPILER} and which {CORE} it is about");
+        }
         let hashes = || checked.programs.values().chain(&checked.library);
         if checked.kernels.is_empty() || checked.programs.is_empty() || !hashes().all(|h| util::is_sha256(h)) {
             bail!("{at} doesn't say which programs accepted the proofs");
@@ -420,6 +460,23 @@ impl Report {
             bail!("a test of {} {} fails", self.name, self.version);
         }
         Ok(())
+    }
+
+    /// `5.4.0+ox (oxcaml-compiler 5.4.0-ox9)`
+    pub fn compiled_by(&self) -> String {
+        format!("{} ({CORE} {})", self.checked.compiler, self.with.get(CORE).map_or("", String::as_str))
+    }
+
+    /// Whether a switch has the compiler that this is about. `version` gives that of a package in the switch.
+    fn is_for<'a>(&self, version: impl Fn(&str) -> Option<&'a str>) -> bool {
+        [COMPILER, CORE].iter().all(|name| version(name).is_some() && version(name) == self.with.get(*name).map(String::as_str))
+    }
+
+    /// The packages that the switch has in another version than this is about, besides the compiler.
+    pub fn others<'a>(&self, version: impl Fn(&str) -> Option<&'a str>) -> Vec<(&str, &str)> {
+        let differs =
+            |(name, with): &(&String, &String)| ![COMPILER, CORE].contains(&name.as_str()) && version(name).is_some_and(|has| has != with.as_str());
+        self.with.iter().filter(differs).map(|(name, with)| (name.as_str(), with.as_str())).collect()
     }
 
     fn many(&self, verdict: Verdict) -> usize {
@@ -576,7 +633,7 @@ impl Language for Vox {
 /// Take in a package. `repositories` are copies of opam's and OxCaml's, which say whose name it is.
 pub fn take(folder: &Folder, from: &Path, approve: &[String], repositories: &[PathBuf]) -> Result<(String, Release)> {
     let report: Report = shelf::Report::read(&util::read_most(&from.join("report.json"), MOST_BYTES)?)?;
-    check_name(&report.name, report.kind, repositories)?;
+    check_name(folder, &report.name, report.kind, repositories, approve)?;
     if report.kind == Kind::AsPublished {
         check_published(&report, repositories)?;
     }
@@ -616,7 +673,13 @@ fn check_published(report: &Report, repositories: &[PathBuf]) -> Result<()> {
     if sources.len() != report.parts.len() {
         bail!("opam builds {at} from {}, and the report is about {}", count(sources.len(), "file"), count(report.parts.len(), "file"));
     }
+    if file.patches() != report.patches {
+        bail!("opam applies other patches to {at} than the report says, or in another order: {}", file.patches());
+    }
     for (part, source) in report.parts.iter().zip(&sources) {
+        if source.name.as_ref().is_some_and(|name| *name != part.name) {
+            bail!("opam puts a file {} beside {at}, and the report calls it {}", source.name.as_deref().unwrap_or_default(), part.name);
+        }
         // A file that is in the repository itself can be read here, whatever it is named by.
         let own = source.name.as_ref().filter(|n| source.src.is_none() && is_file(n)).map(|n| util::read(&place.join("files").join(n)));
         let known: Vec<bool> = match own.transpose()? {
@@ -650,7 +713,7 @@ fn is_taken(name: &str, repositories: &[PathBuf]) -> Result<bool> {
     Ok(repositories.iter().any(|r| r.join("packages").join(name).exists()))
 }
 
-fn check_name(name: &str, kind: Kind, repositories: &[PathBuf]) -> Result<()> {
+fn check_name(folder: &Folder, name: &str, kind: Kind, repositories: &[PathBuf], approve: &[String]) -> Result<()> {
     // Each has names that the other doesn't, and each has a compiler that tells which one it is.
     let has = |package: &str, version: &str| {
         let releases = repositories.iter().filter_map(|r| std::fs::read_dir(r.join("packages").join(package)).ok());
@@ -659,8 +722,25 @@ fn check_name(name: &str, kind: Kind, repositories: &[PathBuf]) -> Result<()> {
     if !has("ocaml-base-compiler", "") || !has("ocaml-variants", "+ox") {
         bail!("rat has to know which names are taken: give a copy of opam's repository and one of OxCaml's, each with --repository");
     }
+    let had = index::<Vox>(folder, name)?.is_some();
     match (is_taken(name, repositories)?, kind) {
+        (true, Kind::New) if had => bail!(
+            "opam's or OxCaml's repository has a package `{name}` now, and a switch takes both for one. If it is this one, its releases come in as published there, with --approve name"
+        ),
         (true, Kind::New) => bail!("`{name}` is taken: opam's or OxCaml's repository has a package with that name"),
+        (false, Kind::New) if !had && !approve.iter().any(|a| a == "name") => {
+            for repository in repositories {
+                for other in std::fs::read_dir(repository.join("packages"))? {
+                    let other = other?.file_name().to_string_lossy().into_owned();
+                    if lookalike(name, &other) {
+                        bail!(
+                            "`{name}` looks much like `{other}`, which opam's or OxCaml's repository has. If that is all right, say --approve name"
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
         (false, Kind::AsPublished | Kind::Changed) => bail!("neither opam's nor OxCaml's repository has `{name}`"),
         _ => Ok(()),
     }
@@ -710,6 +790,28 @@ pub fn latest(client: &mut Client, name: &str, release: &Release) -> Result<Repo
     shelf::fetch_report::<Vox>(client, hash)
 }
 
+/// The newest report about a release that is about the compiler of a switch, and true. Without one, the newest of all and false.
+pub fn latest_for<'a>(
+    client: &mut Client,
+    name: &str,
+    release: &Release,
+    version: impl Fn(&str) -> Option<&'a str> + Copy,
+) -> Result<(Report, bool)> {
+    let proofs = client.proofs()?;
+    let key = Vox::in_counts(name);
+    let mut hashes: Vec<&str> = proofs.counted(&key, &release.version.to_string()).filter_map(|c| c.report.as_deref()).collect();
+    hashes.insert(0, &release.report);
+    let mut newest = None;
+    for hash in hashes.into_iter().rev() {
+        let report = shelf::fetch_report::<Vox>(client, hash)?;
+        if report.is_for(version) {
+            return Ok((report, true));
+        }
+        newest.get_or_insert(report);
+    }
+    Ok((newest.context("no report")?, false))
+}
+
 /// The signed `opam` file of a release that the den serves itself.
 pub fn opam_file(client: &Client, release: &Release) -> Result<Option<opam::File>> {
     let Some(hash) = &release.opam else { return Ok(None) };
@@ -751,7 +853,7 @@ pub fn verdicts(client: &mut Client, wanted: &str) -> Result<(String, Verdicts)>
     };
     let report = latest(client, name, release)?;
     let said = Verdicts::from_value(&report.verdicts).map_err(|why| anyhow!("{why}"))?;
-    Ok((format!("{name} {} with {}, for {}", release.version, report.by, report.checked.compiler), said))
+    Ok((format!("{name} {} with {}, for {}", release.version, report.by, report.compiled_by()), said))
 }
 
 pub fn info(client: &mut Client, name: &str, as_json: bool) -> Result<()> {
@@ -771,7 +873,7 @@ pub fn info(client: &mut Client, name: &str, as_json: bool) -> Result<()> {
         let yanked = r.yanked.as_ref().map_or(String::new(), |y| format!("  yanked: {y}"));
         println!("  {}  {}  {}{yanked}", r.version, util::date(r.published), r.parts.first().map_or("", |p| &p.sha256));
     }
-    println!("\n{} with {}, for {} only: {}", top.version, report.by, report.checked.compiler, report.note());
+    println!("\n{} with {}, for {} only: {}", top.version, report.by, report.compiled_by(), report.note());
     if let Some(no) = refusal(client, name, &top.version)? {
         println!("  {no}");
     }
@@ -866,7 +968,7 @@ fn package(folder: &Folder, index: &Index, known: &[(Report, &str)], proofs: &Pr
         e(&top.description),
         e(&command(&index.name, top)),
         about.note(),
-        e(&checked.compiler),
+        e(&about.compiled_by()),
         checked.int,
         e(&checked.tool),
         e(&top.license),

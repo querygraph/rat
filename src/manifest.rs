@@ -357,6 +357,16 @@ pub fn load(dir: &Path) -> Result<Manifest> {
     parse(&text(dir)?).with_context(|| format!("in {}", dir.join(FILE).display()))
 }
 
+/// The den of a project in another language, whose rat.toml has nothing but `[den]`.
+pub fn only_den(dir: &Path) -> Result<Option<DenAt>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Only {
+        den: DenAt,
+    }
+    Ok(toml::from_str::<Only>(&text(dir)?).ok().map(|only| only.den))
+}
+
 /// The nearest folder with a manifest, from here up.
 pub fn find() -> Result<PathBuf> {
     let here = std::env::current_dir()?;

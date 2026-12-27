@@ -169,6 +169,15 @@ impl File {
                 bail!("the opam file says `{}` twice", field.name);
             }
         }
+        for (n, section) in file.sections.iter().enumerate() {
+            // opam takes the first of two here, and goes on.
+            if let Some(field) = section.fields.iter().enumerate().find_map(|(m, f)| section.fields[..m].iter().find(|g| g.name == f.name)) {
+                bail!("a `{}` in the opam file says `{}` twice", section.kind, field.name);
+            }
+            if file.sections[..n].iter().any(|s| (&s.kind, &s.name) == (&section.kind, &section.name)) {
+                bail!("the opam file has two of `{}`", section.kind);
+            }
+        }
         if file.text("opam-version") != Some("2.0") {
             bail!("the opam file doesn't say `opam-version: \"2.0\"`");
         }
@@ -190,30 +199,26 @@ impl File {
     /// The first field in which two files tell opam different things. opam writes an installed file in its own form: with other
     /// blanks, in another order, and with no list or group around a single value.
     pub fn differs(&self, other: &File) -> Option<String> {
-        fn plain(value: &[Value]) -> Vec<Value> {
-            let one = |v: &Value| match v {
-                Value::List(all) => Value::List(plain(all)),
-                Value::Group(all) => Value::Group(plain(all)),
-                Value::Filter(all) => Value::Filter(plain(all)),
-                other => other.clone(),
-            };
-            match value {
-                [Value::List(all) | Value::Group(all)] => plain(all),
-                [Value::Text(text)] => vec![Value::Text(text.trim().into())],
-                all => all.iter().map(one).collect(),
-            }
-        }
+        let own = |f: &Field| match (f.name.as_str(), f.value.as_slice()) {
+            ("synopsis" | "description", [Value::Text(text)]) => vec![Value::Text(text.trim().into())],
+            _ => bare(&f.value),
+        };
         let all = |file: &File| -> BTreeMap<String, Vec<Value>> {
-            let own = file.fields.iter().map(|f| (f.name.clone(), plain(&f.value)));
+            let own = file.fields.iter().map(|f| (f.name.clone(), own(f)));
             let inside = file.sections.iter().flat_map(|s| {
                 let title = s.name.as_ref().map_or(s.kind.clone(), |name| format!("{} {name}", s.kind));
-                s.fields.iter().map(move |f| (format!("{title}: {}", f.name), plain(&f.value)))
+                s.fields.iter().map(move |f| (format!("{title}: {}", f.name), bare(&f.value)))
             });
             // The folder that a file is in says which package it is.
             own.chain(inside).filter(|(name, value)| !matches!(name.as_str(), "name" | "version") && !value.is_empty()).collect()
         };
         let (one, two) = (all(self), all(other));
         one.keys().chain(two.keys()).find(|name| one.get(*name) != two.get(*name)).cloned()
+    }
+
+    /// Which of the files beside the archive opam applies as patches, in which order and when. Empty if it applies none.
+    pub fn patches(&self) -> String {
+        shown(&bare(self.field("patches").unwrap_or_default()))
     }
 
     /// What a report about the package takes from this file, so that nobody else has to read opam's files.
@@ -229,6 +234,7 @@ impl File {
             "license": license,
             "repository": repository,
             "sources": sources,
+            "patches": self.patches(),
             "commands": !self.is_plain(),
         }))
     }
@@ -291,22 +297,32 @@ impl File {
     /// else is for a person to read. What the package's own dune files run isn't in here.
     pub fn is_plain(&self) -> bool {
         let usual = |command: &Value| {
-            let Value::List(words) = command else { return false };
-            let said: Vec<&str> = words
-                .iter()
-                .filter_map(|w| match w {
-                    Value::Text(t) | Value::Word(t) => Some(t.as_str()),
-                    _ => None,
-                })
-                .collect();
+            let Value::List(all) = command else { return false };
+            // A filter can take a word out of a command, and then the rest says something else.
+            let last = |w: &Value| matches!(w, Value::Text(t) if t.starts_with('@') || t.starts_with("--promote-install-files"));
+            if all.windows(2).any(|pair| matches!(pair[1], Value::Filter(_)) && !last(&pair[0])) {
+                return false;
+            }
+            // A bare word is one of opam's variables, and in quotes it is itself.
+            let mut said = vec![];
+            for word in all {
+                match word {
+                    Value::Text(text) => said.push(text.as_str()),
+                    Value::Word(w) if w == "name" => said.push("NAME"),
+                    Value::Word(w) if w == "jobs" => said.push("JOBS"),
+                    Value::Filter(_) => {}
+                    _ => return false,
+                }
+            }
             let known = |w: &&str| {
-                matches!(*w, "-p" | "name" | "-j" | "jobs" | "--profile" | "release" | "--promote-install-files=false" | "--root" | ".")
+                matches!(*w, "-p" | "NAME" | "-j" | "JOBS" | "--profile" | "release" | "--promote-install-files=false" | "--root" | ".")
                     || w.starts_with('@')
             };
+            let is_own = |rest: &[&str]| rest.windows(2).any(|pair| pair == ["-p", "NAME"]);
             match said.as_slice() {
                 ["dune", "subst", rest @ ..] => rest.iter().all(|w| matches!(*w, "--root" | ".")),
-                ["dune", "build", rest @ ..] => rest.contains(&"-p") && rest.iter().all(known),
-                ["dune", "install", rest @ ..] => rest.contains(&"-p") && rest.iter().all(|w| known(w) || *w == "--create-install-files"),
+                ["dune", "build", rest @ ..] => is_own(rest) && rest.iter().all(known),
+                ["dune", "install", rest @ ..] => is_own(rest) && rest.iter().all(|w| known(w) || *w == "--create-install-files"),
                 _ => false,
             }
         };
@@ -366,6 +382,32 @@ impl File {
 
 fn find<'a>(fields: &'a [Field], name: &str) -> Option<&'a [Value]> {
     fields.iter().find(|f| f.name == name).map(|f| f.value.as_slice())
+}
+
+/// A value without the brackets that opam puts around it or leaves out.
+fn bare(value: &[Value]) -> Vec<Value> {
+    let one = |v: &Value| match v {
+        Value::List(all) => Value::List(bare(all)),
+        Value::Group(all) => Value::Group(bare(all)),
+        Value::Filter(all) => Value::Filter(bare(all)),
+        other => other.clone(),
+    };
+    match value {
+        [Value::List(all) | Value::Group(all)] => bare(all),
+        all => all.iter().map(one).collect(),
+    }
+}
+
+/// A value on one line, always written the same way.
+fn shown(value: &[Value]) -> String {
+    let one = |v: &Value| match v {
+        Value::Text(text) => format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")),
+        Value::Word(word) => word.clone(),
+        Value::List(all) => format!("[{}]", shown(all)),
+        Value::Group(all) => format!("({})", shown(all)),
+        Value::Filter(all) => format!("{{{}}}", shown(all)),
+    };
+    value.iter().map(one).collect::<Vec<_>>().join(" ")
 }
 
 /// The lists in a list. opam lets a list with one go without the outer brackets.
@@ -696,6 +738,27 @@ extra-files: [["two.patch" "sha256=33"]]
         }
         let mirrored = with("  checksum: [", "  mirrors: [\"https://b.example/a.tar.gz\"]\n  checksum: [").sources().unwrap();
         assert_eq!((mirrored[0].mirrors.len(), mirrored[0].checksums.len()), (1, 2));
+        // A word that a filter takes out leaves another command.
+        for (old, new) in [
+            ("\"-p\" name", "\"-p\" {false} name {false}"),
+            ("[\"dune\" \"build\"", "[\"dune\" {false} \"build\""),
+            ("\"-p\" name", "\"-p\" \"name\""),
+            ("[\"dune\" \"build\"", "[dune \"build\""),
+            ("\"-p\" name", "\"-p\" \"%{x}%\""),
+        ] {
+            assert!(!with(old, new).is_plain(), "{new}");
+        }
+        for (old, new) in [
+            ("  checksum: [", "  src: \"https://two.example/a\"\n  checksum: ["),
+            ("extra-source \"one.patch\" {", "url {\n  src: \"https://two.example/a\"\n}\nextra-source \"one.patch\" {"),
+        ] {
+            assert!(File::parse(&PLAIN.replacen(old, new, 1)).is_err(), "{new}");
+        }
+        assert_eq!(
+            with("patches: [\"one.patch\" \"two.patch\"]", "patches: [\"one.patch\" {os = \"win32\"}]").patches(),
+            r#""one.patch" {os = "win32"}"#
+        );
+        assert_eq!(with("patches: [\"one.patch\" \"two.patch\"]", "patches: \"one.patch\"").patches(), r#""one.patch""#);
         for more in ["build-test: [[\"sh\"]]", "build-doc: [[\"sh\"]]", "run-test: [[\"sh\"]]", "depexts: [[\"x\"]]", "flags: [plugin]", "odd: \"x\""]
         {
             assert!(!with("patches:", &format!("{more}\npatches:")).is_plain(), "{more}");
@@ -721,6 +784,7 @@ extra-files: [["two.patch" "sha256=33"]]
             ("sha256=22", "sha256=23", "extra-source one.patch: checksum"),
             ("patches:", "setenv: [[A = \"b\"]]\npatches:", "setenv"),
             ("\"@runtest\" {with-test}", "\"@runtest\"", "build"),
+            ("\"@install\"", "\"@install \"", "build"),
         ] {
             let other = with(old, new);
             assert_eq!((one.differs(&other).as_deref(), other.differs(&one).as_deref()), (Some(at), Some(at)));

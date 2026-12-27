@@ -1,10 +1,10 @@
 //! `rat opam`: the den's OCaml packages in an opam switch. opam checks an archive against its own file and nobody's signature, so
 //! rat holds what is installed, and what opam has of the den's repositories, against the list that the den signed.
 use crate::den::{Client, HOME};
-use crate::opam::{File, Source, is_name, texts};
+use crate::opam::{File, Source, Value, is_name, texts};
 use crate::said::{found, say};
 use crate::shelf;
-use crate::vox::{self, Kind, NAMES, NEW, Release, Vox};
+use crate::vox::{self, COMPILER, CORE, Kind, NAMES, NEW, Release, Vox};
 use crate::{count, util};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The packages that are an OCaml compiler. A switch has one of them at most.
-const COMPILERS: [&str; 3] = ["ocaml-variants", "ocaml-base-compiler", "ocaml-system"];
+/// The packages that say which OCaml a switch has. It has one of them at most.
+const COMPILERS: [&str; 3] = [COMPILER, "ocaml-base-compiler", "ocaml-system"];
 /// No opam file is as large.
 const MOST_BYTES: u64 = 1 << 20;
 
@@ -78,9 +78,15 @@ fn read_opam(path: &Path) -> Result<File> {
     File::parse(&text).with_context(|| format!("in {}", path.display()))
 }
 
-/// The packages in this switch by opam's own record of it, with the folders that say what each was built from. Such a folder can
-/// stay behind when a package goes.
-fn installed() -> Result<BTreeMap<String, (String, PathBuf)>> {
+/// The packages in this switch, each with its version and the folder that says what it was built from.
+type Installed = BTreeMap<String, (String, PathBuf)>;
+
+fn version_of<'a>(switch: &'a Installed, name: &str) -> Option<&'a str> {
+    switch.get(name).map(|(version, _)| version.as_str())
+}
+
+/// By opam's own record of the switch. The folder of a package can stay behind when the package goes.
+fn installed() -> Result<Installed> {
     let place = PathBuf::from(opam(&["var", "prefix"])?).join(".opam-switch");
     let (state, mut all) = (place.join("switch-state"), BTreeMap::new());
     if place.is_dir() && !state.exists() {
@@ -108,10 +114,12 @@ fn locked() -> Result<BTreeMap<String, String>> {
     Ok(all)
 }
 
-/// Whether opam built it from the parts that a report is about. Each file has to have a hash that tells, in the same order.
+/// Whether opam built it from the parts that a report is about. Each file has to have a hash that tells, in the same order. The
+/// files beside the archive have to have the same names too, since the package can look for them.
 fn compare(release: &Release, sources: &[Source]) -> State {
     let hash = |source: &Source, kind: &str| source.checksums.iter().find_map(|c| c.strip_prefix(kind).map(str::to_lowercase));
-    if release.parts.len() != sources.len() {
+    let same_name = |(part, source): (&vox::Part, &Source)| source.name.as_ref().is_none_or(|name| *name == part.name);
+    if release.parts.len() != sources.len() || !release.parts.iter().zip(sources).all(same_name) {
         return State::Other;
     }
     let mut state = State::Same;
@@ -128,34 +136,39 @@ fn compare(release: &Release, sources: &[Source]) -> State {
     state
 }
 
-/// An installed package beside the den's release of the same version.
-fn hold(client: &Client, release: &Release, folder: &Path, compiler: Option<&str>) -> Result<(State, Option<String>)> {
+/// An installed package beside the den's release of the same version: whether it was built from the same.
+fn hold(client: &Client, release: &Release, folder: &Path) -> Result<(State, Option<String>)> {
     let has = read_opam(&folder.join("opam"))?;
-    let state = match vox::opam_file(client, release)? {
+    let another = |field: &str| Ok((State::Other, Some(format!("its opam file has another `{field}`"))));
+    match vox::opam_file(client, release)? {
         // The den has the opam file only of what it serves itself. opam's own repository can change those of all others.
         Some(signed) => {
             let taken_back = File::parse(&signed.avoided())?;
             match signed.differs(&has).filter(|_| taken_back.differs(&has).is_some()) {
-                Some(field) => return Ok((State::Other, Some(format!("its opam file has another `{field}`")))),
-                None => State::Same,
+                Some(field) => another(&field),
+                None => Ok((State::Same, None)),
             }
         }
+        None if has.patches() != release.patches => another("patches"),
         // Whatever rat can't read there may be something that the report isn't about.
         None => match has.sources() {
-            Ok(sources) => compare(release, &sources),
-            Err(why) => return Ok((State::Other, Some(format!("{why:#}")))),
+            Ok(sources) => Ok((compare(release, &sources), None)),
+            Err(why) => Ok((State::Other, Some(format!("{why:#}")))),
         },
-    };
-    if state != State::Other && compiler != Some(release.compiler.as_str()) {
-        let is = compiler.map_or("no OCaml".into(), |c| format!("OCaml {c}"));
-        return Ok((State::Compiler, Some(format!("the report is about {}, and this switch has {is}", release.compiler))));
     }
-    Ok((state, None))
+}
+
+/// `5.4.0+ox (oxcaml-compiler 5.4.0-ox9)`, or what else a switch has.
+fn compiler(switch: &Installed) -> String {
+    let Some(is) = COMPILERS.iter().find_map(|name| version_of(switch, name)) else { return "no OCaml".into() };
+    match version_of(switch, CORE) {
+        Some(core) => format!("{is} ({CORE} {core})"),
+        None => format!("OCaml {is}"),
+    }
 }
 
 fn look(client: &mut Client) -> Result<Vec<Found>> {
     let (switch, locked) = (installed()?, locked()?);
-    let compiler = COMPILERS.iter().find_map(|name| switch.get(*name)).map(|(version, _)| version.as_str());
     let known: Vec<String> = client.root()?.vox.keys().cloned().collect();
     let mut found = vec![];
     for name in known {
@@ -165,13 +178,13 @@ fn look(client: &mut Client) -> Result<Vec<Found>> {
         let index = shelf::fetch::<Vox>(client, &name)?.context("no index")?;
         let release = index.versions.iter().find(|r| r.version.to_string() == version);
         let mut also = vec![];
-        let state = match (release, place) {
+        let mut state = match (release, place) {
             // Somebody else has the name too, or a copy says that it is from this den and isn't.
             (None, _) if index.versions.iter().any(|r| r.kind == Kind::New) || vox::is_copy(&version) => State::Other,
             (None, _) => State::Unknown,
             (Some(_), None) => State::Absent,
             (Some(release), Some((_, folder))) => {
-                let (state, why) = hold(client, release, folder, compiler).with_context(|| format!("can't check {name} {version}"))?;
+                let (state, why) = hold(client, release, folder).with_context(|| format!("can't check {name} {version}"))?;
                 also.extend(why.map(|why| (why, false)));
                 state
             }
@@ -181,7 +194,20 @@ fn look(client: &mut Client) -> Result<Vec<Found>> {
         }
         let mut note = String::new();
         if let Some(release) = release {
-            note = vox::latest(client, &name, release)?.note();
+            // A report about this very compiler counts, also if a newer one is about another.
+            let (report, fits) = vox::latest_for(client, &name, release, |name| version_of(&switch, name))?;
+            note = report.note();
+            if place.is_some() && state != State::Other {
+                if !fits {
+                    state = State::Compiler;
+                    also.push((format!("the report is about {}, and this switch has {}", report.compiled_by(), compiler(&switch)), false));
+                }
+                // Another version below can have another type or another rule, so people have to hear of it.
+                if let [first, more @ ..] = report.others(|name| version_of(&switch, name)).as_slice() {
+                    let more = if more.is_empty() { String::new() } else { format!(", and {} more", more.len()) };
+                    also.push((format!("the report is about another version of a package here: {} {}{more}", first.0, first.1), false));
+                }
+            }
             also.extend(vox::refusal(client, &name, &release.version)?.map(|why| (why, true)));
             also.extend(release.yanked.as_ref().map(|why| (format!("yanked: {why}"), true)));
         }
@@ -190,9 +216,43 @@ fn look(client: &mut Client) -> Result<Vec<Found>> {
     Ok(found)
 }
 
+/// A repository that this switch uses.
+struct Used {
+    name: String,
+    address: String,
+}
+
+/// By opam's own record of them.
+fn used() -> Result<Vec<Used>> {
+    let known = PathBuf::from(opam(&["var", "root"])?).join("repo/repos-config");
+    let mut all = BTreeMap::new();
+    if known.exists() {
+        let file = read_opam(&known)?;
+        let list = match file.field("repositories") {
+            Some([Value::List(list)]) => list.as_slice(),
+            Some(list) => list,
+            None => &[],
+        };
+        for pair in list.windows(2) {
+            if let [Value::Text(name), Value::Filter(at)] = pair {
+                all.insert(name.clone(), texts(at).into_iter().next().unwrap_or_default());
+            }
+        }
+    }
+    let names = opam(&["repository", "list", "--short", "--this-switch"])?;
+    Ok(names.split_whitespace().map(|n| Used { name: n.into(), address: all.get(n).cloned().unwrap_or_default() }).collect())
+}
+
+/// Whether it is one of this den's, under whatever name. A den on this machine is one that somebody tries out.
+fn is_ours(client: &Client, used: &Used, place: &str) -> bool {
+    let Some(den) = used.address.trim_end_matches('/').strip_suffix(place).and_then(|d| d.strip_suffix('/')) else { return false };
+    den == HOME || den == client.url() || den.starts_with("http://127.0.0.1:") || den.starts_with("http://localhost:")
+}
+
 /// What opam has of a repository of the den.
 struct Kept {
-    name: &'static str,
+    name: String,
+    /// Unsure if rat can't look into it.
     state: State,
     /// It has less than the den's list, or doesn't know yet that a release was taken back.
     old: bool,
@@ -222,9 +282,11 @@ fn files(folder: &Path) -> Result<BTreeMap<String, Option<Vec<u8>>>> {
 /// opam takes the versions, dependencies and commands of these packages from its own copy of a repository, and nobody signed
 /// that copy. So every file in it has to be one that the den signed.
 fn kept(client: &mut Client) -> Result<Vec<Kept>> {
-    let (has, mut all) = (selected()?, vec![]);
-    for (name, place) in NAMES.into_iter().filter(|(name, _)| has.iter().any(|n| n == name)) {
-        let folder = PathBuf::from(opam(&["var", "root"])?).join("repo").join(name);
+    let mut all = vec![];
+    for used in used()? {
+        let Some((_, place)) = NAMES.into_iter().find(|(_, place)| is_ours(client, &used, place)) else { continue };
+        let name = used.name;
+        let folder = PathBuf::from(opam(&["var", "root"])?).join("repo").join(&name);
         if !folder.is_dir() {
             all.push(Kept { name, state: State::Unsure, old: false, odd: vec![] });
             continue;
@@ -259,10 +321,16 @@ fn add(client: &mut Client, asked: &Asked) -> Result<()> {
             served[1] |= release.kind == Kind::Changed;
         }
     }
-    let has = selected()?;
+    let has = used()?;
     for ((name, place), served) in NAMES.into_iter().zip(served) {
-        if !served || (place != NEW && !asked.copies) || has.iter().any(|n| n == name) {
+        if !served || (place != NEW && !asked.copies) || has.iter().any(|u| is_ours(client, u, place)) {
             continue;
+        }
+        if let Some(other) = has.iter().find(|u| u.name == name) {
+            bail!(
+                "this switch has another repository called `{name}`, at {}. Add the den's under a name of your own: opam repository add NAME {HOME}/{place} --rank=-1",
+                other.address
+            );
         }
         // Every opam file that a den serves names its archive under this address.
         if client.url().starts_with("http") && client.url() != HOME {
@@ -278,11 +346,9 @@ fn add(client: &mut Client, asked: &Asked) -> Result<()> {
 
 pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     if asked.remove {
-        for (name, _) in NAMES {
-            if selected()?.iter().any(|n| n == name) {
-                opam(&["repository", "remove", name, "--this-switch"])?;
-                println!("Took the repository `{name}` out of this switch. What is installed stays.");
-            }
+        for used in used()?.iter().filter(|u| NAMES.iter().any(|(_, place)| is_ours(&client, u, place))) {
+            opam(&["repository", "remove", &used.name, "--this-switch"])?;
+            println!("Took the repository `{}` out of this switch. What is installed stays.", used.name);
         }
         return Ok(());
     }
@@ -323,7 +389,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         }
         for k in &kept {
             if k.state == State::Unsure {
-                println!("opam has no folder with its copy of the repository `{}`, so rat can't check it", k.name);
+                println!("rat can't look into opam's copy of the repository `{}`: it is packed, or not there. Try: opam update {}", k.name, k.name);
             }
             for odd in k.odd.iter().take(5) {
                 println!("The den didn't sign what opam has as {odd} in the repository `{}`", k.name);
@@ -335,6 +401,9 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     }
     if !asked.check {
         return Ok(());
+    }
+    if let Some(closed) = kept.iter().find(|k| k.state == State::Unsure) {
+        bail!("rat can't check opam's copy of the repository `{}`", closed.name);
     }
     let odd = kept.iter().filter(|k| k.state != State::Same).count();
     if odd > 0 {
@@ -351,9 +420,4 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// The names of the repositories that this switch uses.
-fn selected() -> Result<Vec<String>> {
-    Ok(opam(&["repository", "list", "--short", "--this-switch"])?.split_whitespace().map(str::to_string).collect())
 }

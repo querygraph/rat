@@ -51,7 +51,7 @@ The same command works for a voxie, as in `rat info vox:tally --functions`. For 
 
 ## OCaml
 
-The public den has no voxies yet. In a project for OxCaml whose den has some, `rat opam` adds the den to the opam switch in use, and says what is proved about the packages that are installed. `rat opam --check` is for CI. It fails if a package was built from other files than the den signed, with another compiler than the report is about, or from a release that was taken back.
+The public den has no voxies yet. In a project for OxCaml, `rat opam` adds the public den to the opam switch in use once it has some, and says what is proved about the packages that are installed. `rat opam --check` is for CI. It fails if a package was built from other files than the den signed, with a compiler that no report is about, or from a release that was taken back.
 
 What Vox proves holds for OxCaml. It says nothing about the same code under stock OCaml.
 

@@ -728,7 +728,13 @@ fn den_command(command: DenCmd) -> Result<()> {
         }
         DenCmd::Check { den, base, repository } => {
             let den = den::Folder(den);
-            let releases = release::check_den(&den, base.map(den::Folder).as_ref())?;
+            let base = base.map(den::Folder);
+            let releases = release::check_den(&den, base.as_ref())?;
+            if let Some(base) = &base {
+                for shelf in shelf::ALL {
+                    shelf.news(&den, base)?.iter().for_each(|news| eprintln!("look at this: {news}"));
+                }
+            }
             if !repository.is_empty() {
                 for name in vox::clashes(&den, &repository)? {
                     eprintln!("warning: opam's or OxCaml's repository has a package named `{name}` too, and opam takes both for one. Tell people");
@@ -1520,7 +1526,17 @@ fn proof_record(client: &mut den::Client) -> proofs::Proofs {
 fn some_client(offline: bool, only: &[String]) -> Result<den::Client> {
     match Project::open(offline, only) {
         Ok(project) => project.client(),
-        Err(_) => den::Client::new(None, offline),
+        Err(error) => without_project(error, offline),
+    }
+}
+
+/// The den without a package for Rattle here. A rat.toml with nothing but `[den]` names one for a project in another language.
+/// Any other rat.toml has a mistake, and the den that it names may be the point.
+fn without_project(error: anyhow::Error, offline: bool) -> Result<den::Client> {
+    let Ok(dir) = manifest::find() else { return den::Client::new(None, offline) };
+    match manifest::only_den(&dir)? {
+        Some(den) => den::Client::new(Some(&den), offline),
+        None => Err(error),
     }
 }
 
@@ -1534,7 +1550,7 @@ fn any_client(offline: bool, only: &[String]) -> Result<den::Client> {
                 project.client_alone()
             }
         },
-        Err(_) => den::Client::new(None, offline),
+        Err(error) => without_project(error, offline),
     }
 }
 
