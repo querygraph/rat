@@ -354,9 +354,15 @@ enum DenCmd {
     Blood {
         den: PathBuf,
         checked: PathBuf,
-        /// What it asks for that you have looked at and allow, such as `Net,ffi`
+        /// What you have looked at and allow: what it asks for, such as `Net,ffi`, or `contracts` that it drops
         #[arg(long, value_delimiter = ',')]
         approve: Vec<String>,
+    },
+    /// Put down what the same checks of a Blood package find with a newer Blood: folders with a report.json about a release of the den
+    Recount {
+        den: PathBuf,
+        #[arg(required = true)]
+        checked: Vec<PathBuf>,
     },
     /// Write the den's pages
     Site { den: PathBuf },
@@ -730,6 +736,13 @@ fn den_command(command: DenCmd) -> Result<()> {
         DenCmd::Blood { den, checked, approve } => {
             let (name, release) = blood::take(&den::Folder(den), &checked, &approve)?;
             println!("Took in the Blood package {name} {}, {}. Sign the den to say so.", release.version, release.hash);
+        }
+        DenCmd::Recount { den, checked } => {
+            for from in &checked {
+                let (name, c) = blood::recount(&den::Folder(den.clone()), from).with_context(|| format!("in {}", from.display()))?;
+                println!("{name} {} with {}: {}", c.version, c.compiler, if c.report.is_some() { "counted" } else { c.why.as_str() });
+            }
+            println!("Sign the den to say so.");
         }
         DenCmd::Site { den } => println!("Wrote {}", count(site::write(&den::Folder(den))?, "page")),
         DenCmd::Index { den, names, url, owner } => {

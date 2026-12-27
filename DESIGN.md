@@ -133,7 +133,8 @@ pass for all of it.
 
 What is proved differs. Rattle proves a package's contracts, or it isn't proved. Blood proves some overflow and bounds checks
 before the program runs and leaves the others to run time, where its `requires` and `ensures` are checked too. A package's page
-says how many of each, and never calls that proved.
+says how many of each, function by function, and never calls that proved. We call a Blood package that the den has checked a drop.
+The word says that it was checked, and not that all of it is proved.
 
 **The checks run apart from the key.** Checking a Blood package runs its tests, which is somebody else's code. That happens in a
 container with no network, which leaves `report.json` and `source.bundle`. rat takes in only those two. It works out again what
@@ -146,8 +147,16 @@ each package, as plain files that any web server can hand out. A release is one 
 objects, each a file of its own, and leaves the old ones as they are. Git then finds whatever it asks for. That matters because
 Apple's Git can hang on a "not found" that comes compressed over HTTP/2.
 
-Not built yet: counting a package's proved checks again by itself when a new Blood comes out. The results can go in the record with
-`rat den record`, under `blood:NAME`.
+**Counting again.** A newer Blood can prove more, or refuse a package. `rat den recount` puts what the same checks find in the
+record of proofs: another report about the same files, or why there is none. The report that a release came with stays, and the
+page shows the newest. What another prover finds goes in the same record with `rat den record`, under `blood:NAME`.
+
+**A contract that goes away.** Blood checks `requires` and `ensures` while the program runs, so whoever takes one out takes out a
+check, and no version number says so. A release that drops or changes one waits for `--approve contracts`, and its page names it.
+More `ensures` is no breaking change. Another `requires` is one, because callers then have more to do.
+
+Not built yet: running the new count by itself. The nightly job says when a newer Blood is out, and a person fetches it and starts
+the count.
 
 ## The other two
 

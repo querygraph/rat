@@ -27,6 +27,42 @@ const LONGEST: usize = 240;
 pub struct Proofs {
     #[serde(default)]
     pub packages: BTreeMap<String, Vec<Check>>,
+    /// Blood packages that were checked again, by their names in the den for Blood.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub counts: BTreeMap<String, Vec<Count>>,
+}
+
+/// Runs, one after another, in which one version of Blood found the same about a release. Blood proves some checks of a package
+/// and leaves the others to run time, so this has a report and not a yes or no.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Count {
+    pub version: Version,
+    pub compiler: String,
+    /// The hash of the report. None if this Blood doesn't accept the package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    /// Why it doesn't.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    pub first: u64,
+    pub last: u64,
+    pub runs: u32,
+}
+
+impl Count {
+    fn same(&self, other: &Count) -> bool {
+        (&self.version, &self.compiler, &self.report, &self.why) == (&other.version, &other.compiler, &other.report, &other.why)
+    }
+
+    pub fn when(&self) -> String {
+        when(self.first, self.last, self.runs)
+    }
+}
+
+fn when(first: u64, last: u64, runs: u32) -> String {
+    let (first, last) = (util::date(first), util::date(last));
+    let runs = if runs == 1 { String::new() } else { format!(", {runs} runs") };
+    if first == last { format!("{last}{runs}") } else { format!("{first} to {last}{runs}") }
 }
 
 /// Runs, one after another, that found the same.
@@ -111,9 +147,7 @@ impl Check {
     }
 
     pub fn when(&self) -> String {
-        let (first, last) = (util::date(self.first), util::date(self.last));
-        let runs = if self.runs == 1 { String::new() } else { format!(", {} runs", self.runs) };
-        if first == last { format!("{last}{runs}") } else { format!("{first} to {last}{runs}") }
+        when(self.first, self.last, self.runs)
     }
 }
 
@@ -126,7 +160,7 @@ impl Proofs {
         serde_json::from_slice(&util::read(&path)?).with_context(|| format!("can't read {}", path.display()))
     }
 
-    fn save(&self, folder: &Folder) -> Result<()> {
+    pub fn save(&self, folder: &Folder) -> Result<()> {
         util::write(&folder.0.join(PLACE), &den::pretty(self)?)
     }
 
@@ -155,6 +189,27 @@ impl Proofs {
         Ok(())
     }
 
+    /// The counts of one release of a Blood package.
+    pub fn counted(&self, name: &str, version: &Version) -> impl DoubleEndedIterator<Item = &Count> {
+        self.counts.get(name).into_iter().flatten().filter(move |c| c.version == *version)
+    }
+
+    pub fn count(&mut self, name: &str, count: Count) -> Result<()> {
+        let counts = self.counts.entry(name.to_string()).or_default();
+        if let Some(last) = counts.iter_mut().rfind(|c| c.version == count.version) {
+            if count.first < last.last {
+                bail!("the record has a later count of {name} {} already", count.version);
+            }
+            if last.same(&count) {
+                last.last = count.last;
+                last.runs += count.runs;
+                return Ok(());
+            }
+        }
+        counts.push(count);
+        Ok(())
+    }
+
     /// A later record still has all that this one has, in its place. Only the newest check of a kind can have got more runs.
     pub fn kept_by(&self, later: &Proofs) -> Result<()> {
         for (name, old) in &self.packages {
@@ -165,6 +220,17 @@ impl Proofs {
                 let counted = Check { last: was.last, runs: was.runs, ..is.clone() } == *was && is.last >= was.last && is.runs > was.runs;
                 if is != was && !(newest && counted) {
                     bail!("a check of {name} {} was changed", was.version);
+                }
+            }
+        }
+        for (name, old) in &self.counts {
+            let new = later.counts.get(name).map_or(&[][..], |c| c);
+            for (n, was) in old.iter().enumerate() {
+                let Some(is) = new.get(n) else { bail!("a count of {name} {} is gone, and a den never forgets one", was.version) };
+                let newest = !old[n + 1..].iter().any(|c| c.version == was.version);
+                let counted = is.same(was) && is.first == was.first && is.last >= was.last && is.runs > was.runs;
+                if is != was && !(newest && counted) {
+                    bail!("a count of {name} {} was changed", was.version);
                 }
             }
         }
@@ -215,6 +281,23 @@ impl Proofs {
                 }
             }
         }
+        for (name, counts) in &self.counts {
+            for (n, count) in counts.iter().enumerate() {
+                let at = format!("a count of the Blood package {name} {}", count.version);
+                let before = counts[..n].iter().rfind(|c| c.version == count.version);
+                if count.first > count.last || count.runs == 0 || before.is_some_and(|c| c.last > count.first) {
+                    bail!("{at} isn't in order");
+                }
+                let plain = |text: &str, most: usize| text.len() <= most && !text.chars().any(char::is_control);
+                if count.compiler.is_empty() || !plain(&count.compiler, 80) || !plain(&count.why, LONGEST) {
+                    bail!("{at} has words that don't belong there");
+                }
+                if count.why.is_empty() != count.report.is_some() || count.report.as_ref().is_some_and(|r| !util::is_sha256(r)) {
+                    bail!("{at} has to have a report, or say why there is none");
+                }
+                blood::check_count(folder, name, count)?;
+            }
+        }
         Ok(())
     }
 }
@@ -226,7 +309,7 @@ fn complaint(log: &str) -> String {
     short(line)
 }
 
-fn short(text: &str) -> String {
+pub fn short(text: &str) -> String {
     let clean: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let mut end = clean.len().min(LONGEST);
     while !clean.is_char_boundary(end) {
@@ -392,6 +475,38 @@ mod tests {
         let with = BTreeMap::from([("below".to_string(), below.parse().unwrap())]);
         let prover = Tool { name: RATTLE.into(), version: prover.into() };
         Check { version: Version::new(0, 1, 0), prover, with, revisions: BTreeMap::new(), result, why, first: at, last: at, runs: 1 }
+    }
+
+    #[test]
+    fn counts_grow_and_never_change() {
+        let count = |compiler: &str, report: Option<&str>, at: u64| {
+            let why = if report.is_some() { "" } else { "no" };
+            Count {
+                version: Version::new(0, 1, 0),
+                compiler: compiler.into(),
+                report: report.map(Into::into),
+                why: why.into(),
+                first: at,
+                last: at,
+                runs: 1,
+            }
+        };
+        let mut proofs = Proofs::default();
+        for (c, many) in [(count("1", Some("a"), 10), 1), (count("1", Some("a"), 20), 1), (count("2", Some("b"), 30), 2), (count("3", None, 40), 3)] {
+            let before = proofs.clone();
+            proofs.count("ferry", c).unwrap();
+            before.kept_by(&proofs).unwrap();
+            assert_eq!(proofs.counts["ferry"].len(), many);
+        }
+        assert_eq!(proofs.counts["ferry"][0].runs, 2);
+        assert!(proofs.count("ferry", count("3", None, 5)).is_err(), "the record goes forward");
+        for wrong in [|c: &mut Vec<Count>| drop(c.pop()), |c: &mut Vec<Count>| c[0].runs = 9, |c: &mut Vec<Count>| c[2].why = "yes".into()] {
+            let mut later = proofs.clone();
+            wrong(later.counts.get_mut("ferry").unwrap());
+            assert!(proofs.kept_by(&later).is_err());
+        }
+        // A den without any looks as it did before.
+        assert_eq!(serde_json::to_string(&Proofs::default()).unwrap(), r#"{"packages":{}}"#);
     }
 
     #[test]

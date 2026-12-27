@@ -1790,7 +1790,69 @@ fn two_languages_in_one_den() {
     }
     assert!(kept >= 5, "a commit, two trees and at least two files, not {kept}");
 
-    // What another prover or a newer Blood finds goes into the same record.
+    // A contract that goes away waits for a person, whatever the number says.
+    let weaker = blood_release(&w, "0.2.0", |r| (r["caps"], r["contracts"]) = (serde_json::json!(["Net"]), serde_json::json!([])));
+    let (good, said) = take(&weaker);
+    assert!(!good && said.contains("3 contracts of board") && said.contains("--approve contracts"), "{said}");
+    std::fs::remove_dir_all(w.at(&weaker)).unwrap();
+
+    // A newer Blood counts again, about the same files.
+    let again = |change: &dyn Fn(&mut Value)| {
+        let mut report: Value = serde_json::from_slice(&std::fs::read(w.at(&next).join("report.json")).unwrap()).unwrap();
+        change(&mut report);
+        std::fs::create_dir_all(w.at("again")).unwrap();
+        std::fs::write(w.at("again/report.json"), report.to_string()).unwrap();
+        w.rat(".", &["den", "recount", "den", "again"])
+    };
+    let better = |r: &mut Value| {
+        r["compiler"] = "blood 0.0.25 (y)".into();
+        r["safety"] = serde_json::json!({"proved": 5, "total": 6, "at_run_time": ["src/ferry.blood:3:4 int_add"], "skipped_functions": 1});
+        r["functions"] = serde_json::json!([
+            {"name": "ferry.board", "public": true, "proved": 5, "open": []},
+            {"name": "ferry.hidden", "public": false, "proved": 0, "open": ["src/ferry.blood:3:4 int_add"]},
+            {"name": "ferry.pair", "public": true, "proved": 0, "open": [], "skipped": "generic"},
+        ]);
+        r["contracts"] = serde_json::json!([{"name": "board", "namespace": "ferry", "requires": 1, "ensures": 0, "said": ["requires a < b"]}]);
+    };
+    let (good, said) = again(&better);
+    assert!(good && said.contains("ferry 0.1.1 with blood 0.0.25: counted"), "{said}");
+    let (good, said) = again(&|r| r["commit"] = "d".repeat(40).into());
+    assert!(!good && said.contains("other files"), "{said}");
+    w.ok(".", &["den", "site", "den"]);
+    w.sign();
+    w.ok(".", &["den", "check", "den", "--base", "before"]);
+    let page = front("den/blood/p/ferry.html");
+    for text in [
+        "Function by function",
+        "an addition, <code>src/ferry.blood:3:4</code>",
+        "requires a &lt; b",
+        "with blood 0.0.25",
+        "1 function skipped",
+        "It skipped 1 function",
+    ] {
+        assert!(page.contains(text), "no `{text}` in\n{page}");
+    }
+    copy(&w.at("den"), &w.at("counted"));
+    // Or it doesn't accept the package any more, which the page says without losing the count before.
+    let (good, said) = again(
+        &|r| *r = serde_json::json!({"name": "ferry", "version": "0.1.1", "commit": r["commit"], "hash": r["hash"], "compiler": "blood 0.0.26 (z)", "failed": "syntax <error>"}),
+    );
+    assert!(good && said.contains("0.0.26: syntax <error>"), "{said}");
+    w.ok(".", &["den", "site", "den"]);
+    w.sign();
+    w.ok(".", &["den", "check", "den", "--base", "counted"]);
+    let page = front("den/blood/p/ferry.html");
+    assert!(page.contains("blood 0.0.26 doesn’t accept it") && page.contains("syntax &lt;error&gt;") && page.contains("5 of 6"), "{page}");
+    // The record can't lose it again, and a report can't change.
+    w.fails(".", &["den", "check", "counted", "--base", "den"], "");
+    let reports = w.at("den/blood/reports");
+    let last = std::fs::read_dir(&reports).unwrap().flatten().find(|f| std::fs::read_to_string(f.path()).unwrap().contains("0.0.25")).unwrap().path();
+    let was = std::fs::read_to_string(&last).unwrap();
+    std::fs::write(&last, was.replace("a < b", "a < c")).unwrap();
+    w.fails(".", &["den", "check", "den"], "was changed");
+    std::fs::write(&last, was).unwrap();
+
+    // What another prover finds goes into the same record.
     std::fs::write(
         w.at("found.json"),
         r#"[{"name": "blood:ferry", "version": "0.1.1", "prover": {"name": "Blood", "version": "0.0.25"}, "result": "unfinished", "why": "5 of 6 safety checks proved", "at": 1800000000}]"#,

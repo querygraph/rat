@@ -7,10 +7,13 @@
 //! The checks need Blood, and they run the package's own tests. So they run somewhere else, in a container with no network and
 //! no key, and leave report.json and source.bundle. rat takes those in and keeps the den's rules, which need no compiler.
 //!
+//! When a newer Blood comes out, the same checks are done again. What they find is one more report, and `Count` in the record of
+//! proofs says when. The report that a release came in with stays as it was.
+//!
 //! A repository has one commit for each release, with no parent. So a new release adds objects and never replaces one.
 use crate::count;
 use crate::den::{Folder, Summary, pretty};
-use crate::proofs::Proofs;
+use crate::proofs::{Count, Proofs, short};
 use crate::proving;
 use crate::release::lookalike;
 use crate::site::{self, View, e};
@@ -72,6 +75,9 @@ pub struct Report {
     tests: Tests,
     safety: Safety,
     contracts: Vec<Contract>,
+    /// Each function of its own. Reports of the den's first checker have none.
+    #[serde(default)]
+    functions: Vec<Function>,
     /// Files with unsafe code, or that call other languages.
     #[serde(default)]
     native_or_unsafe: BTreeSet<String>,
@@ -108,14 +114,70 @@ struct Safety {
 
 #[derive(Debug, Deserialize)]
 struct Contract {
+    name: String,
+    #[serde(default)]
+    namespace: String,
     requires: usize,
     ensures: usize,
+    /// Each, word for word: `requires a <= b`. The den's first checker only counted them.
+    #[serde(default)]
+    said: Vec<String>,
+}
+
+impl Contract {
+    fn full(&self) -> String {
+        if self.namespace.is_empty() { self.name.clone() } else { format!("{}.{}", self.namespace, self.name) }
+    }
+
+    /// Whether it is about this function, by its full name.
+    fn of(&self, function: &str) -> bool {
+        if self.namespace.is_empty() {
+            function.strip_suffix(self.name.as_str()).is_some_and(|before| before.is_empty() || before.ends_with('.'))
+        } else {
+            function == self.full()
+        }
+    }
+}
+
+/// What Blood's prover says about the overflow and bounds checks of one function.
+#[derive(Debug, Deserialize)]
+struct Function {
+    name: String,
+    #[serde(default)]
+    public: bool,
+    proved: usize,
+    /// Where each check is that can stop the program, and its kind.
+    open: Vec<String>,
+    /// Why the prover left it out: `generic`, or something else.
+    #[serde(default)]
+    skipped: Option<String>,
+}
+
+/// What comes out when a newer Blood doesn't accept a release any more.
+#[derive(Debug, Deserialize)]
+struct Failed {
+    name: String,
+    version: Version,
+    commit: String,
+    hash: String,
+    compiler: String,
+    failed: String,
+}
+
+/// A signature without the word that Blood puts there for each `ensures`. A function that promises more is still the same one.
+fn plain_signature(signature: &str) -> String {
+    signature.split(' ').filter(|word| *word != "ensures").collect::<Vec<_>>().join(" ")
 }
 
 fn is_name(name: &str) -> bool {
     let word =
         |w: &str| w.starts_with(|c: char| c.is_ascii_lowercase()) && w.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
     name.len() <= 64 && name.split('.').all(word)
+}
+
+/// `blood 0.0.24` of what Blood says about itself.
+fn compiler(said: &str) -> &str {
+    said.split(" (").next().unwrap_or_default().trim()
 }
 
 fn is_commit(text: &str) -> bool {
@@ -163,6 +225,10 @@ impl Report {
         if self.safety.unavailable.is_none() && self.safety.proved + self.safety.at_run_time.len() != self.safety.total {
             bail!("the report about {at} counts its safety checks wrongly");
         }
+        let (proved, open) = self.functions.iter().fold((0, 0), |(p, o), f| (p + f.proved, o + f.open.len()));
+        if !self.functions.is_empty() && (proved, open) != (self.safety.proved, self.safety.at_run_time.len()) {
+            bail!("the functions in the report about {at} don't add up to its safety checks");
+        }
         Ok(())
     }
 
@@ -174,13 +240,38 @@ impl Report {
         if self.author_url != last.author_url {
             bail!("{} comes from {}, and this release doesn't", self.name, last.author_url);
         }
-        if let Some(gone) = last.api.difference(&self.api).next().filter(|_| !breaking(&last.version, &self.version)) {
+        let now: BTreeSet<String> = self.api.iter().map(|a| plain_signature(a)).collect();
+        if let Some(gone) = last.api.iter().find(|a| !now.contains(&plain_signature(a))).filter(|_| !breaking(&last.version, &self.version)) {
             bail!("{} {} changes or removes `{gone}`, so its number has to say that it breaks something", self.name, self.version);
         }
         Ok(())
     }
 
-    /// What it may do that the release before it might not. A person says yes to each.
+    /// The contracts that the release before it had and this one doesn't, for the functions that it still has. Blood checks them
+    /// while the program runs. So whoever takes one out takes out a check, and nothing else would say so.
+    fn lost(&self, last: &Report) -> Vec<String> {
+        let mut lost = vec![];
+        for old in &last.contracts {
+            if !self.functions.is_empty() && !self.functions.iter().any(|f| old.of(&f.name)) {
+                continue;
+            }
+            let same = |c: &&Contract| if c.namespace.is_empty() || old.namespace.is_empty() { c.name == old.name } else { c.full() == old.full() };
+            let now: Vec<&Contract> = self.contracts.iter().filter(same).collect();
+            if old.said.is_empty() || now.iter().any(|c| c.said.is_empty()) {
+                let (requires, ensures) = now.iter().fold((0, 0), |(r, e), c| (r + c.requires, e + c.ensures));
+                let fewer = old.requires.saturating_sub(requires) + old.ensures.saturating_sub(ensures);
+                if fewer > 0 {
+                    lost.push(format!("{} of {}", count(fewer, "contract"), old.name));
+                }
+            } else {
+                let gone = old.said.iter().filter(|said| !now.iter().any(|c| c.said.contains(said)));
+                lost.extend(gone.map(|said| format!("{}: {said}", old.name)));
+            }
+        }
+        lost
+    }
+
+    /// What it may do that the release before it might not, and what it doesn't check any more. A person says yes to each.
     fn asks(&self, last: Option<&Report>) -> BTreeSet<String> {
         let had = |cap: &String| last.is_some_and(|l| l.caps.contains(cap));
         let mut asks: BTreeSet<String> = self.caps.iter().filter(|c| !had(c)).cloned().collect();
@@ -189,6 +280,9 @@ impl Report {
         }
         if !self.native_or_unsafe.is_empty() && !last.is_some_and(|l| !l.native_or_unsafe.is_empty()) {
             asks.insert("unsafe".into());
+        }
+        if last.is_some_and(|l| !self.lost(l).is_empty()) {
+            asks.insert("contracts".into());
         }
         asks
     }
@@ -214,7 +308,7 @@ impl Report {
     }
 
     fn compiler(&self) -> &str {
-        self.compiler.split(" (").next().unwrap_or_default()
+        compiler(&self.compiler)
     }
 
     /// Each kind of check and what came of it, as text that needs no escaping but `e`.
@@ -298,12 +392,27 @@ pub fn summaries(folder: &Folder) -> Result<BTreeMap<String, Summary>> {
     Ok(all)
 }
 
-fn report(folder: &Folder, release: &Release) -> Result<Report> {
-    let bytes = util::read(&folder.0.join(format!("blood/reports/{}.json", release.report)))?;
-    if util::sha256(&bytes) != release.report {
-        bail!("the report {} was changed", release.report);
+fn report_path(hash: &str) -> String {
+    format!("blood/reports/{hash}.json")
+}
+
+fn read_report(folder: &Folder, hash: &str) -> Result<Report> {
+    let bytes = util::read(&folder.0.join(report_path(hash)))?;
+    if util::sha256(&bytes) != hash {
+        bail!("the report {hash} was changed");
     }
     Report::read(&bytes)
+}
+
+/// The report that a release came in with.
+fn report(folder: &Folder, release: &Release) -> Result<Report> {
+    read_report(folder, &release.report)
+}
+
+/// The report of the last count that worked, and its hash. Without one, that is the report that the release came in with.
+fn newest<'a>(folder: &Folder, proofs: &'a Proofs, name: &str, release: &'a Release) -> Result<(Report, &'a str)> {
+    let hash = proofs.counted(name, &release.version).filter_map(|c| c.report.as_deref()).next_back().unwrap_or(&release.report);
+    Ok((read_report(folder, hash)?, hash))
 }
 
 fn repository(folder: &Folder, name: &str) -> PathBuf {
@@ -433,11 +542,21 @@ pub fn take(folder: &Folder, from: &Path, approve: &[String]) -> Result<(String,
         bail!("`{name}` looks too much like `{near}`, which the den has");
     }
     let mut index = index(folder, &name)?.unwrap_or_else(|| Index { name: name.clone(), versions: vec![] });
-    let last = index.versions.last().map(|r| report(folder, r)).transpose()?;
+    let proofs = Proofs::read(folder)?;
+    let last = index.versions.last().map(|r| newest(folder, &proofs, &name, r)).transpose()?.map(|(report, _)| report);
     if let Some(last) = &last {
         new.follows(last)?;
     }
     let waits: Vec<String> = new.asks(last.as_ref()).into_iter().filter(|a| !approve.contains(a)).collect();
+    if waits.iter().any(|w| w == "contracts") {
+        let lost = last.as_ref().map(|l| new.lost(l)).unwrap_or_default();
+        bail!(
+            "{name} {} drops or changes what it checked before:\n  {}\nIf that is all right, say --approve {}",
+            new.version,
+            lost.join("\n  "),
+            waits.join(",")
+        );
+    }
     if !waits.is_empty() {
         bail!("{name} {} asks for {}. If that is all right, say --approve {}", new.version, waits.join(", "), waits.join(","));
     }
@@ -447,7 +566,7 @@ pub fn take(folder: &Folder, from: &Path, approve: &[String]) -> Result<(String,
     let work = tempfile::Builder::new().prefix(".new-").tempdir_in(shelf)?;
     let made = work.path().join("new.git");
     with_release(&place, &made, &bundle, &new)?;
-    util::write(&folder.0.join(format!("blood/reports/{hash}.json")), &bytes)?;
+    util::write(&folder.0.join(report_path(&hash)), &bytes)?;
     if place.exists() {
         std::fs::rename(&place, work.path().join("old.git"))?;
     }
@@ -456,6 +575,62 @@ pub fn take(folder: &Folder, from: &Path, approve: &[String]) -> Result<(String,
     index.versions.push(release.clone());
     util::write(&folder.0.join(index_path(&name)), &pretty(&index)?)?;
     Ok((name, release))
+}
+
+/// Put down what the same checks find with another Blood: `from` has their report.json, about a release that the den has.
+pub fn recount(folder: &Folder, from: &Path) -> Result<(String, Count)> {
+    let bytes = util::read(&from.join("report.json"))?;
+    let at = util::now();
+    let (name, commit, hash, count) = match serde_json::from_slice::<Failed>(&bytes) {
+        Ok(no) => {
+            let count = Count {
+                version: no.version,
+                compiler: compiler(&no.compiler).into(),
+                report: None,
+                why: short(&no.failed),
+                first: at,
+                last: at,
+                runs: 1,
+            };
+            (no.name, no.commit, no.hash, count)
+        }
+        Err(_) => {
+            let new = Report::read(&bytes)?;
+            let compiler = new.compiler().into();
+            let count =
+                Count { version: new.version, compiler, report: Some(util::sha256(&bytes)), why: String::new(), first: at, last: at, runs: 1 };
+            (new.name, new.commit, new.hash, count)
+        }
+    };
+    let index = index(folder, &name)?.with_context(|| format!("the den has no Blood package `{name}`"))?;
+    let release = index.versions.iter().find(|r| r.version == count.version).with_context(|| format!("the den has no {name} {}", count.version))?;
+    if release.commit != commit || release.hash != hash {
+        bail!("this is about other files than the den's {name} {}", count.version);
+    }
+    let mut proofs = Proofs::read(folder)?;
+    proofs.count(&name, count.clone())?;
+    if let Some(hash) = &count.report {
+        util::write(&folder.0.join(report_path(hash)), &bytes)?;
+    }
+    proofs.check(folder)?;
+    proofs.save(folder)?;
+    Ok((name, count))
+}
+
+/// Whether a count in the record is about a release that the den has, and its report about the same files.
+pub fn check_count(folder: &Folder, name: &str, count: &Count) -> Result<()> {
+    let at = format!("a count of the Blood package {name} {}", count.version);
+    let index = index(folder, name)?.with_context(|| format!("{at}: the den doesn't have it"))?;
+    let release = index.versions.iter().find(|r| r.version == count.version).with_context(|| format!("{at}: the den has no such release"))?;
+    let Some(hash) = &count.report else { return Ok(()) };
+    let found = read_report(folder, hash).with_context(|| format!("in {at}"))?;
+    if (&found.name, &found.version, &found.commit, &found.hash) != (&index.name, &release.version, &release.commit, &release.hash) {
+        bail!("{at} has a report about something else");
+    }
+    if found.compiler() != count.compiler {
+        bail!("{at} names another compiler than its report");
+    }
+    Ok(())
 }
 
 pub fn yank(folder: &Folder, name: &str, version: &Version, why: String) -> Result<()> {
@@ -570,23 +745,128 @@ pub fn asks(release: &Release) -> String {
     if words.is_empty() { "It asks for nothing.".into() } else { format!("Your program has to allow {}.", words.join(", ")) }
 }
 
+/// Blood's word for a kind of check, for people.
+fn kind(what: &str) -> &str {
+    match what {
+        "int_add" => "an addition",
+        "int_sub" => "a subtraction",
+        "int_mul" => "a multiplication",
+        "index" => "an index",
+        other => other,
+    }
+}
+
+/// Each function with what Blood's prover said about it, those that can stop the program first.
+fn functions(report: &Report) -> String {
+    if report.functions.is_empty() {
+        return String::new();
+    }
+    let short = |name: &str| name.strip_prefix(report.name.as_str()).and_then(|n| n.strip_prefix('.')).unwrap_or(name).to_string();
+    let item = |f: &Function| {
+        let own = if f.public { "" } else { " <small>private</small>" };
+        let open: String = f
+            .open
+            .iter()
+            .map(|at| at.split_once(' ').unwrap_or((at, "")))
+            .fold(String::new(), |all, (place, what)| all + &format!("<br><small>{}, <code>{}</code></small>", e(kind(what)), e(place)));
+        let many = f.proved + f.open.len();
+        let some = if !f.open.is_empty() && f.proved > 0 { format!(" <small>{} of {} proved</small>", f.proved, many) } else { String::new() };
+        let checks = if f.open.is_empty() && f.proved > 0 { format!(" <small>{}</small>", count(f.proved, "check")) } else { String::new() };
+        let why = match f.skipped.as_deref() {
+            Some("generic") => " <small>generic</small>",
+            _ => "",
+        };
+        let said: Vec<&String> = report.contracts.iter().filter(|c| c.of(&f.name)).flat_map(|c| &c.said).collect();
+        let said: String = said.iter().map(|c| format!("<code class=\"clause\">{}</code>", e(c))).collect();
+        let wide = if said.is_empty() { "" } else { " class=\"stated\"" };
+        format!("<li{wide}><code>{}</code>{own}{some}{checks}{why}{open}{said}</li>\n", e(&short(&f.name)))
+    };
+    let all = report.functions.iter();
+    let groups: [(&str, &str, &str, Vec<&Function>); 4] = [
+        ("open", "Open", "A check in these can stop the program.", all.clone().filter(|f| !f.open.is_empty()).collect()),
+        (
+            "skipped",
+            "Skipped",
+            "Blood’s prover didn’t read these, so nothing is known about their checks. It leaves out every generic function.",
+            all.clone().filter(|f| f.skipped.is_some()).collect(),
+        ),
+        (
+            "proved",
+            "Proved in advance",
+            "No overflow or bounds check in these can fail.",
+            all.clone().filter(|f| f.open.is_empty() && f.proved > 0).collect(),
+        ),
+        (
+            "plain",
+            "Nothing to prove",
+            "These have no overflow or bounds check of their own.",
+            all.filter(|f| f.open.is_empty() && f.proved == 0 && f.skipped.is_none()).collect(),
+        ),
+    ];
+    let named = groups[1].3.len();
+    let mut body = String::from("<section class=\"functions\" id=\"functions\"><h2>Function by function</h2>\n");
+    for (id, title, text, list) in groups.iter().filter(|g| !g.3.is_empty()) {
+        let rows: String = list.iter().map(|f| item(f)).collect();
+        // What is open stays in sight. A long list of what is fine doesn't have to.
+        let open = if ["open", "skipped"].contains(id) || list.len() <= 12 { " open" } else { "" };
+        body += &format!(
+            "<details class=\"{id}\"{open}><summary><strong>{title}</strong> <small>{}</small></summary>\n<p>{text}</p>\n<ul>\n{rows}</ul></details>\n",
+            list.len()
+        );
+    }
+    if let Some(rest) = report.safety.skipped_functions.checked_sub(named).filter(|n| *n > 0) {
+        body += &format!("<p>Blood’s prover skipped {} more, and doesn’t say which.</p>\n", count(rest, "function"));
+    }
+    if report.contracts.iter().any(|c| !c.said.is_empty()) {
+        body += "<p>Each <code>requires</code> and <code>ensures</code> is checked while the program runs. Nobody has proved them.</p>\n";
+    }
+    body + "</section>\n"
+}
+
+/// The counts of a release after it came in, the newest first.
+fn counts(proofs: &Proofs, folder: &Folder, name: &str, release: &Release) -> Result<String> {
+    let mut lines = String::new();
+    for c in proofs.counted(name, &release.version).rev() {
+        let found = match &c.report {
+            Some(hash) => {
+                let safety = read_report(folder, hash)?.safety;
+                let skipped =
+                    if safety.skipped_functions > 0 { format!(", {} skipped", count(safety.skipped_functions, "function")) } else { String::new() };
+                format!(
+                    "<a href=\"/{}\">{} of {} proved in advance</a>{skipped}",
+                    report_path(hash),
+                    safety.proved,
+                    count(safety.total, "safety check")
+                )
+            }
+            None => format!("<span class=\"no\">Not accepted any more</span>. It said: <code>{}</code>", e(&c.why)),
+        };
+        lines += &format!("<li>Counted again {}, with {}: {found}</li>\n", e(&c.when()), e(&c.compiler));
+    }
+    Ok(if lines.is_empty() { lines } else { format!("<ul class=\"checks\">\n{lines}</ul>\n") })
+}
+
 fn note(report: &Report) -> String {
     let safety = &report.safety;
     let safe = match safety.total {
         0 => String::new(),
         n => format!(
             "<span class=\"{}\">{} of {}</span> proved in advance · ",
-            if safety.proved == n { "yes" } else { "no" },
+            if safety.proved == n && safety.skipped_functions == 0 { "yes" } else { "no" },
             safety.proved,
             count(n, "safety check")
         ),
     };
-    format!("{safe}{} passed", count(report.tests.native.picked, "test"))
+    let skipped = if safety.skipped_functions > 0 { format!("{} skipped · ", count(safety.skipped_functions, "function")) } else { String::new() };
+    format!("{safe}{skipped}{} passed", count(report.tests.native.picked, "test"))
 }
 
-fn package(index: &Index, reports: &[Report], proofs: &Proofs) -> String {
+/// What is known about each release, the oldest first, and the hash of the report that says it.
+type Known<'a> = [(Report, &'a str)];
+
+fn package(folder: &Folder, index: &Index, known: &Known, proofs: &Proofs) -> Result<String> {
     let at = index.versions.iter().rposition(|r| r.yanked.is_none()).unwrap_or(index.versions.len() - 1);
-    let (top, about) = (&index.versions[at], &reports[at]);
+    let (top, (about, hash)) = (&index.versions[at], &known[at]);
     let source = e(&top.repository);
     let mut body = format!(
         "<h1>{}</h1>\n<p class=\"lead\">{}</p>\n<pre>{}</pre>\n<p>{}</p>\n<dl><dt>Source</dt><dd>The same files as commit <code>{}</code> of <a rel=\"nofollow\" href=\"{source}\">{source}</a>. Blood’s own hash of both is equal.</dd>",
@@ -599,40 +879,60 @@ fn package(index: &Index, reports: &[Report], proofs: &Proofs) -> String {
     for (what, said) in about.said() {
         body += &format!("<dt>{what}</dt><dd>{}</dd>", e(&said));
     }
+    let refused = match proofs.counted(&index.name, &top.version).next_back() {
+        Some(c) if c.report.is_none() => format!(" <span class=\"no\">{} doesn’t accept it.</span>", e(&c.compiler)),
+        _ => String::new(),
+    };
     body += &format!(
-        "<dt>Checked</dt><dd>With {}. <a href=\"/blood/reports/{}.json\">The full report</a></dd></dl>\n<h2>Releases</h2>\n<ul class=\"releases\">\n",
+        "<dt>Checked</dt><dd>With {}. <a href=\"/{}\">The full report</a>{refused}</dd></dl>\n{}<h2>Releases</h2>\n<ul class=\"releases\">\n",
         e(about.compiler()),
-        top.report
+        report_path(hash),
+        functions(about)
     );
-    for (r, about) in index.versions.iter().zip(reports).rev() {
+    for (n, r) in index.versions.iter().enumerate().rev() {
+        let about = &known[n].0;
         let yanked = r.yanked.as_ref().map_or(String::new(), |why| format!("<p class=\"no\">Yanked: {}</p>", e(why)));
+        let lost: String = n
+            .checked_sub(1)
+            .map(|before| about.lost(&known[before].0))
+            .unwrap_or_default()
+            .iter()
+            .map(|l| format!("<li><code>{}</code></li>\n", e(l)))
+            .collect();
+        let lost = if lost.is_empty() {
+            lost
+        } else {
+            format!("<p class=\"no\">Dropped or changed since the release before:</p>\n<ul class=\"checks\">\n{lost}</ul>\n")
+        };
         body += &format!(
-            "<li><a href=\"/blood/reports/{}.json\"><strong>{}</strong></a> <small>{}</small><p>{}</p>{yanked}{}<p class=\"hash\">{}</p></li>\n",
-            r.report,
+            "<li><a href=\"/{}\"><strong>{}</strong></a> <small>{}</small><p>{}</p>{yanked}{lost}{}{}<p class=\"hash\">{}</p></li>\n",
+            report_path(&r.report),
             r.version,
             util::date(r.published),
             note(about),
+            counts(proofs, folder, &index.name, r)?,
             proving::lines(proofs.of(&format!("{PREFIX}{}", index.name), &r.version)),
             e(&r.hash)
         );
     }
-    body + "</ul>"
+    Ok(body + "</ul>")
 }
 
 /// The view for Blood, which den.blood.fast opens with.
 pub fn pages(folder: &Folder, proofs: &Proofs) -> Result<usize> {
     let (mut list, mut many) = (String::new(), 0);
-    let (mut proved, mut total) = (0, 0);
+    let (mut proved, mut total, mut skipped) = (0, 0, 0);
     for name in names(folder)? {
         let index = index(folder, &name)?.context("no index")?;
-        let reports: Vec<Report> = index.versions.iter().map(|r| report(folder, r)).collect::<Result<_>>()?;
+        let known: Vec<(Report, &str)> = index.versions.iter().map(|r| newest(folder, proofs, &name, r)).collect::<Result<_>>()?;
         let at = index.versions.iter().rposition(|r| r.yanked.is_none()).unwrap_or(index.versions.len() - 1);
-        let (top, about) = (&index.versions[at], &reports[at]);
+        let (top, about) = (&index.versions[at], &known[at].0);
         list +=
             &site::row(&format!("/blood/p/{name}.html"), &site::mark("blood", 44), &name, &top.version.to_string(), self::about(top), &note(about));
         proved += about.safety.proved;
         total += about.safety.total;
-        let html = site::page(View::BLOOD, &format!("{name} · den.blood.fast"), &top.description, &package(&index, &reports, proofs));
+        skipped += about.safety.skipped_functions;
+        let html = site::page(View::BLOOD, &format!("{name} · den.blood.fast"), &top.description, &package(folder, &index, &known, proofs)?);
         util::write(&folder.0.join(format!("blood/p/{name}.html")), html.as_bytes())?;
         many += 1;
     }
@@ -641,19 +941,20 @@ pub fn pages(folder: &Folder, proofs: &Proofs) -> Result<usize> {
     }
     let body = format!(
         r#"<h1>The Blood den</h1>
-<p class="lead">Packages for Blood. The den builds and tests every release itself, and says what Blood proved, what is checked while your program runs, and what was only tested. A release here can’t change.</p>
+<p class="lead">Packages for Blood. We call one that this den has checked a <strong>drop</strong>. The den builds and tests every release itself, and says what Blood proved, what is checked while your program runs, and what was only tested. A release here can’t change.</p>
 <section id="proving" class="proving"><h2>Continuous Proving</h2>
-{motto}<p>Few real packages are proved from end to end. In Blood, a proof in part is the normal case: the compiler proves some overflow and bounds checks in advance and leaves the others to run time. So the den takes such packages, shows what is still open, and counts again with every release. We call this Continuous Proving.</p>
-<p>Today {proved} of {all} are proved in advance, in {packages}.</p></section>
-<section id="packages"><h2>{mark}Packages</h2>
-<p>You install them with the ordinary <code>blood</code> command, and each page has the line to paste.</p>
+{motto}<p>Few real packages are proved from end to end. In Blood, a proof in part is the normal case: the compiler proves some overflow and bounds checks in advance and leaves the others to run time. So the den takes such packages, shows function by function what is still open, and counts again with every release and when a new Blood comes out. A release that drops a contract waits for a person. We call this Continuous Proving.</p>
+<p>Today {proved} of {all} are proved in advance, in {packages}{skipped}.</p></section>
+<section id="packages"><h2>{mark}Drops</h2>
+<p>You install them with the ordinary <code>blood</code> command, and each page has the line to paste. That a package is a drop doesn’t say that all of it is proved. Its page says what isn’t.</p>
 <ul class="list">
 {list}</ul></section>
 <section id="rattle"><h2>{rattle}Rattle packages</h2>
 <p>This den keeps another language too. <a href="https://den.rattle.fast/">Show the Rattle packages and Rust crates</a>. One signed list covers both, and a change in either has to pass the checks of the whole den.</p></section>"#,
         motto = proving::MOTTO,
         all = count(total, "safety check"),
-        packages = count(many, "package"),
+        packages = count(many, "drop"),
+        skipped = if skipped == 0 { String::new() } else { format!(". Blood’s prover skipped {}", count(skipped, "function")) },
         mark = site::mark("blood", 44),
         rattle = site::mark("rattle", 44),
     );
@@ -697,6 +998,57 @@ mod tests {
             assert!(said.contains(why), "{at} {value}: {said}");
         }
         assert!(report(|r| r["tests"]["vm"] = serde_json::json!({"stopped_after_seconds": 60})).is_ok());
+    }
+
+    #[test]
+    fn a_promise_may_be_added_but_not_dropped_in_silence() {
+        let with = |api: &[&str], said: &[&str]| {
+            let many = |word: &str| said.iter().filter(|s| s.starts_with(word)).count();
+            let contract =
+                serde_json::json!({"name": "a", "namespace": "ferry", "requires": many("requires"), "ensures": many("ensures"), "said": said});
+            report(|r| {
+                (r["version"], r["tag"], r["api"]) = ("0.1.1".into(), "v0.1.1".into(), api.into());
+                r["contracts"] = if said.is_empty() { serde_json::json!([]) } else { serde_json::json!([contract]) };
+            })
+            .unwrap()
+        };
+        let old = |api: &[&str], said: &[&str]| Report { version: Version::new(0, 1, 0), ..with(api, said) };
+        let was = old(&["fn a() ensures"], &["ensures { n => n > 0 }"]);
+
+        // More of them is fine, and not another interface.
+        let more = with(&["fn a() ensures ensures"], &["ensures { n => n > 0 }", "ensures { n => n < 9 }"]);
+        assert!(more.follows(&was).is_ok() && more.asks(Some(&was)).is_empty());
+        assert!(with(&["fn a() ensures"], &["ensures { n => n > 0 }"]).follows(&old(&["fn a()"], &[])).is_ok());
+        // One that is weaker or gone waits for a person.
+        let weaker = with(&["fn a() ensures"], &["ensures { n => true }"]);
+        assert_eq!(weaker.lost(&was), ["a: ensures { n => n > 0 }"]);
+        assert!(weaker.follows(&was).is_ok() && weaker.asks(Some(&was)).contains("contracts"));
+        assert!(with(&["fn a()"], &[]).asks(Some(&was)).contains("contracts"));
+        // A function asks its callers for more: that breaks them.
+        assert!(with(&["fn a() requires x > 0"], &["requires x > 0"]).follows(&old(&["fn a()"], &[])).is_err());
+        // The den's first checker only counted.
+        let counted = report(|_| ()).unwrap();
+        assert_eq!(weaker.lost(&counted), ["2 contracts of a"]);
+        // A function that is gone has no contracts to miss.
+        let mut without = with(&["fn b()"], &[]);
+        without.functions = vec![Function { name: "ferry.b".into(), public: true, proved: 0, open: vec![], skipped: None }];
+        assert!(without.lost(&was).is_empty());
+    }
+
+    #[test]
+    fn a_contract_belongs_to_one_function() {
+        let of = |namespace: &str, function: &str| {
+            Contract { name: "at".into(), namespace: namespace.into(), requires: 1, ensures: 0, said: vec![] }.of(function)
+        };
+        assert!(of("", "at") && of("", "ferry.at") && of("ferry", "ferry.at"));
+        assert!(!of("", "ferry.seat") && !of("ferry", "boat.at"));
+    }
+
+    #[test]
+    fn functions_add_up_to_the_checks_of_the_package() {
+        let functions = |proved: usize| serde_json::json!([{"name": "ferry.a", "proved": proved, "open": ["a.blood:1:2 int_add"]}]);
+        assert!(report(|r| r["functions"] = functions(1)).is_ok());
+        assert!(report(|r| r["functions"] = functions(2)).unwrap_err().to_string().contains("add up"));
     }
 
     #[test]
