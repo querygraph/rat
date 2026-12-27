@@ -82,8 +82,12 @@ fn read_opam(path: &Path) -> Result<File> {
 /// stay behind when a package goes.
 fn installed() -> Result<BTreeMap<String, (String, PathBuf)>> {
     let place = PathBuf::from(opam(&["var", "prefix"])?).join(".opam-switch");
-    let state = read_opam(&place.join("switch-state"))?;
-    let mut all = BTreeMap::new();
+    let (state, mut all) = (place.join("switch-state"), BTreeMap::new());
+    if place.is_dir() && !state.exists() {
+        // opam writes it with the first package.
+        return Ok(all);
+    }
+    let state = read_opam(&state)?;
     for title in texts(state.field("installed").unwrap_or_default()) {
         // A name has no dot, and a version may have some.
         if let Some((name, version)) = title.split_once('.').filter(|(n, _)| is_name(n)) {

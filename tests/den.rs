@@ -2419,6 +2419,11 @@ esac
     let sha512 = format!("sha512={}", signed["versions"][0]["parts"][0]["sha512"].as_str().unwrap());
     let bytes = ("bytes_plus.v0.9", &*url(&sha512));
 
+    // A new switch has no record yet.
+    std::fs::create_dir_all(w.at("prefix/.opam-switch")).unwrap();
+    let (code, said) = run(&["opam", "--check"]);
+    assert!(code == Some(0) && said.contains("The den knows none of the packages here"), "{said}");
+
     // It adds only the repository that has something, behind the others, and only once.
     has(ox, &[bytes, ("tally-tools.3", &url("md5=00"))]);
     let (code, said) = run(&["opam"]);

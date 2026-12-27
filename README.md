@@ -236,18 +236,25 @@ tally 1.0 with vox 0.8.0, for 5.4.0+ox: 2 functions, 1 proved, 1 unknown
            Vox can't read functors
 ```
 
-The two repositories tell rat whose name `tally` is.
+The two repositories tell rat whose name `tally` is. It needs both, and refuses to go on with one.
 
 - **A package that opam or OxCaml's repository has** stays there. The den adds only the report, under the hashes of all that opam
   builds from, patches included.
-- **One that was first published in the den** comes from `https://DEN/opam/new`, an ordinary repository for opam.
-- **A copy with changes** comes from `https://DEN/opam/vox`, and its version says so: `1.2.3+vox`. A project gets one only if it
-  added that repository.
+- **One that was first published in the den** comes from `https://den.rattle.fast/opam/new`, an ordinary repository for opam.
+- **A copy with changes** comes from `https://den.rattle.fast/opam/vox`, and its version says so: `1.2.3+vox`. A project gets
+  one only if it added that repository.
 
 In a project, `rat opam` adds the den to the opam switch in use and says what is proved about the packages that it has, and
-`--copies` adds the changed copies. opam checks no den's signature. `rat opam --check` does, for CI: it fails if a package was built
-from other files than the den signed, or only has the name of one. For a package that the den serves, it also compares the commands
-that opam runs. For one from opam's own repository it can't: only that repository has those. `rat opam --remove` goes back.
+`--copies` adds the changed copies. `rat opam --remove` goes back. opam checks no den's signature. `rat opam --check` does, for CI.
+It fails if
+
+- a package was built from other files than the den's report is about, or only has the name of one,
+- the switch has another compiler than the report is about,
+- the den took the release back, or a later Vox doesn't accept it,
+- opam's copy of the den's repository has a file that the den didn't sign.
+
+For a package that the den serves itself, it compares the whole `opam` file: dependencies, commands and all. For one from opam's own
+repository it can compare only what the package is built from. Nobody signs the rest there.
 
 The verdicts hold for OxCaml and not for stock OCaml. The public den has no OCaml packages yet.
 

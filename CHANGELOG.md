@@ -26,7 +26,8 @@
 - `den opam` refuses a report about a package of opam's repository if that repository names another archive or patch, names one by MD5 only, or runs commands that the report doesn't mention.
 - `den opam-file FILE` prints what a report takes from an `opam` file: license, repository, archives with their hashes, and whether it runs commands besides dune's.
 - The guide has a chapter about crates, Blood packages and OCaml packages.
-- `opam` adds the den's packages to the opam switch in use and says what is proved about those that it has. `opam --check` fails if one isn't what the den signed, which opam doesn't check, and `opam --remove` goes back.
+- `opam` adds the den's packages to the opam switch in use and says what is proved about those that it has. `opam --check` fails if one isn't what the den signed, was taken back, or was built with another compiler than its report is about. It also checks each file in opam's copy of the den's repository, which opam doesn't. `opam --remove` goes back.
+- `den site` writes the lists again that follow from a den's indexes, such as the one for opam.
 - `info vox:NAME --functions` lists what Vox found about each function, and with `--json` prints `verdicts-1`.
 - Continuous Proving. `den reprove DEN` proves a den's releases again, from nothing and with the newest versions below them, and puts what comes out in `assets/proofs.json`, which `den.signed` covers. Runs that find the same only count up. `den check` and every client refuse a den whose record lost or changed an entry, and a failure stays on the page. `den record DEN FILE` takes the results of other provers.
 - `audit` says when the den last proved a release again, whether that was with the project's own versions, and if it failed. `info` shows the whole record.
