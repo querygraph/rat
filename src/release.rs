@@ -45,6 +45,7 @@ fn requirements(old: &Unit, new: &Unit) -> Vec<Finding> {
                 change: Change::Breaks,
                 item: name.clone(),
                 why: format!("it needs {} instead of {}, and a build holds only one", now.req(), dep.req()),
+                now: Some(now.req().to_string()),
             });
         }
     }
@@ -399,7 +400,7 @@ mod tests {
     #[test]
     fn numbers() {
         let need = |last: &str, change| {
-            let found = [Finding { change, item: String::new(), why: String::new() }];
+            let found = [Finding { change, item: String::new(), why: String::new(), now: None }];
             smallest(&Version::parse(last).unwrap(), &found).to_string()
         };
         use Change::*;

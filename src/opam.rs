@@ -1,7 +1,9 @@
 //! What rat knows of opam: how it orders versions, and what an `opam` file says.
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 /// A version as opam writes and orders it: `v0.17.0`, `20230101`, `1.14.0+ox1`. The order is Debian's, without its epochs. Two
@@ -141,8 +143,16 @@ pub struct Source {
     pub name: Option<String>,
     /// Where opam gets it. A file that lies beside the `opam` file has no address.
     pub src: Option<String>,
-    /// As `sha256=…`.
+    /// Where else opam may get it.
+    pub mirrors: Vec<String>,
+    /// As `sha256=…`. None if opam wouldn't check them, since one of the addresses is of Git or the like.
     pub checksums: Vec<String>,
+}
+
+impl std::fmt::Display for File {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
 }
 
 impl File {
@@ -177,31 +187,81 @@ impl File {
         }
     }
 
-    /// The commands that opam runs for it, and what changes the files before that. opam writes a list of one thing without
-    /// the list.
-    pub fn runs(&self) -> Vec<(&'static str, Vec<Value>)> {
-        fn bare(value: &[Value]) -> &[Value] {
+    /// The first field in which two files tell opam different things. opam writes an installed file in its own form: with other
+    /// blanks, in another order, and with no list or group around a single value.
+    pub fn differs(&self, other: &File) -> Option<String> {
+        fn plain(value: &[Value]) -> Vec<Value> {
+            let one = |v: &Value| match v {
+                Value::List(all) => Value::List(plain(all)),
+                Value::Group(all) => Value::Group(plain(all)),
+                Value::Filter(all) => Value::Filter(plain(all)),
+                other => other.clone(),
+            };
             match value {
-                [Value::List(inner)] if inner.len() == 1 => bare(inner),
-                other => other,
+                [Value::List(all) | Value::Group(all)] => plain(all),
+                [Value::Text(text)] => vec![Value::Text(text.trim().into())],
+                all => all.iter().map(one).collect(),
             }
         }
-        let fields = ["build", "install", "remove", "patches", "substs", "build-env"];
-        fields.into_iter().filter_map(|f| self.field(f).filter(|v| *v != [Value::List(vec![])]).map(|v| (f, bare(v).to_vec()))).collect()
+        let all = |file: &File| -> BTreeMap<String, Vec<Value>> {
+            let own = file.fields.iter().map(|f| (f.name.clone(), plain(&f.value)));
+            let inside = file.sections.iter().flat_map(|s| {
+                let title = s.name.as_ref().map_or(s.kind.clone(), |name| format!("{} {name}", s.kind));
+                s.fields.iter().map(move |f| (format!("{title}: {}", f.name), plain(&f.value)))
+            });
+            // The folder that a file is in says which package it is.
+            own.chain(inside).filter(|(name, value)| !matches!(name.as_str(), "name" | "version") && !value.is_empty()).collect()
+        };
+        let (one, two) = (all(self), all(other));
+        one.keys().chain(two.keys()).find(|name| one.get(*name) != two.get(*name)).cloned()
     }
 
-    /// All that opam builds from, in order: the archive, and then what is added to it.
+    /// What a report about the package takes from this file, so that nobody else has to read opam's files.
+    pub fn about(&self) -> Result<serde_json::Value> {
+        // `dev-repo` begins with the program that reads it, and can end with a branch.
+        let page = |a: &str| a.split('#').next().unwrap_or(a).trim_start_matches("git+").trim_end_matches('/').trim_end_matches(".git").to_string();
+        let at = |name: &str| self.text(name).map(page);
+        let sources: Vec<_> = self.sources()?.into_iter().map(|s| json!({"name": s.name, "src": s.src, "checksums": s.checksums})).collect();
+        let license = texts(self.field("license").unwrap_or_default()).join(" AND ");
+        let repository = ["dev-repo", "homepage"].into_iter().find_map(|f| at(f).filter(|a| a.starts_with("https://")));
+        Ok(json!({
+            "description": self.text("synopsis"),
+            "license": license,
+            "repository": repository,
+            "sources": sources,
+            "commands": !self.is_plain(),
+        }))
+    }
+
+    /// All that opam builds from, in order: the archive, and then what is added to it. What rat doesn't know is an error, since
+    /// opam could take something from there that nobody hears of.
     pub fn sources(&self) -> Result<Vec<Source>> {
+        if self.field("extra-sources").is_some() {
+            bail!("the opam file has `extra-sources`, which rat doesn't know");
+        }
+        // opam compares hashes only of an archive that it downloads.
+        let archive = |at: &String| {
+            let place = at.split(['#', '?']).next().unwrap_or(at).trim_end_matches('/');
+            ["https://", "http://", "ftp://"].iter().any(|p| at.starts_with(p)) && ![".git", ".hg"].iter().any(|end| place.ends_with(end))
+        };
         let mut all = vec![];
         for section in &self.sections {
-            let src = || match find(&section.fields, "src").or_else(|| find(&section.fields, "archive")) {
-                Some([Value::Text(src)]) => Ok(Some(src.clone())),
-                _ => bail!("a `{}` in the opam file has no address", section.kind),
+            if let Some(odd) = section.fields.iter().find(|f| !matches!(f.name.as_str(), "src" | "archive" | "checksum" | "mirrors")) {
+                bail!("a `{}` in the opam file has `{}`, which rat doesn't know", section.kind, odd.name);
+            }
+            let src = match (find(&section.fields, "src"), find(&section.fields, "archive")) {
+                (Some([Value::Text(src)]), None) | (None, Some([Value::Text(src)])) => src.clone(),
+                _ => bail!("a `{}` in the opam file has no address, or more than one", section.kind),
             };
-            let checksums = texts(find(&section.fields, "checksum").unwrap_or_default());
+            let mirrors = texts(find(&section.fields, "mirrors").unwrap_or_default());
+            let mut checksums = texts(find(&section.fields, "checksum").unwrap_or_default());
+            if !std::iter::once(&src).chain(&mirrors).all(archive) {
+                checksums.clear();
+            }
+            let source = |name| Source { name, src: Some(src), mirrors, checksums };
             match (section.kind.as_str(), &section.name) {
-                ("url", None) => all.insert(0, Source { name: None, src: src()?, checksums }),
-                ("extra-source", Some(name)) => all.push(Source { name: Some(name.clone()), src: src()?, checksums }),
+                ("url", None) => all.insert(0, source(None)),
+                ("extra-source", Some(name)) => all.push(source(Some(name.clone()))),
                 _ => bail!("the opam file has a `{}` that rat doesn't know", section.kind),
             }
         }
@@ -209,7 +269,7 @@ impl File {
             let Value::List(pair) = one else { bail!("rat can't read `extra-files` in the opam file") };
             let mut pair = texts(pair).into_iter();
             let name = pair.next().context("rat can't read `extra-files` in the opam file")?;
-            all.push(Source { name: Some(name), src: None, checksums: pair.collect() });
+            all.push(Source { name: Some(name), src: None, mirrors: vec![], checksums: pair.collect() });
         }
         Ok(all)
     }
@@ -227,8 +287,8 @@ impl File {
         all.windows(2).filter_map(exact).collect()
     }
 
-    /// Whether opam runs only dune's usual commands to build and install it. Everything else is for a person to read. What the
-    /// package's own dune files run isn't in here.
+    /// Whether opam runs only dune's usual commands to build and install it, and the file has nothing else that opam acts on. Everything
+    /// else is for a person to read. What the package's own dune files run isn't in here.
     pub fn is_plain(&self) -> bool {
         let usual = |command: &Value| {
             let Value::List(words) = command else { return false };
@@ -251,8 +311,37 @@ impl File {
             }
         };
         let commands = |field: &str| lists(self.field(field).unwrap_or_default()).all(usual);
-        let others = ["remove", "setenv", "build-env", "depexts", "pin-depends", "substs", "messages", "post-messages", "run-test"];
-        commands("build") && commands("install") && others.iter().all(|f| self.field(f).is_none())
+        // These only say something, or say what has to be there before.
+        const QUIET: [&str; 23] = [
+            "opam-version",
+            "name",
+            "version",
+            "synopsis",
+            "description",
+            "maintainer",
+            "authors",
+            "license",
+            "homepage",
+            "doc",
+            "bug-reports",
+            "dev-repo",
+            "tags",
+            "depends",
+            "depopts",
+            "conflicts",
+            "conflict-class",
+            "available",
+            "patches",
+            "extra-files",
+            "build",
+            "install",
+            "flags",
+        ];
+        let flags = self.field("flags").map(words).unwrap_or_default();
+        commands("build")
+            && commands("install")
+            && flags.iter().all(|f| matches!(*f, "avoid-version" | "deprecated"))
+            && self.fields.iter().all(|f| f.name.starts_with("x-") || QUIET.contains(&f.name.as_str()))
     }
 
     /// The same file for a release that was taken back. opam passes it by, and still installs it for whoever names it.
@@ -585,23 +674,90 @@ extra-files: [["two.patch" "sha256=33"]]
         }
     }
 
-    /// opam writes its own form of a file into a switch. That one runs the same: OPAM_REPO=~/.opam/repo OPAM_SWITCH=~/.opam/default
+    /// Whatever opam could act on and rat doesn't know is noticed.
+    #[test]
+    fn nothing_that_opam_takes_goes_unseen() {
+        let with = |old: &str, new: &str| File::parse(&PLAIN.replacen(old, new, 1)).unwrap();
+        for (old, new) in [
+            ("patches:", "extra-sources: [\"https://e.example/dune\" {\"dune\"} \"sha256=44\"]\npatches:"),
+            ("  checksum: [", "  subpath: \"x\"\n  checksum: ["),
+            ("  checksum: [", "  git: \"https://e.example/a\"\n  checksum: ["),
+            ("  checksum: [", "  archive: \"https://e.example/a\"\n  checksum: ["),
+        ] {
+            assert!(with(old, new).sources().is_err(), "{new}");
+        }
+        // No hash holds for what comes from Git, whichever address opam takes.
+        for (old, new) in [
+            ("src: \"https://example.com/a.tar.gz\"", "src: \"git+https://example.com/a\""),
+            ("src: \"https://example.com/a.tar.gz\"", "src: \"https://example.com/a.git#main\""),
+            ("  checksum: [", "  mirrors: [\"https://b.example/a.tar.gz\" \"git+https://b.example/a\"]\n  checksum: ["),
+        ] {
+            assert_eq!(with(old, new).sources().unwrap()[0].checksums, Vec::<String>::new(), "{new}");
+        }
+        let mirrored = with("  checksum: [", "  mirrors: [\"https://b.example/a.tar.gz\"]\n  checksum: [").sources().unwrap();
+        assert_eq!((mirrored[0].mirrors.len(), mirrored[0].checksums.len()), (1, 2));
+        for more in ["build-test: [[\"sh\"]]", "build-doc: [[\"sh\"]]", "run-test: [[\"sh\"]]", "depexts: [[\"x\"]]", "flags: [plugin]", "odd: \"x\""]
+        {
+            assert!(!with("patches:", &format!("{more}\npatches:")).is_plain(), "{more}");
+        }
+        assert!(with("patches:", "flags: [avoid-version]\nx-own: \"y\"\npatches:").is_plain());
+    }
+
+    #[test]
+    fn two_files_differ_if_opam_would_do_something_else() {
+        let (one, with) = (File::parse(PLAIN).unwrap(), |old: &str, new: &str| File::parse(&PLAIN.replacen(old, new, 1)).unwrap());
+        for (old, new) in [
+            ("checksum: \"sha256=22\"", "checksum: [\"sha256=22\"]"),
+            ("synopsis:", "name: \"a\"\nsynopsis:"),
+            ("patches:", "depexts: []\npatches:"),
+            ("available: arch = \"x86_64\" & !(os = \"win32\")", "available: [arch = \"x86_64\" & !(os = \"win32\")]"),
+            ("synopsis: \"A", "synopsis: \" A"),
+        ] {
+            assert_eq!(one.differs(&with(old, new)), None, "{new}");
+        }
+        for (old, new, at) in [
+            ("\"dune\" {>= \"3.17\"}", "\"dune\" {>= \"3.17\"} \"evil\"", "depends"),
+            ("sha256=11", "sha256=12", "url: checksum"),
+            ("sha256=22", "sha256=23", "extra-source one.patch: checksum"),
+            ("patches:", "setenv: [[A = \"b\"]]\npatches:", "setenv"),
+            ("\"@runtest\" {with-test}", "\"@runtest\"", "build"),
+        ] {
+            let other = with(old, new);
+            assert_eq!((one.differs(&other).as_deref(), other.differs(&one).as_deref()), (Some(at), Some(at)));
+        }
+    }
+
+    /// opam writes its own form of a file into a switch, which `opam lint --normalise` prints. That one says the same. OPAM_FORMS is
+    /// a folder with such files, each beside the one that it was made from: `a.1.0` and `a.1.0.normal`.
     #[test]
     #[ignore]
-    fn an_installed_file_runs_what_the_published_one_does() {
-        let at = |name: &str| std::path::PathBuf::from(std::env::var(name).unwrap());
-        let read = |path: std::path::PathBuf| std::fs::read_to_string(path.join("opam")).ok().and_then(|t| File::parse(&t).ok());
-        let (mut same, mut other) = (0, vec![]);
-        for entry in std::fs::read_dir(at("OPAM_SWITCH").join(".opam-switch/packages")).unwrap().flatten() {
-            let title = entry.file_name().into_string().unwrap();
-            let Some((name, _)) = title.split_once('.') else { continue };
-            let published: Vec<File> =
-                ["ox", "default"].iter().filter_map(|r| read(at("OPAM_REPO").join(r).join("packages").join(name).join(&title))).collect();
-            let Some(has) = read(entry.path()).filter(|_| !published.is_empty()) else { continue };
-            if published.iter().any(|p| p.runs() == has.runs()) { same += 1 } else { other.push(title) }
+    fn opams_own_form_of_a_file_says_the_same() {
+        let (mut same, mut other) = (0, BTreeMap::<String, Vec<String>>::new());
+        for entry in std::fs::read_dir(std::env::var("OPAM_FORMS").unwrap()).unwrap().flatten() {
+            let normal = entry.path();
+            let Some(title) = normal.to_str().unwrap().strip_suffix(".normal") else { continue };
+            let read = |path: &std::path::Path| File::parse(&std::fs::read_to_string(path).unwrap());
+            let (Ok(one), Ok(two)) = (read(title.as_ref()), read(&normal)) else { continue };
+            match one.differs(&two) {
+                None => same += 1,
+                Some(field) => other.entry(field).or_default().push(title.into()),
+            }
         }
-        println!("{same} run the same, {} don't: {other:?}", other.len());
-        assert!(same > 10);
+        println!("{same} say the same, and these don't: {other:#?}");
+        assert!(same > 10 && other.is_empty());
+    }
+
+    #[test]
+    fn what_a_report_takes_from_a_file() {
+        let more = "license: [\"MIT\" \"ISC\"]\nhomepage: \"http://example.com\"\ndev-repo: \"git+https://example.com/a.git#main\"\n";
+        let about = File::parse(&format!("{PLAIN}\n{more}")).unwrap().about().unwrap();
+        assert_eq!(
+            (&about["license"], &about["repository"], &about["commands"]),
+            (&json!("MIT AND ISC"), &json!("https://example.com/a"), &json!(false))
+        );
+        assert_eq!(about["description"], "A \"small\" one");
+        assert_eq!(about["sources"][0], json!({"name": null, "src": "https://example.com/a.tar.gz", "checksums": ["md5=00", "sha256=11"]}));
+        assert!(File::parse(PLAIN).unwrap().about().unwrap()["repository"].is_null());
     }
 
     /// Every file in a copy of opam's repository: OPAM_REPO=~/.opam/repo/default

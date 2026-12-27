@@ -25,9 +25,11 @@ use std::path::{Path, PathBuf};
 const FORMAT: &str = "voxie-1";
 pub const NEW: &str = "opam/new";
 pub const CHANGED: &str = "opam/vox";
-/// What opam wants to find in a repository.
-const REPO: &[u8] = b"opam-version: \"2.0\"\n";
-const MOST_BYTES: usize = 32 << 20;
+/// How opam calls the two.
+pub const NAMES: [(&str, &str); 2] = [("den", NEW), ("den-vox", CHANGED)];
+/// What opam wants to find in a repository. It can also send opam to other addresses, and ours doesn't.
+pub const REPO: &[u8] = b"opam-version: \"2.0\"\n";
+const MOST_BYTES: u64 = 32 << 20;
 
 pub struct Vox;
 pub type Index = shelf::Index<Release>;
@@ -118,6 +120,10 @@ impl shelf::Release for Release {
 
     fn yanked_mut(&mut self) -> &mut Option<String> {
         &mut self.yanked
+    }
+
+    fn is_named_elsewhere(&self) -> bool {
+        self.kind != Kind::New
     }
 }
 
@@ -211,11 +217,36 @@ fn part_path(sha256: &str, name: &str) -> String {
     format!("vox/parts/{sha256}/{name}")
 }
 
+/// Where opam finds a package in its repository.
+fn opam_path(name: &str, version: &Version) -> String {
+    format!("packages/{name}/{name}.{version}/opam")
+}
+
+/// Which of the two repositories a release is in.
+fn place(kind: Kind) -> &'static str {
+    if kind == Kind::Changed { CHANGED } else { NEW }
+}
+
+/// A sign that a terminal acts on, or that would break a line in two, anywhere in what somebody else wrote.
+fn has_odd_signs(value: &serde_json::Value) -> bool {
+    let odd = |text: &str| text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'));
+    match value {
+        serde_json::Value::String(text) => odd(text),
+        serde_json::Value::Array(all) => all.iter().any(has_odd_signs),
+        serde_json::Value::Object(all) => all.iter().any(|(key, one)| odd(key) || has_odd_signs(one)),
+        _ => false,
+    }
+}
+
 impl shelf::Report for Report {
     type Release = Release;
 
     fn read(bytes: &[u8]) -> Result<Report> {
-        let mut report: Report = serde_json::from_slice(bytes).context("can't read the report about an OCaml package")?;
+        let all: serde_json::Value = serde_json::from_slice(bytes).context("can't read the report about an OCaml package")?;
+        if has_odd_signs(&all) {
+            bail!("the report about an OCaml package has control characters in it");
+        }
+        let mut report: Report = serde_json::from_value(all).context("can't read the report about an OCaml package")?;
         let verdicts = Verdicts::from_value(&report.verdicts).map_err(|why| anyhow!("the verdicts in the report: {why}"))?;
         if verdicts.tool != report.checked.tool {
             bail!("the verdicts are from {}, and the report is about {}", verdicts.tool, report.checked.tool);
@@ -280,23 +311,37 @@ impl shelf::Report for Report {
     }
 
     /// Nobody can say of a changed rule whether it asks for less. So each one that isn't there word for word, with the same
-    /// digest, is here, and each function that was proved and isn't now.
+    /// digest, is here, and all that was proved about a function and isn't now, also if the function went.
     fn lost(&self, last: &Report) -> Vec<String> {
-        let stated = |r: &Report| -> Vec<(String, String, String)> {
-            let mut all = vec![];
+        // How often each is said: a file can have two functions of one name.
+        let stated = |r: &Report| {
+            let mut all: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+            let mut say = |file: &str, function: &str, what: String| *all.entry((file.into(), function.into(), what)).or_default() += 1;
             for f in &r.said {
-                let clauses = f.given.iter().chain(f.asked.iter().map(|a| &a.text)).filter(|text| !is_own(text));
-                all.extend(clauses.map(|text| (f.file.clone(), f.function.clone(), text.clone())));
+                for text in f.given.iter().chain(f.asked.iter().map(|a| &a.text)).filter(|text| !is_own(text)) {
+                    say(&f.file, &f.function, text.clone());
+                }
+                for a in f.asked.iter().filter(|a| a.verdict == Verdict::Proved) {
+                    say(&f.file, &f.function, format!("`{}` was proved", a.text));
+                }
+                if f.verdict == Verdict::Proved {
+                    say(&f.file, &f.function, "it was proved".into());
+                }
+            }
+            for rule in &r.rules {
+                say(&rule.file, &rule.function, format!("a rule with the digest {}", rule.digest));
             }
             all
         };
         let now = stated(self);
-        let gone = stated(last).into_iter().filter(|s| !now.contains(s)).map(|(_, function, text)| format!("{function}: {text}"));
-        let digests = last.rules.iter().filter(|r| self.rules.iter().any(|n| n.function == r.function && n.file == r.file && n.digest != r.digest));
-        let changed = digests.map(|r| format!("{}: a rule means something else now", r.function));
-        let proved = |r: &Report, f: &Function| r.said.iter().any(|x| x.function == f.function && x.file == f.file && x.verdict != Verdict::Proved);
-        let weaker = last.said.iter().filter(|f| f.verdict == Verdict::Proved && proved(self, f)).map(|f| format!("{}: it was proved", f.function));
-        gone.chain(changed).chain(weaker).collect()
+        let was = stated(last);
+        let gone = |what: &(String, String, String)| now.get(what).is_none_or(|m| *m < was[what]);
+        // Of a clause that isn't there any more, nobody has to hear that it was proved too.
+        let said = |what: &&(String, String, String)| {
+            let clause = what.2.strip_prefix('`').and_then(|t| t.strip_suffix("` was proved"));
+            clause.is_none_or(|c| is_own(c) || !gone(&(what.0.clone(), what.1.clone(), c.to_string())))
+        };
+        was.keys().filter(|what| gone(what)).filter(said).map(|(_, function, what)| format!("{function}: {what}")).collect()
     }
 }
 
@@ -327,6 +372,11 @@ impl Report {
         if self.description.trim().is_empty() || self.license.trim().is_empty() || !self.repository.starts_with("https://") {
             bail!("{at} has no description, license or repository");
         }
+        let checked = &self.checked;
+        let short = [&self.description, &self.license, &self.repository, &checked.tool, &checked.version, &checked.compiler];
+        if short.iter().any(|text| text.contains(char::is_control)) {
+            bail!("{at} has more than one line where one belongs");
+        }
         // Whatever stands here is a file that opam reads.
         if self.parts.is_empty() || !self.parts.iter().all(|p| is_file(&p.name) && util::is_sha256(&p.sha256) && is_sha512(&p.sha512)) {
             bail!("{at} doesn't say what opam builds from");
@@ -350,7 +400,6 @@ impl Report {
             (Some(hash), Kind::New | Kind::Changed) if util::is_sha256(hash) && self.parts.len() == 1 => {}
             _ => bail!("the den serves the opam file and one archive of a package that opam doesn't have elsewhere, and nothing for others"),
         }
-        let checked = &self.checked;
         if !checked.compiler.contains("+ox") || checked.int != 63 {
             bail!("{at} isn't about OxCaml with an int of 63 bits, and this shelf has nothing else yet");
         }
@@ -391,6 +440,7 @@ fn check_opam(text: &[u8], release: &Release, name: &str) -> Result<opam::File> 
     let want = opam::Source {
         name: None,
         src: Some(format!("{HOME}/{}", part_path(&part.sha256, &part.name))),
+        mirrors: vec![],
         checksums: vec![format!("sha256={}", part.sha256), format!("sha512={}", part.sha512)],
     };
     if file.sources()? != [want] {
@@ -416,8 +466,7 @@ fn repositories(folder: &Folder) -> Result<Files> {
             let text = util::read(&folder.0.join(part_path(hash, "opam")))?;
             let file = check_opam(&text, release, &name)?;
             let text = if release.yanked.is_some() { file.avoided().into_bytes() } else { text };
-            let place = if release.kind == Kind::Changed { CHANGED } else { NEW };
-            made.entry(place).or_default().insert(format!("packages/{name}/{name}.{}/opam", release.version), text);
+            made.entry(place(release.kind)).or_default().insert(opam_path(&name, &release.version), text);
         }
     }
     for (place, mut files) in made {
@@ -453,54 +502,67 @@ impl Language for Vox {
     }
 
     fn store(folder: &Folder, from: &Path, report: &Report) -> Result<()> {
+        // opam's own repository has the files of all others.
+        let Some(hash) = &report.opam else { return Ok(()) };
         let release = report.release(String::new(), 0);
-        let mut found = vec![];
-        for part in &report.parts {
-            let path = from.join("parts").join(&part.name);
-            if path.exists() {
-                found.push((part_path(&part.sha256, &part.name), util::read(&path)?, part.sha256.as_str()));
-            }
+        let part = release.parts.first().context("no archive")?;
+        let archive = util::read_most(&from.join("parts").join(&part.name), MOST_BYTES).context("the archive has to be in parts/")?;
+        let text = util::read_most(&from.join("opam"), MOST_BYTES)?;
+        if check_opam(&text, &release, &report.name)?.is_plain() == report.commands {
+            bail!("the report and the opam file of {} don't agree on whether it runs other commands than dune's", report.name);
         }
-        if let Some(hash) = &report.opam {
-            let text = util::read(&from.join("opam"))?;
-            if check_opam(&text, &release, &report.name)?.is_plain() == report.commands {
-                bail!("the report and the opam file of {} don't agree on whether it runs other commands than dune's", report.name);
-            }
-            found.push((part_path(hash, "opam"), text, hash));
+        if util::sha256(&text) != *hash {
+            bail!("the opam file isn't what the report is about");
         }
-        if let Some((path, ..)) = found.iter().find(|(_, bytes, hash)| util::sha256(bytes) != *hash || bytes.len() > MOST_BYTES) {
-            bail!("{path} isn't what the report is about, or it is over {} MiB", MOST_BYTES >> 20);
+        if util::sha256(&archive) != part.sha256 || util::sha512(&archive) != part.sha512 {
+            bail!("{} isn't what the report is about", part.name);
         }
-        if report.opam.is_some() && found.len() != 2 {
-            bail!("the archive of {} isn't in parts/", report.name);
-        }
-        for (path, bytes, _) in &found {
-            util::write(&folder.0.join(path), bytes)?;
-        }
-        Ok(())
+        util::write(&folder.0.join(part_path(&part.sha256, &part.name)), &archive)?;
+        util::write(&folder.0.join(part_path(hash, "opam")), &text)
     }
 
     fn check_files(folder: &Folder, index: &Index, reports: &[Report]) -> Result<()> {
         for (release, report) in index.versions.iter().zip(reports) {
+            let Some(hash) = &release.opam else { continue };
             let at = format!("the OCaml package {} {}", index.name, release.version);
             for part in &release.parts {
-                let path = folder.0.join(part_path(&part.sha256, &part.name));
-                if !path.exists() && release.opam.is_none() {
-                    continue;
-                }
-                let bytes = util::read(&path)?;
+                let bytes = util::read(&folder.0.join(part_path(&part.sha256, &part.name)))?;
                 if util::sha256(&bytes) != part.sha256 || util::sha512(&bytes) != part.sha512 {
                     bail!("{} of {at} was changed", part.name);
                 }
             }
-            if let Some(hash) = &release.opam {
-                let text = util::read(&folder.0.join(part_path(hash, "opam")))?;
-                if util::sha256(&text) != *hash {
-                    bail!("the opam file of {at} was changed");
-                }
-                if check_opam(&text, release, &index.name)?.is_plain() == report.commands {
-                    bail!("{at} runs other commands than its report says");
-                }
+            let text = util::read(&folder.0.join(part_path(hash, "opam")))?;
+            if util::sha256(&text) != *hash {
+                bail!("the opam file of {at} was changed");
+            }
+            if check_opam(&text, release, &index.name)?.is_plain() == report.commands {
+                bail!("{at} runs other commands than its report says");
+            }
+        }
+        Ok(())
+    }
+
+    fn check_rest(folder: &Folder) -> Result<()> {
+        let mut known = BTreeSet::new();
+        for name in names::<Vox>(folder)? {
+            for release in &index::<Vox>(folder, &name)?.context("no index")?.versions {
+                let Some(hash) = &release.opam else { continue };
+                known.insert(part_path(hash, "opam"));
+                known.extend(release.parts.iter().map(|p| part_path(&p.sha256, &p.name)));
+            }
+        }
+        let folder = &folder.0;
+        let inside = |at: &str| -> Result<Vec<String>> {
+            let place = folder.join(at);
+            if !place.is_dir() {
+                return Ok(vec![]);
+            }
+            std::fs::read_dir(place)?.map(|entry| Ok(format!("{at}/{}", entry?.file_name().to_string_lossy()))).collect()
+        };
+        for at in inside("vox/parts")? {
+            let files = inside(&at)?;
+            if let Some(odd) = files.iter().find(|f| !known.contains(*f)).or((files.is_empty()).then_some(&at)) {
+                bail!("{odd} doesn't belong there");
             }
         }
         Ok(())
@@ -513,12 +575,70 @@ impl Language for Vox {
 
 /// Take in a package. `repositories` are copies of opam's and OxCaml's, which say whose name it is.
 pub fn take(folder: &Folder, from: &Path, approve: &[String], repositories: &[PathBuf]) -> Result<(String, Release)> {
-    let report: Report = shelf::Report::read(&util::read(&from.join("report.json"))?)?;
+    let report: Report = shelf::Report::read(&util::read_most(&from.join("report.json"), MOST_BYTES)?)?;
     check_name(&report.name, report.kind, repositories)?;
+    if report.kind == Kind::AsPublished {
+        check_published(&report, repositories)?;
+    }
     if report.kind == Kind::Changed && guarded(&report.name, repositories)? {
         bail!("OxCaml's repository has its own changed {}, and a switch takes no other. So the den has no changed copy of it for now.", report.name);
     }
+    if let Some(original) = &report.original
+        && !repositories.iter().any(|r| r.join(opam_path(&report.name, original)).is_file())
+    {
+        bail!("neither opam's nor OxCaml's repository has {} {original}, which this is a copy of", report.name);
+    }
     shelf::take::<Vox>(folder, from, approve)
+}
+
+/// The report is about what opam builds from: its repository names the same archive, patches and other files, in the same order,
+/// and says which commands it runs.
+fn check_published(report: &Report, repositories: &[PathBuf]) -> Result<()> {
+    let at = format!("{} {}", report.name, report.version);
+    let file = |r: &PathBuf| r.join(opam_path(&report.name, &report.version));
+    let Some(place) = repositories.iter().map(file).find(|f| f.is_file()).and_then(|f| f.parent().map(Path::to_path_buf)) else {
+        bail!("neither opam's nor OxCaml's repository has {at}")
+    };
+    let text = String::from_utf8(util::read(&place.join("opam"))?).with_context(|| format!("the opam file of {at} isn't text"))?;
+    let file = opam::File::parse(&text).with_context(|| format!("in the opam file of {at}"))?;
+    let sources = file.sources().with_context(|| format!("in the opam file of {at}"))?;
+    // opam also takes files that lie there and that the opam file doesn't mention.
+    let mut beside = vec!["url".to_string()];
+    if place.join("files").is_dir() {
+        for entry in std::fs::read_dir(place.join("files"))? {
+            beside.push(format!("files/{}", entry?.file_name().to_string_lossy()));
+        }
+    }
+    let named = |path: &str| sources.iter().any(|s| s.src.is_none() && s.name.as_deref() == path.strip_prefix("files/"));
+    if let Some(odd) = beside.iter().find(|path| place.join(path).exists() && !named(path)) {
+        bail!("opam's repository has the file {odd} beside the opam file of {at}, which doesn't name it");
+    }
+    if sources.len() != report.parts.len() {
+        bail!("opam builds {at} from {}, and the report is about {}", count(sources.len(), "file"), count(report.parts.len(), "file"));
+    }
+    for (part, source) in report.parts.iter().zip(&sources) {
+        // A file that is in the repository itself can be read here, whatever it is named by.
+        let own = source.name.as_ref().filter(|n| source.src.is_none() && is_file(n)).map(|n| util::read(&place.join("files").join(n)));
+        let known: Vec<bool> = match own.transpose()? {
+            Some(bytes) => vec![util::sha256(&bytes) == part.sha256],
+            None => {
+                let same = |kind: &str, want: &str| {
+                    source.checksums.iter().filter_map(|c| c.strip_prefix(kind)).map(|h| h.eq_ignore_ascii_case(want)).collect::<Vec<_>>()
+                };
+                [same("sha256=", &part.sha256), same("sha512=", &part.sha512)].concat()
+            }
+        };
+        if known.contains(&false) {
+            bail!("{} of {at} isn't what opam builds from", part.name);
+        }
+        if known.is_empty() {
+            bail!("opam's file names {} of {at} by no hash that tells, so nobody could see that the report is about it", part.name);
+        }
+    }
+    if file.is_plain() == report.commands {
+        bail!("the report and the opam file of {at} don't agree on whether it runs other commands than dune's");
+    }
+    Ok(())
 }
 
 fn is_taken(name: &str, repositories: &[PathBuf]) -> Result<bool> {
@@ -531,8 +651,13 @@ fn is_taken(name: &str, repositories: &[PathBuf]) -> Result<bool> {
 }
 
 fn check_name(name: &str, kind: Kind, repositories: &[PathBuf]) -> Result<()> {
-    if repositories.is_empty() {
-        bail!("rat has to know which names are taken: give a copy of opam's repository, and of OxCaml's, with --repository");
+    // Each has names that the other doesn't, and each has a compiler that tells which one it is.
+    let has = |package: &str, version: &str| {
+        let releases = repositories.iter().filter_map(|r| std::fs::read_dir(r.join("packages").join(package)).ok());
+        releases.flatten().flatten().any(|entry| entry.file_name().to_string_lossy().contains(version))
+    };
+    if !has("ocaml-base-compiler", "") || !has("ocaml-variants", "+ox") {
+        bail!("rat has to know which names are taken: give a copy of opam's repository and one of OxCaml's, each with --repository");
     }
     match (is_taken(name, repositories)?, kind) {
         (true, Kind::New) => bail!("`{name}` is taken: opam's or OxCaml's repository has a package with that name"),
@@ -586,10 +711,34 @@ pub fn latest(client: &mut Client, name: &str, release: &Release) -> Result<Repo
 }
 
 /// The signed `opam` file of a release that the den serves itself.
-pub fn opam_file(client: &Client, release: &Release) -> Result<Option<String>> {
+pub fn opam_file(client: &Client, release: &Release) -> Result<Option<opam::File>> {
     let Some(hash) = &release.opam else { return Ok(None) };
-    let file = client.report(&part_path(hash, "opam"), hash)?;
-    Ok(Some(String::from_utf8(file).context("the den's opam file isn't text")?))
+    let file = String::from_utf8(client.report(&part_path(hash, "opam"), hash)?).context("the den's opam file isn't text")?;
+    Ok(Some(opam::File::parse(&file)?))
+}
+
+/// All that opam should have of one of the den's repositories, by its path there: the file as it was published, and as it is once
+/// the release was taken back, with whether it was.
+pub fn served(client: &mut Client, from: &str) -> Result<BTreeMap<String, (String, String, bool)>> {
+    let mut all = BTreeMap::new();
+    for name in client.root()?.vox.keys().cloned().collect::<Vec<_>>() {
+        for release in shelf::fetch::<Vox>(client, &name)?.context("no index")?.versions.iter().filter(|r| place(r.kind) == from) {
+            if let Some(file) = opam_file(client, release)? {
+                all.insert(opam_path(&name, &release.version), (file.to_string(), file.avoided(), release.yanked.is_some()));
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// `Vox 0.9.0 doesn't accept it any more`, if that is how the last count went.
+pub fn refusal(client: &mut Client, name: &str, version: &Version) -> Result<Option<String>> {
+    let proofs = client.proofs()?;
+    Ok(shelf::refused::<Vox>(&proofs, name, &version.to_string()).map(no_longer))
+}
+
+fn no_longer(count: &Count) -> String {
+    format!("{} doesn't accept it any more: {}", count.compiler, count.why)
 }
 
 /// What Vox said about each function of NAME or NAME@VERSION, and about what.
@@ -623,17 +772,21 @@ pub fn info(client: &mut Client, name: &str, as_json: bool) -> Result<()> {
         println!("  {}  {}  {}{yanked}", r.version, util::date(r.published), r.parts.first().map_or("", |p| &p.sha256));
     }
     println!("\n{} with {}, for {} only: {}", top.version, report.by, report.checked.compiler, report.note());
+    if let Some(no) = refusal(client, name, &top.version)? {
+        println!("  {no}");
+    }
     println!("  Function by function: rat info vox:{name} --functions, or {HOME}/vox/p/{name}.html");
     Ok(())
 }
 
 /// How a project gets it.
 pub fn command(name: &str, release: &Release) -> String {
-    let add = |place: &str| format!("opam repository add den {HOME}/{place}\nopam install {name}.{}", release.version);
+    let install = format!("opam install {name}.{}", release.version);
     match release.kind {
-        Kind::AsPublished => format!("opam install {name}.{}", release.version),
-        Kind::New => add(NEW),
-        Kind::Changed => add(CHANGED),
+        Kind::AsPublished => install,
+        // Behind all others, so that nothing here stands in front of a package of the same version.
+        Kind::New => format!("opam repository add {} {HOME}/{NEW} --rank=-1\n{install}", NAMES[0].0),
+        Kind::Changed => format!("opam repository add {} {HOME}/{CHANGED} --rank=-1\n{install}", NAMES[1].0),
     }
 }
 
@@ -688,6 +841,8 @@ fn package(folder: &Folder, index: &Index, known: &[(Report, &str)], proofs: &Pr
             top.original.as_ref().map_or(String::new(), |v| e(&v.to_string()))
         ),
     };
+    let refused = shelf::refused::<Vox>(proofs, &index.name, &top.version.to_string());
+    let refused = refused.map_or(String::new(), |c| format!("<p class=\"no\">{}</p>\n", e(&no_longer(c))));
     let changes: String = about.changes.iter().map(|c| format!("<li><code>{}</code> {}</li>\n", e(&c.file), e(&c.why))).collect();
     let changes = if changes.is_empty() { changes } else { format!("<h2>What was changed</h2>\n<ul class=\"checks\">\n{changes}</ul>\n") };
     let tested = if about.tests.is_some() { "Its own tests passed." } else { "It has no tests." };
@@ -706,7 +861,7 @@ fn package(folder: &Folder, index: &Index, known: &[(Report, &str)], proofs: &Pr
     let options = if options.is_empty() { String::new() } else { format!(" and {}", options.join(" ")) };
     let source = e(&top.repository);
     let mut body = format!(
-        "<h1>{}</h1>\n<p class=\"lead\">{}</p>\n<pre>{}</pre>\n<p>{kind}</p>\n<dl><dt>Verdicts</dt><dd>{}. The verdicts hold for {} with an <code>int</code> of {} bits, and for no other compiler.</dd><dt>Tested</dt><dd>{tested}</dd>{foreign}<dt>Trusted</dt><dd>That {} reads the program as the compiler does, the compiler, and that there is enough memory.</dd><dt>Source</dt><dd><a rel=\"nofollow\" href=\"{source}\">{source}</a>, {}</dd><dt>Checked</dt><dd>With {}{options}. The {word} {kernels} accepted the proofs.{with} <a href=\"/{}\">The full report</a></dd></dl>\n{changes}{}<h2>Releases</h2>\n<ul class=\"releases\">\n",
+        "<h1>{}</h1>\n<p class=\"lead\">{}</p>\n<pre>{}</pre>\n<p>{kind}</p>\n{refused}<dl><dt>Verdicts</dt><dd>{}. The verdicts hold for {} with an <code>int</code> of {} bits, and for no other compiler.</dd><dt>Tested</dt><dd>{tested}</dd>{foreign}<dt>Trusted</dt><dd>That {} reads the program as the compiler does, the compiler, and that there is enough memory.</dd><dt>Source</dt><dd><a rel=\"nofollow\" href=\"{source}\">{source}</a>, {}</dd><dt>Checked</dt><dd>With {}{options}. The {word} {kernels} accepted the proofs.{with} <a href=\"/{}\">The full report</a></dd></dl>\n{changes}{}<h2>Releases</h2>\n<ul class=\"releases\">\n",
         e(&index.name),
         e(&top.description),
         e(&command(&index.name, top)),
@@ -759,7 +914,11 @@ pub fn pages(folder: &Folder, proofs: &Proofs, view: View) -> Result<usize> {
         let at = index.versions.iter().rposition(|r| r.yanked.is_none()).unwrap_or(index.versions.len() - 1);
         let top = &index.versions[at];
         let link = format!("/vox/p/{name}.html");
-        list += &site::row(&link, &site::mark("vox", 44), &name, &top.version.to_string(), &top.description, &known[at].0.note());
+        let note = match shelf::refused::<Vox>(proofs, &name, &top.version.to_string()) {
+            Some(count) => format!("not accepted by {}", e(&count.compiler)),
+            None => known[at].0.note(),
+        };
+        list += &site::row(&link, &site::mark("vox", 44), &name, &top.version.to_string(), &top.description, &note);
         let html = site::page(view, &format!("{name}, a voxie · den.rattle.fast"), &top.description, &package(folder, &index, &known, proofs)?);
         util::write(&folder.0.join(&link[1..]), html.as_bytes())?;
         many += 1;

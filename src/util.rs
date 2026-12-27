@@ -109,6 +109,17 @@ pub fn read(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).with_context(|| format!("can't read {}", path.display()))
 }
 
+/// The same for a file from somebody else, which can be of any size.
+pub fn read_most(path: &Path, most: u64) -> Result<Vec<u8>> {
+    let mut bytes = vec![];
+    let file = std::fs::File::open(path).with_context(|| format!("can't read {}", path.display()))?;
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, most + 1), &mut bytes).with_context(|| format!("can't read {}", path.display()))?;
+    if bytes.len() as u64 > most {
+        bail!("{} is over {} KiB", path.display(), most >> 10);
+    }
+    Ok(bytes)
+}
+
 /// Write through a temporary file, so that a reader never sees half of it.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));

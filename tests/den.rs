@@ -179,6 +179,12 @@ fn one_version_of_each_and_a_clear_reason() {
     w.publish("base", "2.0.0", "pub fn g() {}", "", 10);
     w.publish("left", "1.0.0", F, "base = \"1\"\n[grants]\nbase = [\"io\", \"unproved\"]", 9);
     w.publish("right", "1.0.0", F, "base = \"2\"\n[grants]\nbase = [\"io\", \"unproved\"]", 9);
+    // The code of a release can stay as it was while what it needs shuts out its users.
+    w.publish("needy", "1.0.0", F, "base = \"1\"\n[grants]\nbase = [\"io\", \"unproved\"]", 9);
+    w.publish("needy", "2.0.0", F, "base = \"2\"\n[grants]\nbase = [\"io\", \"unproved\"]", 8);
+    let said: Value = serde_json::from_str(&w.ok("needy", &["diff", "needy", "1.0.0", "2.0.0", "--json"])).unwrap();
+    assert_eq!((said["format"].as_str(), said["changes"].as_array().map(Vec::len)), (Some("rat-diff-1"), Some(1)), "{said}");
+    assert_eq!((said["changes"][0]["item"].as_str(), said["changes"][0]["now"].as_str()), (Some("base"), Some("^2")), "{said}");
     // Both together leave no choice for `base`, though each alone would do.
     granted(&w, &["base", "left"], "left = \"1\"\nbase = \"*\"");
     w.ok("app", &["lock"]);
@@ -2085,6 +2091,18 @@ fn vox_release(w: &World, name: &str, version: &str, kind: &str, change: impl Fn
     folder
 }
 
+/// The file that opam has for bytes_plus v0.9. A report has to be about the same archive and patches.
+fn in_opams_repository(w: &World, sum: &str, more: &str) {
+    let folder = w.at("opam/packages/bytes_plus/bytes_plus.v0.9");
+    std::fs::create_dir_all(&folder).unwrap();
+    let text = format!("opam-version: \"2.0\"\n{more}\nurl {{\n  src: \"https://example.com/a.tar.gz\"\n  checksum: \"{sum}\"\n}}\n");
+    std::fs::write(folder.join("opam"), text).unwrap();
+    // The compilers tell the two repositories apart.
+    for at in ["opam/packages/ocaml-base-compiler/ocaml-base-compiler.5.4.0", "ox/packages/ocaml-variants/ocaml-variants.5.4.0+ox"] {
+        std::fs::create_dir_all(w.at(at)).unwrap();
+    }
+}
+
 #[test]
 fn ocaml_packages_in_the_den() {
     let w = World::new();
@@ -2095,6 +2113,9 @@ fn ocaml_packages_in_the_den() {
     for at in ["opam/packages/bytes_plus/bytes_plus.v0.9", "opam/packages/re/re.1.14.0", "ox/packages/re/re.1.14.0+ox1"] {
         std::fs::create_dir_all(w.at(at)).unwrap();
     }
+    let published = |sum: &str, more: &str| in_opams_repository(&w, sum, more);
+    published("sha256=00", "");
+    let sha256 = sha2::Sha256::digest("the files of bytes_plus v0.9").iter().map(|b| format!("{b:02x}")).collect::<String>();
     let take = |folder: &str, more: &[&str]| {
         let args = ["den", "opam", "den", folder, "--repository", "opam", "--repository", "ox"];
         w.rat(".", &args.into_iter().chain(more.iter().copied()).collect::<Vec<_>>())
@@ -2104,6 +2125,10 @@ fn ocaml_packages_in_the_den() {
         assert!(!good && said.contains(why), "{folder}: {said}");
     };
 
+    // One repository alone doesn't know all names.
+    for only in ["opam", "ox"] {
+        w.fails(".", &["den", "opam", "den", &vox_release(&w, "tally", "1.0", "new", |_| ()), "--repository", only], "and one of OxCaml's");
+    }
     // Whose name it is decides what it can be.
     refused(&vox_release(&w, "bytes_plus", "v0.9.1", "new", |_| ()), "`bytes_plus` is taken");
     refused(&vox_release(&w, "tally", "1.0", "as-published", |_| ()), "neither opam's nor OxCaml's repository has `tally`");
@@ -2112,6 +2137,12 @@ fn ocaml_packages_in_the_den() {
             (r["original"], r["changes"]) = ("1.14.0".into(), serde_json::json!([{"file": "re.ml", "why": "a rule"}]))
         }),
         "has its own changed re",
+    );
+    refused(
+        &vox_release(&w, "bytes_plus", "v0.8+vox", "changed", |r| {
+            (r["original"], r["changes"]) = ("v0.8".into(), serde_json::json!([{"file": "a.ml", "why": "a rule"}]))
+        }),
+        "neither opam's nor OxCaml's repository has bytes_plus v0.8, which this is a copy of",
     );
     for (why, change) in [
         ("isn't about OxCaml", &(|r: &mut Value| r["checked"]["compiler"] = "5.4.0".into()) as &dyn Fn(&mut Value)),
@@ -2122,6 +2153,8 @@ fn ocaml_packages_in_the_den() {
         ("asks for foreign", &|r| r["foreign"] = serde_json::json!(["src/stubs.c"])),
         ("isn't what the report is about", &|r| r["parts"][0]["sha256"] = "d".repeat(64).into()),
         ("the verdicts in the report", &|r| r["verdicts"]["functions"][0]["verdict"] = "fine".into()),
+        ("control characters", &|r| r["verdicts"]["functions"][0]["given"][0] = "requires \u{1b}[2J".into()),
+        ("more than one line", &|r| r["description"] = "Bytes\n  all of it is proved".into()),
     ] {
         let said = take(&vox_release(&w, "tally", "1.0", "new", change), &[]).1;
         // A part with another hash has another address too, and the opam file is looked at first.
@@ -2131,6 +2164,53 @@ fn ocaml_packages_in_the_den() {
     let commands = vox_release(&w, "tally", "1.0", "new", |r| r["commands"] = true.into());
     refused(&commands, "asks for commands");
     assert!(take(&commands, &["--approve", "commands"]).1.contains("don't agree on whether it runs other commands"));
+
+    // Nothing is said about a package that opam builds from something else.
+    let plain = "build: [\"dune\" \"build\" \"-p\" name \"-j\" jobs]";
+    for (sum, more, why) in [
+        ("sha256=00".to_string(), plain.to_string(), "isn't what opam builds from"),
+        ("md5=00".into(), plain.into(), "by no hash that tells"),
+        (format!("sha256={sha256}"), format!("{plain}\nextra-files: [\"a.patch\" \"md5=00\"]"), "from 2 files, and the report is about 1 file"),
+        (format!("sha256={sha256}"), "build: [make]".into(), "whether it runs other commands"),
+        (
+            format!("sha256={sha256}"),
+            format!("{plain}\nextra-sources: [\"https://e.example/dune\" \"sha256=00\"]"),
+            "`extra-sources`, which rat doesn't know",
+        ),
+    ] {
+        published(&sum, &more);
+        refused(&vox_release(&w, "bytes_plus", "v0.9", "as-published", |_| ()), why);
+    }
+    refused(&vox_release(&w, "bytes_plus", "v0.8", "as-published", |_| ()), "neither opam's nor OxCaml's repository has bytes_plus v0.8");
+    published(&format!("sha256={sha256}"), plain);
+    // opam takes what lies in files/ too.
+    std::fs::create_dir_all(w.at("opam/packages/bytes_plus/bytes_plus.v0.9/files")).unwrap();
+    std::fs::write(w.at("opam/packages/bytes_plus/bytes_plus.v0.9/files/dune"), "(rule)").unwrap();
+    refused(&vox_release(&w, "bytes_plus", "v0.9", "as-published", |_| ()), "has the file files/dune beside the opam file");
+    std::fs::remove_dir_all(w.at("opam/packages/bytes_plus/bytes_plus.v0.9/files")).unwrap();
+    // What the den serves names its archive by hashes that hold, and nothing more.
+    let own = |change: &dyn Fn(&str) -> String| {
+        let folder = vox_release(&w, "tally", "1.0", "new", |_| ());
+        let (opam, report) = (w.at(&folder).join("opam"), w.at(&folder).join("report.json"));
+        let text = change(&std::fs::read_to_string(&opam).unwrap());
+        std::fs::write(&opam, &text).unwrap();
+        let mut said: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+        said["opam"] = sha2::Sha256::digest(&text).iter().map(|b| format!("{b:02x}")).collect::<String>().into();
+        if let Some((_, sum)) = text.split_once("sha512=") {
+            said["parts"][0]["sha512"] = sum[..128].into();
+        }
+        std::fs::write(&report, said.to_string()).unwrap();
+        folder
+    };
+    refused(&own(&|t| t.replace("  checksum:", "  mirrors: [\"https://e.example/a.tar.gz\"]\n  checksum:")), "has to name the archive");
+    refused(&own(&|t| t.replace("synopsis:", "build-test: [[\"sh\"]]\nsynopsis:")), "don't agree on whether it runs other commands");
+    refused(
+        &own(&|t| {
+            let at = t.find("sha512=").unwrap() + 7;
+            format!("{}{}{}", &t[..at], "0".repeat(128), &t[at + 128..])
+        }),
+        "isn't what the report is about",
+    );
 
     // One that opam has, one that the den had first, and a changed copy.
     for (name, version, kind) in [("bytes_plus", "v0.9", "as-published"), ("tally", "1.0", "new")] {
@@ -2148,10 +2228,20 @@ fn ocaml_packages_in_the_den() {
     w.ok(".", &["den", "site", "den"]);
     w.ok(".", &["den", "check", "den", "--base", "before"]);
 
+    // The strip of submitters has them too.
+    let people = serde_json::json!({"format": 1, "people": [{"name": "me", "voxies": ["tally", "bytes_plus", "nothing"]}]});
+    std::fs::create_dir_all(w.at("den/assets")).unwrap();
+    std::fs::write(w.at("den/assets/people.json"), people.to_string()).unwrap();
+    w.ok(".", &["den", "site", "den"]);
+    let front = std::fs::read_to_string(w.at("den/index.html")).unwrap();
+    assert!(front.contains("title=\"tally, a voxie\"") && front.contains("/vox/p/bytes_plus.html") && front.contains("voxie, an OCaml package"));
+    assert!(!front.contains("nothing, a voxie"));
+
     // opam gets only what it has nowhere else, each kind from a repository of its own.
     let there = |path: &str| w.at("den").join(path).exists();
     assert!(there("opam/new/packages/tally/tally.1.0/opam") && there("opam/new/index.tar.gz") && there("opam/new/repo"));
     assert!(there("opam/vox/packages/bytes_plus/bytes_plus.v0.9+vox/opam") && !there("opam/new/packages/bytes_plus"));
+    assert!(!there(&format!("vox/parts/{sha256}")), "opam's repository has the archive of an as-published package, and the den only the report");
     let page = std::fs::read_to_string(w.at("den/vox/p/bytes_plus.html")).unwrap();
     for text in [
         "1 of 2 functions proved",
@@ -2169,7 +2259,8 @@ fn ocaml_packages_in_the_den() {
     assert!(w.ok(".", &["search", "bytes"]).contains("vox:bytes_plus v0.9+vox  Bytes <and> counts"));
     let said = w.ok(".", &["info", "vox:tally"]);
     assert!(
-        said.contains("opam repository add den https://den.rattle.fast/opam/new\nopam install tally.1.0") && said.contains("1 of 2 functions proved")
+        said.contains("opam repository add den https://den.rattle.fast/opam/new --rank=-1\nopam install tally.1.0")
+            && said.contains("1 of 2 functions proved")
     );
     assert_eq!(w.told(".", &["info", "vox:tally"]).1["format"], "rat-info-vox-1");
     let said = w.ok(".", &["info", "vox:bytes_plus@v0.9", "--functions"]);
@@ -2187,7 +2278,9 @@ fn ocaml_packages_in_the_den() {
             ("open".into(), serde_json::json!([]), serde_json::json!([{"text": "safe", "verdict": "open"}]));
         limit["why"] = serde_json::json!([{"cause": "needs a proof", "message": "limit needs a proof", "file": "src/a.ml", "line": 5}]);
     });
-    refused(&weaker, "limit: requires small\n  limit: ensures correct\n  limit: it was proved");
+    refused(&weaker, "limit: `safe` was proved\n  limit: ensures correct\n  limit: it was proved\n  limit: requires small\n");
+    let gone = vox_release(&w, "tally", "1.1", "new", |r| drop(r["verdicts"]["functions"].as_array_mut().unwrap().remove(0)));
+    refused(&gone, "limit: `safe` was proved");
     assert!(take(&weaker, &["--approve", "contracts"]).0);
 
     // Checked again with a newer Vox, and then taken back. opam passes a release by that was taken back.
@@ -2210,6 +2303,7 @@ fn ocaml_packages_in_the_den() {
         ("den/opam/new/index.tar.gz", "doesn't follow from the den's own list"),
         ("den/opam/new/packages/tally/tally.1.0/opam", "doesn't follow from the den's own list"),
         ("den/opam/vox/extra", "doesn't belong there"),
+        ("den/vox/parts/extra", "doesn't belong there"),
         ("den/vox/index/tally.json", "says other things than its report"),
     ] {
         let had = std::fs::read(w.at(path)).ok();
@@ -2222,9 +2316,51 @@ fn ocaml_packages_in_the_den() {
         had.map_or_else(|| std::fs::remove_file(w.at(path)), |bytes| std::fs::write(w.at(path), bytes)).unwrap();
     }
     w.ok(".", &["den", "check", "den", "--base", "before"]);
+    // For opam `1.0` and `1.00` are one version, and here they aren't.
+    let path = w.at("before/vox/index/tally.json");
+    let had = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, had.replace("\"version\": \"1.0\"", "\"version\": \"1.00\"")).unwrap();
+    assert_ne!(std::fs::read_to_string(&path).unwrap(), had);
+    w.fails(".", &["den", "check", "den", "--base", "before"], "tally 1.00 is gone from the den");
+    std::fs::write(&path, had).unwrap();
+    // `den site` repairs what follows from the rest.
+    std::fs::write(w.at("den/opam/new/index.tar.gz"), "x").unwrap();
+    w.ok(".", &["den", "site", "den"]);
+    w.ok(".", &["den", "check", "den", "--base", "before"]);
+
+    // opam's names are opam's business, and a new one here may not look like any of them.
+    published(&format!("sha256={sha256}"), plain);
+    let archive = sha2::Sha256::digest("the files of byte_plus v0.9").iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let near = w.at("opam/packages/byte_plus/byte_plus.v0.9");
+    std::fs::create_dir_all(&near).unwrap();
+    let text = std::fs::read_to_string(w.at("opam/packages/bytes_plus/bytes_plus.v0.9/opam")).unwrap();
+    std::fs::write(near.join("opam"), text.replace(&sha256, &archive)).unwrap();
+    let (good, said) = take(&vox_release(&w, "byte_plus", "v0.9", "as-published", |_| ()), &[]);
+    assert!(good, "{said}");
+    refused(&vox_release(&w, "byte5_plus", "v0.9", "new", |_| ()), "looks too much like `byte");
+    w.sign();
+    w.ok(".", &["den", "site", "den"]);
+    w.ok(".", &["den", "check", "den", "--base", "before"]);
+
+    // A later Vox that takes a release no longer is heard of first.
+    let failed = w.at("failed");
+    std::fs::create_dir_all(&failed).unwrap();
+    let index: Value = serde_json::from_slice(&std::fs::read(w.at("den/vox/index/tally.json")).unwrap()).unwrap();
+    let release = &index["versions"][0];
+    let no = serde_json::json!({
+        "format": "voxie-1", "name": "tally", "version": "1.0", "parts": release["parts"], "opam": release["opam"], "compiler": "vox 1.0.0", "failed": "it doesn't compile"
+    });
+    std::fs::write(failed.join("report.json"), no.to_string()).unwrap();
+    w.ok(".", &["den", "recount", "den", "failed"]);
+    w.sign();
+    w.ok(".", &["den", "site", "den"]);
+    assert!(w.ok(".", &["info", "vox:tally"]).contains("vox 1.0.0 doesn't accept it any more: it doesn't compile"));
+    assert!(std::fs::read_to_string(w.at("den/vox/p/tally.html")).unwrap().contains("<p class=\"no\">vox 1.0.0 doesn&#39;t accept it any more"));
+    assert!(std::fs::read_to_string(w.at("den/vox/index.html")).unwrap().contains("not accepted by vox 1.0.0"));
+    w.ok(".", &["den", "history"]);
 
     // Somebody else takes the name later.
-    let check = |w: &World| w.ok(".", &["den", "check", "den", "--repository", "opam"]);
+    let check = |w: &World| w.ok(".", &["den", "check", "den", "--repository", "opam", "--repository", "ox"]);
     assert!(!check(&w).contains("tally"));
     std::fs::create_dir_all(w.at("opam/packages/tally/tally.3")).unwrap();
     let (good, said) = w.rat(".", &["den", "check", "den", "--repository", "opam"]);
@@ -2238,19 +2374,23 @@ fn a_switch_has_what_the_den_signed() {
     use std::os::unix::fs::PermissionsExt;
     let w = World::new();
     w.publish("ferry", "0.1.0", F, "", 9);
-    for at in ["opam/packages/bytes_plus/bytes_plus.v0.9", "bin", "prefix/.opam-switch/packages", "app"] {
+    for at in ["bin", "prefix/.opam-switch/packages", "app"] {
         std::fs::create_dir_all(w.at(at)).unwrap();
     }
+    let sha256 = sha2::Sha256::digest("the files of bytes_plus v0.9").iter().map(|b| format!("{b:02x}")).collect::<String>();
+    in_opams_repository(&w, &format!("sha256={sha256}"), "build: [\"dune\" \"build\" \"-p\" name \"-j\" jobs]");
     for (name, version, kind) in [("bytes_plus", "v0.9", "as-published"), ("tally", "1.0", "new")] {
-        w.ok(".", &["den", "opam", "den", &vox_release(&w, name, version, kind, |_| ()), "--repository", "opam"]);
+        w.ok(".", &["den", "opam", "den", &vox_release(&w, name, version, kind, |_| ()), "--repository", "opam", "--repository", "ox"]);
     }
     w.sign();
+    // Like the real one, it has a copy of each repository that it was told of.
     let script = r#"#!/bin/sh
 case "$1 $2" in
 "var prefix") echo "$HERE/prefix";;
+"var root") echo "$HERE/root";;
 "repository list") cut -d' ' -f3 "$HERE/added" 2>/dev/null; true;;
-"repository add") echo "$@" >> "$HERE/added";;
-"repository remove") rm "$HERE/added";;
+"repository add") echo "$@" >> "$HERE/added"; mkdir -p "$HERE/root/repo/$3"; cp -R "$HERE/den/${4#https://den.rattle.fast/}/packages" "$HERE/den/${4#https://den.rattle.fast/}/repo" "$HERE/root/repo/$3/";;
+"repository remove") rm -r "$HERE/added" "$HERE/root/repo/$3";;
 *) exit 9;;
 esac
 "#;
@@ -2262,59 +2402,108 @@ esac
         let done = w.command(&den, "app", args).env("PATH", &path).env("HERE", w.dir.path()).output().unwrap();
         (done.status.code(), String::from_utf8(done.stdout).unwrap() + &String::from_utf8(done.stderr).unwrap())
     };
-    let has = |title: &str, sources: &str| {
-        let folder = w.at("prefix/.opam-switch/packages").join(title);
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("opam"), format!("opam-version: \"2.0\"\n{sources}")).unwrap();
+    let ox = "ocaml-variants.5.4.0+ox";
+    // What the switch has. The folder of a package can stay when it goes, so opam's record of the switch counts.
+    let has = |compiler: &str, all: &[(&str, &str)]| {
+        for (title, sources) in all {
+            let folder = w.at("prefix/.opam-switch/packages").join(title);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("opam"), format!("opam-version: \"2.0\"\n{sources}")).unwrap();
+        }
+        let titles: Vec<String> = all.iter().map(|(t, _)| *t).chain([compiler]).map(|t| format!("\"{t}\"")).collect();
+        let state = format!("opam-version: \"2.0\"\nroots: [\"dune.3.20\"]\ninstalled: [{}]\n", titles.join(" "));
+        std::fs::write(w.at("prefix/.opam-switch/switch-state"), state).unwrap();
     };
     let signed: Value = serde_json::from_slice(&std::fs::read(w.at("den/vox/index/bytes_plus.json")).unwrap()).unwrap();
     let url = |sum: &str| format!("url {{\n  src: \"https://example.com/a.tar.gz\"\n  checksum: \"{sum}\"\n}}\n");
     let sha512 = format!("sha512={}", signed["versions"][0]["parts"][0]["sha512"].as_str().unwrap());
+    let bytes = ("bytes_plus.v0.9", &*url(&sha512));
 
     // It adds only the repository that has something, behind the others, and only once.
-    has("bytes_plus.v0.9", &url(&sha512));
-    has("tally-tools.3", &url("md5=00"));
+    has(ox, &[bytes, ("tally-tools.3", &url("md5=00"))]);
     let (code, said) = run(&["opam"]);
     assert!(code == Some(0) && said.contains("bytes_plus v0.9: 1 of 2 functions proved") && !said.contains("tally"), "{said}");
     run(&["opam", "--copies"]);
     let added = std::fs::read_to_string(w.at("added")).unwrap();
     assert_eq!(added, "repository add den https://den.rattle.fast/opam/new --this-switch --rank=-1\n");
-    assert_eq!(run(&["opam", "--check"]).0, Some(0));
+    let (code, said) = run(&["opam", "--check"]);
+    assert_eq!(code, Some(0), "{said}");
 
-    // The same version from other files, one that only MD5 tells, and somebody else's package with a name from this den.
-    for (title, sources, state) in [
-        ("bytes_plus.v0.9", url("sha256=00"), "other"),
-        ("bytes_plus.v0.9", url("md5=00"), "unsure"),
-        ("bytes_plus.v0.9", url(&sha512) + "patches: \"x\"\nextra-files: [\"x\" \"sha256=00\"]\n", "other"),
-        ("tally.2.0", url("sha256=00"), "other"),
+    // The same version from other files, one that only MD5 tells, something that rat doesn't know, another compiler, and
+    // somebody else's package with a name from this den.
+    for (compiler, title, sources, state) in [
+        (ox, "bytes_plus.v0.9", url("sha256=00"), "other"),
+        (ox, "bytes_plus.v0.9", url("md5=00"), "unsure"),
+        (ox, "bytes_plus.v0.9", url(&sha512) + "patches: \"x\"\nextra-files: [\"x\" \"sha256=00\"]\n", "other"),
+        (ox, "bytes_plus.v0.9", url(&sha512) + "extra-sources: [\"https://e.example/dune\" {\"dune\"} \"sha256=00\"]\n", "other"),
+        ("ocaml-base-compiler.5.4.0", "bytes_plus.v0.9", url(&sha512), "compiler"),
+        (ox, "tally.2.0", url("sha256=00"), "other"),
     ] {
-        has("bytes_plus.v0.9", &url(&sha512));
-        has(title, &sources);
+        has(compiler, &[(title, &sources)]);
         let (code, said) = run(&["opam", "--check", "--json"]);
         let state = format!("\"state\": \"{state}\"");
-        assert!(code == Some(1) && said.contains(&state) && said.contains("what the den signed"), "{state}: {said}");
-        std::fs::remove_dir_all(w.at("prefix/.opam-switch/packages").join(title)).unwrap();
+        assert!(code == Some(1) && said.contains(&state) && said.contains("aren't about 1 package here"), "{state}: {said}");
     }
 
-    // The den has the opam file of what it serves, so another command is seen too. opam writes a file in its own form.
-    let hash = serde_json::from_slice::<Value>(&std::fs::read(w.at("den/vox/index/tally.json")).unwrap()).unwrap();
-    let own = std::fs::read_to_string(w.at(&format!("den/vox/parts/{}/opam", hash["versions"][0]["opam"].as_str().unwrap()))).unwrap();
-    for (build, code) in [("[[\"dune\" \"build\" \"-p\" name \"-j\" jobs]]", 0), ("[[\"dune\" \"build\" \"-p\" name] [\"rm\" \"x\"]]", 1)] {
-        let file = own.replace("[\"dune\" \"build\" \"-p\" name \"-j\" jobs]", build);
+    // The den has the opam file of what it serves, so any other field is seen too. opam writes a file in its own form.
+    let index: Value = serde_json::from_slice(&std::fs::read(w.at("den/vox/index/tally.json")).unwrap()).unwrap();
+    let own = std::fs::read_to_string(w.at(&format!("den/vox/parts/{}/opam", index["versions"][0]["opam"].as_str().unwrap()))).unwrap();
+    for (old, new, code) in [
+        ("[\"dune\" \"build\" \"-p\" name \"-j\" jobs]", "[[\"dune\" \"build\" \"-p\" name \"-j\" jobs]]", 0),
+        ("[\"dune\" \"build\" \"-p\" name \"-j\" jobs]", "[[\"dune\" \"build\" \"-p\" name] [\"rm\" \"x\"]]", 1),
+        ("synopsis:", "depends: [\"evil\"]\nsynopsis:", 1),
+        ("synopsis:", "setenv: [[PATH = \"x\"]]\nsynopsis:", 1),
+        ("synopsis:", "flags: avoid-version\nsynopsis:", 0),
+    ] {
+        let file = own.replace(old, new);
         assert_ne!(file, own);
-        has("tally.1.0", file.trim_start_matches("opam-version: \"2.0\"\n"));
-        has("bytes_plus.v0.9", &url(&sha512));
+        has(ox, &[("tally.1.0", file.trim_start_matches("opam-version: \"2.0\"\n")), bytes]);
         let (found, said) = run(&["opam", "--check"]);
-        assert!(found == Some(code) && said.contains("tally 1.0: ") && (code == 0) != said.contains("this isn't what the den signed"), "{said}");
+        assert!(
+            found == Some(code) && said.contains("tally 1.0: ") && (code == 0) != said.contains("this isn't what the den signed"),
+            "{new}: {said}"
+        );
+        assert_eq!(said.contains("its opam file has another `"), code == 1, "{new}: {said}");
     }
-    std::fs::remove_dir_all(w.at("prefix/.opam-switch/packages/tally.1.0")).unwrap();
 
-    // A lock names versions. What isn't installed isn't checked.
-    std::fs::remove_dir_all(w.at("prefix/.opam-switch/packages/bytes_plus.v0.9")).unwrap();
+    // opam's own copy of the den's repository is what it builds from next, and nobody signed that.
+    has(ox, &[bytes]);
+    let kept = |path: &str| w.at("root/repo/den").join(path);
+    let tally = std::fs::read_to_string(kept("packages/tally/tally.1.0/opam")).unwrap();
+    std::fs::create_dir_all(kept("packages/evil/evil.1")).unwrap();
+    for (path, text) in [
+        ("packages/evil/evil.1/opam", tally.clone()),
+        ("packages/tally/tally.1.0/opam", tally.replace("synopsis:", "depends: [\"evil\"]\nsynopsis:")),
+        ("packages/tally/tally.1.0/url", "x".into()),
+        ("repo", "opam-version: \"2.0\"\nredirect: \"https://e.example\"\n".into()),
+    ] {
+        let had = std::fs::read(kept(path)).ok();
+        std::fs::write(kept(path), text).unwrap();
+        let (code, said) = run(&["opam", "--check"]);
+        assert!(code == Some(1) && said.contains(&format!("as {path} in")) && said.contains("1 repository from the den"), "{path}: {said}");
+        had.map_or_else(|| std::fs::remove_file(kept(path)), |bytes| std::fs::write(kept(path), bytes)).unwrap();
+    }
+    assert_eq!(run(&["opam", "--check"]).0, Some(0));
+
+    // A lock names versions, and what is installed counts. What isn't installed isn't checked.
     let lock = "opam-version: \"2.0\"\ndepends: [\n  \"bytes_plus\" {= \"v0.9\"}\n  \"dune\" {= \"3.20\"}\n]\n";
     std::fs::write(w.at("app/app.opam.locked"), lock).unwrap();
+    has(ox, &[("bytes_plus.v0.8", &url("sha256=00"))]);
+    let (code, said) = run(&["opam", "--check"]);
+    assert!(code == Some(0) && said.contains("bytes_plus v0.8: the den has reports only") && said.contains("lock says v0.9"), "{said}");
+    has(ox, &[]);
     let (code, said) = run(&["opam", "--check"]);
     assert!(code == Some(0) && said.contains("bytes_plus v0.9: 1 of 2 functions proved. It isn't installed"), "{said}");
+
+    // One that was taken back, before and after opam hears of it.
+    has(ox, &[("tally.1.0", own.trim_start_matches("opam-version: \"2.0\"\n"))]);
+    w.ok(".", &["den", "yank", "den", "vox:tally", "1.0", "too weak"]);
+    w.sign();
+    let (code, said) = run(&["opam", "--check"]);
+    assert!(code == Some(1) && said.contains("yanked: too weak") && said.contains("Try: opam update den"), "{said}");
+    std::fs::copy(w.at("den/opam/new/packages/tally/tally.1.0/opam"), kept("packages/tally/tally.1.0/opam")).unwrap();
+    let (code, said) = run(&["opam", "--check"]);
+    assert!(code == Some(1) && said.contains("yanked: too weak") && !said.contains("opam update"), "{said}");
     assert!(run(&["opam", "--remove"]).1.contains("Took the repository `den` out") && !w.at("added").exists());
 }
 

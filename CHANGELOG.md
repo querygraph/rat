@@ -10,6 +10,8 @@
 - `info rox:NAME --functions` lists what Rox found about each function of a crate: what is proved, what isn't and why. With `--json` it prints `verdicts-1`, the form that `rox verdicts` and `vox verdicts` print too.
 - `prove --json` says where a proof fails: the message, the file, the line and the open goals.
 - `prove`, `test`, `audit` and the checks of `lock`, `bazel` and `cargo` end with 1 for an answer that isn't good, and with 2 if there is no answer, such as when Docker isn't running or time ran out.
+- `diff NAME OLD NEW` says too when the newer release needs another version of a package below, as `diff` alone does.
+- `diff --json` has the new text of each item that changed, with its clauses, so two candidates can be told apart.
 - `audit --json` lists a wrong hash as a row of its own, and goes on to the others.
 - `cargo --dry-run` says what `cargo` would write, and writes nothing.
 - `info blood:NAME` has the numbers of each count.
@@ -21,12 +23,15 @@
 - The page of a Blood package says how many functions Blood’s prover skipped, and then doesn’t say that all checks are proved.
 - `den check` covers all languages at once, so a change in any has to pass the checks of the whole den.
 - A den can hold OCaml packages that Vox checked, for OxCaml. We call them voxies. `den opam DEN FOLDER --repository DIR` takes one in, with Vox's verdict on each function. A package that opam's repository has stays there, and the den keeps only the report about those very files. What a den had first is in a repository for opam, `opam/new`, and changed copies are in another, `opam/vox`, at versions that end with `+vox`. `search`, `info`, `den yank` and `den recount` know them as `vox:NAME`, and versions go by opam's own order.
+- `den opam` refuses a report about a package of opam's repository if that repository names another archive or patch, names one by MD5 only, or runs commands that the report doesn't mention.
+- `den opam-file FILE` prints what a report takes from an `opam` file: license, repository, archives with their hashes, and whether it runs commands besides dune's.
+- The guide has a chapter about crates, Blood packages and OCaml packages.
 - `opam` adds the den's packages to the opam switch in use and says what is proved about those that it has. `opam --check` fails if one isn't what the den signed, which opam doesn't check, and `opam --remove` goes back.
 - `info vox:NAME --functions` lists what Vox found about each function, and with `--json` prints `verdicts-1`.
 - Continuous Proving. `den reprove DEN` proves a den's releases again, from nothing and with the newest versions below them, and puts what comes out in `assets/proofs.json`, which `den.signed` covers. Runs that find the same only count up. `den check` and every client refuse a den whose record lost or changed an entry, and a failure stays on the page. `den record DEN FILE` takes the results of other provers.
 - `audit` says when the den last proved a release again, whether that was with the project's own versions, and if it failed. `info` shows the whole record.
 - A den that proved something again has a part about Continuous Proving on its front page, a page with the whole record, and a list of the crates about which more is known than when they came in. It links to the white paper, and so does the front page for Blood.
-- With an `assets/people.json`, a den's front page has a strip of the latest submitters, each with their newest scutes, roxies and Blood packages.
+- With an `assets/people.json`, a den's front page has a strip of the latest submitters, each with their newest scutes, roxies, Blood packages and voxies.
 - `den index DEN NAME...` lists a den's releases for the Rattle Foundation's `cargo rattle` too, in the format of its package index. `den check` makes every line and archive again from the den's own files, `den sign` passes on what was yanked, and a package's page has the command that adds it.
 
 ## 0.3.0 (2026-12-25)

@@ -327,6 +327,9 @@ impl Client {
         {
             serde_json::from_slice::<Proofs>(&read(was)?)?.kept_by(&serde_json::from_slice(&read(is)?)?)?;
         }
+        for shelf in shelf::ALL {
+            shelf.grew(old, new, &read)?;
+        }
         Ok(())
     }
 

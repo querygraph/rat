@@ -3,6 +3,7 @@ use crate::blood::Blood;
 use crate::den::{self, Folder, Index};
 use crate::rox::Copy;
 use crate::site::{e, mark};
+use crate::vox::Vox;
 use crate::{shelf, util};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -29,6 +30,8 @@ struct Person {
     scutes: Vec<String>,
     #[serde(default)]
     drops: Vec<String>,
+    #[serde(default)]
+    voxies: Vec<String>,
     /// Whoever makes the den's roxies.
     #[serde(default)]
     roxies: bool,
@@ -47,6 +50,7 @@ enum Kind {
     Scute,
     Roxie,
     Drop,
+    Voxie,
 }
 
 impl Kind {
@@ -55,11 +59,12 @@ impl Kind {
             Kind::Scute => ("scute", "/p", "a Rattle package"),
             Kind::Roxie => ("roxie", "/c", "a changed Rust crate"),
             Kind::Drop => ("drop", "/blood/p", "a Blood package"),
+            Kind::Voxie => ("voxie", "/vox/p", "an OCaml package"),
         }
     }
 
     fn icon(self, size: u32) -> String {
-        mark(["scute", "crate", "blood"][self as usize], size)
+        mark(["scute", "crate", "blood", "vox"][self as usize], size)
     }
 }
 
@@ -86,6 +91,11 @@ pub fn strip(folder: &Folder, indexes: &[Index], crates: &BTreeMap<&str, Vec<&Co
         for name in &person.drops {
             if let Some(top) = shelf::index::<Blood>(folder, name)?.as_ref().and_then(shelf::best) {
                 sent.push(Sent { published: top.published, users: 0, name, kind: Kind::Drop });
+            }
+        }
+        for name in &person.voxies {
+            if let Some(top) = shelf::index::<Vox>(folder, name)?.as_ref().and_then(shelf::best) {
+                sent.push(Sent { published: top.published, users: 0, name, kind: Kind::Voxie });
             }
         }
         if person.roxies {

@@ -411,6 +411,8 @@ enum DenCmd {
         #[arg(long, required = true)]
         repository: Vec<PathBuf>,
     },
+    /// Say what an `opam` file has in it that a report needs, for the program that writes the report
+    OpamFile { file: PathBuf },
     /// Put down what the same checks of a Blood or an OCaml package find with a newer compiler or prover: folders with a report.json about a release of the den
     Recount {
         den: PathBuf,
@@ -824,6 +826,10 @@ fn den_command(command: DenCmd) -> Result<()> {
             let (name, release) = vox::take(&den::Folder(den), &checked, &approve, &repository)?;
             println!("Took in the OCaml package {name} {}. Sign the den to say so.", release.version);
         }
+        DenCmd::OpamFile { file } => {
+            let text = String::from_utf8(util::read(&file)?).with_context(|| format!("{} isn't text", file.display()))?;
+            say("opam-file-1", opam::File::parse(&text)?.about()?)?;
+        }
         DenCmd::Recount { den, checked } => {
             for from in &checked {
                 let den = den::Folder(den.clone());
@@ -833,7 +839,13 @@ fn den_command(command: DenCmd) -> Result<()> {
             }
             println!("Sign the den to say so.");
         }
-        DenCmd::Site { den } => println!("Wrote {}", count(site::write(&den::Folder(den))?, "page")),
+        DenCmd::Site { den } => {
+            let den = den::Folder(den);
+            for shelf in shelf::ALL {
+                shelf.derive(&den)?;
+            }
+            println!("Wrote {}", count(site::write(&den)?, "page"));
+        }
         DenCmd::Index { den, names, url, owner } => {
             let made = rattle_index::add(&den::Folder(den), &names, &url, &owner)?;
             for at in &made {
@@ -1715,18 +1727,20 @@ fn list_functions(what: &str, said: &Verdicts, as_json: bool) -> Result<()> {
     let counts = words.iter().map(|w| (said.functions.iter().filter(|f| f.verdict == *w).count(), w.word())).filter(|c| c.0 > 0);
     let counts: Vec<String> = counts.map(|(n, word)| format!("{n} {word}")).collect();
     println!("{what}: {}{}{}", count(said.functions.len(), "function"), if counts.is_empty() { "" } else { ", " }, counts.join(", "));
+    // A tool's words on one line, without anything that a terminal would act on.
+    let line = |text: &str| text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
     for f in &said.functions {
-        println!("  {:<8} {}  {}:{}", f.verdict.word(), f.function, f.file, f.line);
+        println!("  {:<8} {}  {}:{}", f.verdict.word(), line(&f.function), line(&f.file), f.line);
         if f.verdict != Verdict::Proved {
             for each in f.asked.iter().filter(|a| a.verdict != Verdict::Proved) {
-                println!("           {}: {}", each.text, each.verdict.word());
+                println!("           {}: {}", line(&each.text), each.verdict.word());
             }
             if let Some(why) = f.why.first().filter(|w| !f.given.contains(&w.message)) {
-                println!("           {}", why.message.lines().next().unwrap_or_default());
+                println!("           {}", line(why.message.lines().next().unwrap_or_default()));
             }
         }
         for given in &f.given {
-            println!("           given: {given}");
+            println!("           given: {}", line(given));
         }
     }
     Ok(())
@@ -1766,12 +1780,12 @@ fn diff(offline: bool, only: &[String], name: Option<String>, old: Option<Versio
     let (Some(old), Some(new)) = (old, new) else { bail!("give two versions: rat diff {name} OLD NEW") };
     let mut client = some_client(offline, only)?;
     let index = client.index(&name)?.with_context(|| format!("the den has no package `{name}`"))?;
-    let mut apis = vec![];
+    let mut units = vec![];
     for version in [&old, &new] {
         let r = index.versions.iter().find(|r| r.version == *version).with_context(|| format!("the den has no {name} {version}"))?;
-        apis.push(release::unit(client.files(&name, version, &r.sha256)?)?.api()?);
+        units.push(release::unit(client.files(&name, version, &r.sha256)?)?);
     }
-    show(&iface::compare(&apis[0], &apis[1]), as_json)
+    show(&release::compare(&units[0], &units[1])?, as_json)
 }
 
 #[cfg(test)]

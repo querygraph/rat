@@ -855,11 +855,22 @@ pub struct Finding {
     pub change: Change,
     pub item: String,
     pub why: String,
+    /// The item in the newer version, in the author's words and with its clauses. Two versions can differ from a third in the same way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
+}
+
+impl Item {
+    fn text(&self) -> String {
+        let first = if self.shown.signature.is_empty() { &self.header } else { &self.shown.signature };
+        self.shown.clauses.iter().fold(first.clone(), |all, (key, text)| format!("{all} {key} {{ {text} }}"))
+    }
 }
 
 pub fn compare(old: &Api, new: &Api) -> Vec<Finding> {
     let mut found = vec![];
-    let mut say = |change, item: &str, why: String| found.push(Finding { change, item: item.to_string(), why });
+    let mut say =
+        |change, item: &str, why: String| found.push(Finding { change, item: item.to_string(), why, now: new.items.get(item).map(Item::text) });
     for (name, was) in &old.items {
         let Some(is) = new.items.get(name) else {
             say(Change::Breaks, name, format!("the {} is gone", was.kind));
@@ -985,6 +996,19 @@ mod tests {
         ] {
             assert_eq!(change(old, new), want, "\n{old}\n{new}\n{:?}", compare(&api(old), &api(new)));
         }
+    }
+
+    /// Two candidates that differ from the last release in the same way are told apart by what they say now.
+    #[test]
+    fn a_change_says_what_there_is_now() {
+        let was = api("pub fn f(n: u8) -> u8 { n }");
+        let now = |new: &str| compare(&was, &api(new)).into_iter().map(|f| (f.why, f.now)).collect::<Vec<_>>();
+        let (one, two) = (now("ghost { from A use f } pub fn f(n: u8) -> u8 { n }"), now("ghost { from A use f, g } pub fn f(n: u8) -> u8 { n }"));
+        assert!(one.len() == 1 && one[0].0 == two[0].0 && one[0].1 != two[0].1, "{one:?} {two:?}");
+        assert!(two[0].1.as_ref().is_some_and(|t| t.contains("use f") && t.contains('g')), "{two:?}");
+        let clause = now("pub fn f(n: u8) -> u8 requires { n < 9 } { n }");
+        assert_eq!(clause[0].1.as_deref(), Some("fn f(n: u8) -> u8 requires { n < 9 }"));
+        assert_eq!(now("")[0].1, None);
     }
 
     /// rustc finds the same files.

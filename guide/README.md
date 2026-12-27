@@ -13,6 +13,7 @@ This guide is for somebody who can read a little Rust. You need no Rattle and no
 7. [Workspaces, Bazel and CI](7-bazel-and-ci.md)
 8. [Your own den](8-your-own-den.md)
 9. [A real example: zlib](9-zlib.md)
+10. [More than Rattle](10-other-languages.md)
 
 A line that starts with `$` is a command to type, and what follows is what it printed. We ran these with rat 0.2.0 on an Intel Mac, on 23 December 2026. Your times, keys and dates will differ, and the den will have grown. The parts of chapter 7 about Bazel and CI are for Linux, and rat's own tests run Bazel there.
 

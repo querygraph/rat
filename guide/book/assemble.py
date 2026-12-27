@@ -3,8 +3,8 @@
 import pathlib, re
 
 HERE = pathlib.Path(__file__).resolve().parent
-chapters = sorted(HERE.parent.glob("[1-9]-*.md"))
-assert len(chapters) == 9
+chapters = sorted(HERE.parent.glob("[0-9]*-*.md"), key=lambda c: int(c.name.split("-")[0]))
+assert len(chapters) == 10
 
 
 def anchor(title):
@@ -18,7 +18,7 @@ places = {c.name: anchor(t.splitlines()[0][2:]) for c, t in zip(chapters, texts[
 out = []
 for text in texts:
     text = re.sub(r"\n+Next: \[.*\n*$", "\n", text)
-    text = re.sub(r"\]\((\d-[\w-]+\.md)\)", lambda m: f"](#{places[m[1]]})", text)
+    text = re.sub(r"\]\((\d+-[\w-]+\.md)\)", lambda m: f"](#{places[m[1]]})", text)
     # The name of a file goes above it, since a reader would never see it in the fence.
     text = re.sub(r"^```(\w+) (\S+)$", r"**`\2`**\n\n```\1", text, flags=re.M)
     out.append(text.strip())

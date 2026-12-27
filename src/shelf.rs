@@ -26,6 +26,9 @@ use std::fmt::Display;
 use std::marker::PhantomData;
 use std::path::Path;
 
+/// A report is text, and rat reads the whole of it.
+const MOST_BYTES: u64 = 16 << 20;
+
 /// What den.json lists of a shelf. A version is text here, since not every language orders its versions as Rattle does.
 pub type Listed = BTreeMap<String, Summary<String>>;
 
@@ -65,6 +68,10 @@ pub trait Language: Sized + 'static {
     fn derived(_: &Folder) -> Result<Files> {
         Ok(Files::new())
     }
+    /// No file lies on the shelf that belongs to no release.
+    fn check_rest(_: &Folder) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub trait Release: Clone + PartialEq + Serialize + DeserializeOwned {
@@ -79,6 +86,10 @@ pub trait Release: Clone + PartialEq + Serialize + DeserializeOwned {
     fn report(&self) -> &str;
     fn yanked(&self) -> &Option<String>;
     fn yanked_mut(&mut self) -> &mut Option<String>;
+    /// Whether the package has its name from somewhere else, where others look after which names are too much alike.
+    fn is_named_elsewhere(&self) -> bool {
+        false
+    }
 }
 
 /// What the checks found.
@@ -123,7 +134,11 @@ pub fn index<L: Language>(folder: &Folder, name: &str) -> Result<Option<Index<L:
     if !L::is_name(name) || !path.exists() {
         return Ok(None);
     }
-    Ok(Some(serde_json::from_slice(&util::read(&path)?).with_context(|| format!("can't read {}", path.display()))?))
+    let index: Index<L::Release> = serde_json::from_slice(&util::read(&path)?).with_context(|| format!("can't read {}", path.display()))?;
+    if index.name != name || index.versions.is_empty() {
+        bail!("{} isn't about `{name}`", path.display());
+    }
+    Ok(Some(index))
 }
 
 pub fn names<L: Language>(folder: &Folder) -> Result<Vec<String>> {
@@ -163,13 +178,20 @@ pub fn newest<'a, L: Language>(folder: &Folder, proofs: &'a Proofs, name: &str, 
     Ok((read_report::<L>(folder, hash)?, hash))
 }
 
+/// The last count of a release, if that compiler doesn't accept it any more.
+pub fn refused<'a, L: Language>(proofs: &'a Proofs, name: &str, version: &str) -> Option<&'a Count> {
+    proofs.counted(&L::in_counts(name), version).next_back().filter(|c| c.report.is_none())
+}
+
 /// Take in a release that was checked: `from` has report.json and the files. `approve` has what a person said yes to.
 pub fn take<L: Language>(folder: &Folder, from: &Path, approve: &[String]) -> Result<(String, L::Release)> {
-    let bytes = util::read(&from.join("report.json"))?;
+    let bytes = util::read_most(&from.join("report.json"), MOST_BYTES)?;
     let new = L::Report::read(&bytes)?;
     let (name, hash) = (new.name().to_string(), util::sha256(&bytes));
     let release = new.release(hash.clone(), util::now());
-    if let Some(near) = names::<L>(folder)?.iter().find(|other| **other != name && lookalike(&name, other)) {
+    if !release.is_named_elsewhere()
+        && let Some(near) = names::<L>(folder)?.iter().find(|other| **other != name && lookalike(&name, other))
+    {
         bail!("`{name}` looks too much like `{near}`, which the den has");
     }
     let mut index = index::<L>(folder, &name)?.unwrap_or_else(|| Index { name: name.clone(), versions: vec![] });
@@ -200,6 +222,10 @@ pub fn take<L: Language>(folder: &Folder, from: &Path, approve: &[String]) -> Re
 
 fn save<L: Language>(folder: &Folder, index: &Index<L::Release>) -> Result<()> {
     util::write(&folder.0.join(index_path::<L>(&index.name)), &pretty(index)?)?;
+    derive::<L>(folder)
+}
+
+fn derive<L: Language>(folder: &Folder) -> Result<()> {
     for (path, bytes) in L::derived(folder)? {
         util::write(&folder.0.join(path), &bytes)?;
     }
@@ -230,7 +256,7 @@ fn check_derived<L: Language>(folder: &Folder) -> Result<()> {
 
 /// Put down what the same checks find with another compiler: `from` has their report.json, about a release that the den has.
 pub fn recount<L: Language>(folder: &Folder, from: &Path) -> Result<(String, Count)> {
-    let bytes = util::read(&from.join("report.json"))?;
+    let bytes = util::read_most(&from.join("report.json"), MOST_BYTES)?;
     let at = util::now();
     let count =
         |version: String, compiler: &str, report, why| Count { version, compiler: compiler.into(), report, why, first: at, last: at, runs: 1 };
@@ -260,7 +286,8 @@ pub fn recount<L: Language>(folder: &Folder, from: &Path) -> Result<(String, Cou
 /// The later index has every release of the older one, and none changed.
 pub fn only_grew<R: Release>(old: &Index<R>, new: &Index<R>) -> Result<()> {
     for was in &old.versions {
-        let Some(is) = new.versions.iter().find(|r| r.version() == was.version()) else {
+        // To the letter: opam takes `1.0` and `1.00` for the same, and they have other addresses.
+        let Some(is) = find(new, &was.version().to_string()) else {
             bail!("{} {} is gone from the den, and a den never forgets a release", old.name, was.version());
         };
         if !same(was, is) {
@@ -270,11 +297,11 @@ pub fn only_grew<R: Release>(old: &Index<R>, new: &Index<R>) -> Result<()> {
     Ok(())
 }
 
-/// The same release, whether it was taken back or not.
+/// The same release to the letter, whether it was taken back or not.
 fn same<R: Release>(one: &R, other: &R) -> bool {
     let mut other = other.clone();
     *other.yanked_mut() = one.yanked().clone();
-    *one == other
+    matches!((serde_json::to_value(one), serde_json::to_value(other)), (Ok(one), Ok(other)) if one == other)
 }
 
 /// A shelf, whatever its language.
@@ -298,6 +325,10 @@ pub trait Shelf: Sync {
     /// A count in the record is about a release that the den has, and its report about the same files.
     fn check_count(&self, folder: &Folder, name: &str, count: &Count) -> Result<()>;
     fn yank(&self, folder: &Folder, name: &str, version: &str, why: String) -> Result<()>;
+    /// Write the files again that follow from the rest of the shelf.
+    fn derive(&self, folder: &Folder) -> Result<()>;
+    /// The releases that a later list of a den has are those of an older one and more. `read` gets a file by its hash.
+    fn grew(&self, old: &Root, new: &Root, read: &dyn Fn(&str) -> Result<Vec<u8>>) -> Result<()>;
 }
 
 pub struct Of<L>(PhantomData<fn() -> L>);
@@ -341,14 +372,10 @@ impl<L: Language> Shelf for Of<L> {
 
     fn check(&self, folder: &Folder, base: Option<&Folder>) -> Result<usize> {
         let (mut many, all, kind) = (0, names::<L>(folder)?, L::KIND);
-        for (n, name) in all.iter().enumerate() {
-            if let Some(near) = all[n + 1..].iter().find(|other| lookalike(name, other)) {
-                bail!("the {kind}s `{name}` and `{near}` look too much alike");
-            }
+        let mut first = vec![];
+        for name in &all {
             let index = index::<L>(folder, name)?.with_context(|| format!("`{name}` is no name for one of the {kind}s"))?;
-            if index.name != *name || index.versions.is_empty() {
-                bail!("{} isn't about `{name}`", index_path::<L>(name));
-            }
+            first.push((name, index.versions[0].is_named_elsewhere(), index.versions[0].published()));
             let mut reports: Vec<L::Report> = vec![];
             for release in &index.versions {
                 let at = format!("the {kind} {name} {}", release.version());
@@ -364,6 +391,14 @@ impl<L: Language> Shelf for Of<L> {
             L::check_files(folder, &index, &reports)?;
             many += reports.len();
         }
+        // A name from this den may look like no other that was there before it.
+        for (name, elsewhere, since) in &first {
+            let near = first.iter().find(|(other, _, before)| other != name && before <= since && lookalike(name, other));
+            if let Some((near, ..)) = near.filter(|_| !elsewhere) {
+                bail!("the {kind}s `{name}` and `{near}` look too much alike");
+            }
+        }
+        L::check_rest(folder)?;
         check_derived::<L>(folder)?;
         if let Some(base) = base {
             for name in names::<L>(base)? {
@@ -397,6 +432,21 @@ impl<L: Language> Shelf for Of<L> {
         *found.with_context(|| format!("the den has no {name} {version}"))?.yanked_mut() = Some(why);
         save::<L>(folder, &index)
     }
+
+    fn derive(&self, folder: &Folder) -> Result<()> {
+        derive::<L>(folder)
+    }
+
+    fn grew(&self, old: &Root, new: &Root, read: &dyn Fn(&str) -> Result<Vec<u8>>) -> Result<()> {
+        for (name, was) in L::listed(old) {
+            let is = L::listed(new).get(name).with_context(|| format!("the {} `{name}` is gone", L::KIND))?;
+            if was.index != is.index {
+                let index = |hash: &str| -> Result<Index<L::Release>> { Ok(serde_json::from_slice(&read(hash)?)?) };
+                only_grew(&index(&was.index)?, &index(&is.index)?)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Every shelf that this rat knows. A new language is one more here, with its part of den.json.
@@ -419,6 +469,9 @@ pub fn fetch<L: Language>(client: &mut Client, name: &str) -> Result<Option<Inde
     let path = index_path::<L>(name);
     let (bytes, kept) = client.index_file(&path, &want).with_context(|| format!("can't get the index of the {} `{name}`", L::KIND))?;
     let index: Index<L::Release> = serde_json::from_slice(&bytes).with_context(|| format!("can't read the index of the {} `{name}`", L::KIND))?;
+    if index.versions.is_empty() {
+        bail!("the index of the {} `{name}` has no release", L::KIND);
+    }
     if index.name != name {
         bail!("the index of the {} `{name}` is for `{}`", L::KIND, index.name);
     }
