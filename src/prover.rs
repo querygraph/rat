@@ -35,8 +35,59 @@ pub const STOPPED: &str = "so rat stopped it";
 /// Part of each proof's name, so a change here proves everything again.
 const STEPS: &str = "1";
 
-pub fn container() -> String {
-    format!("rat-{}", told("id"))
+/// A separate Docker container for a job that needs a prover of its own.
+/// Its name changes where a proof is kept, never what that proof says.
+pub struct Worker {
+    pub name: Option<String>,
+    pub requested_cpus: Option<u32>,
+    pub container: String,
+}
+
+pub fn worker() -> Result<Worker> {
+    let setting = |key: &str| std::env::var_os(key).map(|s| s.into_string().map_err(|_| anyhow::anyhow!("{key} must be UTF-8"))).transpose();
+    let name = setting("RAT_WORKER")?;
+    let mut container = format!("rat-{}", told("id"));
+    if let Some(s) = &name {
+        if !(1..=24).contains(&s.len()) || !s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') {
+            bail!("RAT_WORKER must have 1 to 24 lowercase ASCII letters, digits or hyphens");
+        }
+        container.push('-');
+        container.push_str(s);
+    }
+    let requested_cpus = match setting("RAT_WORKER_CPUS")? {
+        None => None,
+        Some(_) if name.is_none() => bail!("RAT_WORKER_CPUS needs a RAT_WORKER"),
+        Some(s) => {
+            let count = s.parse::<u32>().ok().filter(|&v| v > 0 && s.bytes().all(|c| c.is_ascii_digit()));
+            Some(count.context("RAT_WORKER_CPUS must be a positive whole number")?)
+        }
+    };
+    Ok(Worker { name, requested_cpus, container })
+}
+
+impl Worker {
+    fn cpus(&self) -> Result<usize> {
+        match self.requested_cpus {
+            Some(n) => Ok(n as usize),
+            None => Ok(processors().context("Docker isn't running")?.div_ceil(2)),
+        }
+    }
+
+    // Docker keeps --cpus in billionths of a CPU. Zero means no limit.
+    // Changing the limit in place would change a job already using this name.
+    fn check_limit(&self) -> Result<()> {
+        if self.name.is_some() {
+            let cpus = self.cpus()?;
+            let done = ran(&["inspect", "--type", "container", "--format", "{{.HostConfig.NanoCpus}}", &self.container], None)?;
+            let limit: u64 =
+                String::from_utf8_lossy(&done.stdout).trim().parse().with_context(|| format!("can't read the CPU limit of {}", self.container))?;
+            if limit != cpus as u64 * 1_000_000_000 {
+                let actual = if limit == 0 { "no limit".to_owned() } else { format!("{} CPUs", limit as f64 / 1e9) };
+                bail!("{} has {actual}, expected {cpus} CPUs. Choose another RAT_WORKER or use the existing limit.", self.container);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Run a script in the container, with files for it to unpack where it says `$unpack`. Everything that it starts ends
@@ -126,12 +177,12 @@ fn library() -> Result<Files> {
 
 /// Have the container up. Only the first time takes long.
 pub fn start() -> Result<()> {
-    let name = container();
-    if has_library(&name)? {
-        return Ok(());
+    let worker = worker()?;
+    let name = &worker.container;
+    if has_library(name)? {
+        return worker.check_limit();
     }
-    // Half the machine at most, since others may be at work on it.
-    let cpus = processors().context("Docker isn't running")?.div_ceil(2).to_string();
+    let cpus = worker.cpus()?.to_string();
     let fetch = |from: &str, to: &mut dyn Write| {
         let got = util::download(from, 1 << 30).map_err(|e| format!("{e:#}"))?;
         to.write_all(&got).map_err(|e| e.to_string())
@@ -144,7 +195,10 @@ pub fn start() -> Result<()> {
         site: None,
         fetch: &fetch,
     };
-    setup.start(|| ready(&name))?
+    setup.start(|| {
+        worker.check_limit()?;
+        ready(name)
+    })?
 }
 
 /// Whether the container runs, with the library whole.
@@ -167,10 +221,12 @@ fn ready(name: &str) -> Result<()> {
 /// Clear finished proofs, and what runs that somebody killed left behind. Says how many went, and how many MB they had.
 /// It writes nothing, since a full disk is why somebody would ask. A run can take long and has no lock, so its folder stays for two days. Another rat may be about to use a proof from the last hour.
 pub fn clean() -> Result<Option<(usize, u64)>> {
-    let name = container();
-    if !docker(&["exec", &name, "true"], None)?.status.success() {
+    let worker = worker()?;
+    let name = &worker.container;
+    if !docker(&["exec", name, "true"], None)?.status.success() {
         return Ok(None);
     }
+    worker.check_limit()?;
     let steps = "n=0; kb=0
 for old in $(find /rat/work -mindepth 1 -maxdepth 1 -mmin +60 2> /dev/null; find /rat/run -mindepth 1 -maxdepth 1 -mmin +2880 2> /dev/null); do
   size=$(du -sk \"$old\" 2> /dev/null | cut -f1); lock=/rat/locks/${old##*/}
@@ -178,7 +234,7 @@ for old in $(find /rat/work -mindepth 1 -maxdepth 1 -mmin +60 2> /dev/null; find
   n=$((n + 1)); kb=$((kb + ${size:-0}))
 done
 echo $n $((kb / 1024))";
-    let done = ran(&["exec", &name, "sh", "-c", steps], None)?;
+    let done = ran(&["exec", name, "sh", "-c", steps], None)?;
     let said = String::from_utf8_lossy(&done.stdout).into_owned();
     let (many, size) = said.trim().split_once(' ').context("the prover didn't say what it cleared")?;
     Ok(Some((many.parse()?, size.parse()?)))
@@ -229,7 +285,7 @@ pub fn build(units: &[&Unit], release: bool, profile: Option<&[u8]>) -> Result<(
     let steps = format!("mkdir \"$d/in\"; cd \"$d/in\"; $unpack; {line} >&2; cat ../out");
     let files: Vec<_> = sources(units).chain(profile.map(|p| (PROFILE.to_string(), p.to_vec()))).collect();
     let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
-    let done = script(&container(), &steps, &tar)?;
+    let done = script(&worker()?.container, &steps, &tar)?;
     let said = String::from_utf8_lossy(&done.stderr).into_owned();
     if !done.status.success() {
         bail!("Rattle can't compile it.\n{}", said.trim());
@@ -286,7 +342,7 @@ const NOBODY: &str = "65534:65534";
 pub fn run(program: &[u8], args: &[String], with: &mut [(String, File)]) -> Result<i32> {
     let place = format!("/rat/run/{}-{}", &util::sha256(program)[..16], std::process::id());
     let folder = format!("{place}.with");
-    let name = container();
+    let name = worker()?.container;
     let mut start = || -> Result<i32> {
         ran(&["exec", "-i", &name, "sh", "-ec", &format!("cat > {place} && chmod 755 {place}")], Some(&mut &*program))?;
         if !with.is_empty() {
@@ -402,7 +458,8 @@ pub fn inputs(units: &[&Unit]) -> Option<String> {
 pub fn test(units: &[&Unit], asked: &Asked) -> Result<Vec<Test>> {
     let tested = units.last().context("nothing to test")?;
     let program = format!("/rattle/{}", told("program"));
-    let cpus = processors()?.div_ceil(2);
+    let worker = worker()?;
+    let cpus = worker.cpus()?;
     let at = |name: &str| {
         let shelf = if LIBRARY_CRATES.iter().any(|c| c.0 == name) { "/rat/built" } else { "../o" };
         format!("{shelf}/{name}")
@@ -455,7 +512,7 @@ flock -u 9
     let mut files: Vec<(String, Vec<u8>)> = sources(units).collect();
     files.extend(HARNESS.iter().map(|(p, b)| (format!("rat_harness/{p}"), b.as_bytes().to_vec())));
     let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
-    let name = container();
+    let name = worker.container;
     let went = script(&name, &whole, &tar).and_then(|built| {
         if !built.status.success() {
             crate::said::found!("Rattle can't compile `{}` with its tests.\n{}", tested.name, String::from_utf8_lossy(&built.stderr).trim());
@@ -654,12 +711,16 @@ fn keys_of(run: &str, units: &[&Unit]) -> BTreeMap<String, String> {
 }
 
 /// Which of these have a finished proof here, as they are now. None if the prover isn't running: this starts nothing.
-pub fn done(units: &[&Unit]) -> BTreeSet<String> {
+pub fn done(units: &[&Unit]) -> Result<BTreeSet<String>> {
     let keys = keys(units);
     let ask: String = keys.values().map(|key| format!("[ ! -e /rat/work/{key}/proved ] || echo {key}\n")).collect();
-    let said = ran(&["exec", "-i", &container(), "sh"], Some(&mut ask.as_bytes())).map(|done| done.stdout).unwrap_or_default();
-    let said = String::from_utf8_lossy(&said).into_owned();
-    keys.into_iter().filter(|(_, key)| said.lines().any(|l| l == key)).map(|(name, _)| name).collect()
+    let worker = worker()?;
+    let Ok(answer) = ran(&["exec", "-i", &worker.container, "sh"], Some(&mut ask.as_bytes())) else {
+        return Ok(BTreeSet::new());
+    };
+    worker.check_limit()?;
+    let said = String::from_utf8_lossy(&answer.stdout);
+    Ok(keys.into_iter().filter(|(_, key)| said.lines().any(|l| l == key)).map(|(name, _)| name).collect())
 }
 
 /// The words of one step, from the recipe for a sample crate that uses only `std`.
@@ -778,6 +839,7 @@ fn in_proofs(name: &str) -> String {
 /// proved. Says whether they passed, and what Rattle said. This is no proof, and nothing that rat keeps says that it was one.
 /// AnTT's cache stays, so the next trial is faster.
 pub fn trial(units: &[&Unit], seconds: u32, only: &[String]) -> Result<(bool, String)> {
+    let worker = worker()?;
     let (unit, below) = units.split_last().context("nothing to prove")?;
     if let Some(bad) = prove(below, seconds)?.into_iter().find(|v| !v.proved) {
         bail!("`{}` uses `{}`, which isn't proved.\n{}", unit.name, bad.name, bad.log.trim());
@@ -811,10 +873,10 @@ said=checked; sh -e steps > log 2>&1 || {{
   said=failed
 }}
 {SHOW}echo $said; show log\n",
-        processors()?.div_ceil(2)
+        worker.cpus()?
     );
     let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
-    let done = script(&container(), &steps, &tar)?;
+    let done = script(&worker.container, &steps, &tar)?;
     if !done.status.success() {
         bail!("the prover stopped. {}", String::from_utf8_lossy(&done.stderr).trim());
     }
@@ -833,7 +895,7 @@ pub fn prove(units: &[&Unit], seconds: u32) -> Result<Vec<Verdict>> {
 pub fn prove_anew(units: &[&Unit], seconds: u32, run: &str) -> Result<Vec<Verdict>> {
     let verdicts = prove_as(run, units, seconds);
     let forget: String = keys_of(run, units).values().map(|key| format!("rm -rf /rat/work/{key} /rat/locks/{key}\n")).collect();
-    let cleared = ran(&["exec", "-i", &container(), "sh"], Some(&mut forget.as_bytes()));
+    let cleared = ran(&["exec", "-i", &worker()?.container, "sh"], Some(&mut forget.as_bytes()));
     let verdicts = verdicts?;
     cleared?;
     Ok(verdicts)
@@ -885,7 +947,8 @@ if LC_ALL=C grep -aqE \"(^|[^A-Za-z0-9_:])$(cat \"$d/$1.name\")::\" *.contracts;
 END
 "
     );
-    let cpus = processors()?.div_ceil(2);
+    let worker = worker()?;
+    let cpus = worker.cpus()?;
     for level in 0..=depth.values().max().copied().unwrap_or(0) {
         let these: Vec<&str> = units.iter().filter(|u| depth[u.name.as_str()] == level).map(|u| keys[&u.name].as_str()).collect();
         // They share the processors.
@@ -903,7 +966,7 @@ END
   (flock -n 8 || exit 0; rm -rf \"$old\") 8> \"/rat/locks/$old\" 2> /dev/null || true
 done\n";
     let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
-    let done = script(&container(), &steps, &tar)?;
+    let done = script(&worker.container, &steps, &tar)?;
     if !done.status.success() {
         bail!("the prover stopped. {}", String::from_utf8_lossy(&done.stderr).trim());
     }

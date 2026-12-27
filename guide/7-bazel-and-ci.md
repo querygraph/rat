@@ -108,4 +108,32 @@ jobs:
 - If you use Bazel, add `rat bazel --check`. Bazel doesn't read `[grants]`, so keep `rat lock --check` as well.
 - `rat audit` says whether an author has withdrawn a release that you use. Run it every day, and not only on changes, because the news comes from outside.
 
+### A prover for one job
+
+On a machine where the nightly check may have to pause, give it its own worker.
+Use the same environment for setup and for all the commands that follow it.
+
+```sh
+export RAT_WORKER=night RAT_WORKER_CPUS=2
+rat setup --show --json
+rat setup --json
+rat prove --locked
+```
+
+Both answers have `format` equal to `rat-setup-1`. The first gives the full
+`container` name, the Rattle revision, `worker` and `requested_cpus` without
+contacting Docker. Its `ready` is null. The second gives `ready` true once
+the worker is ready. Without `--json`, `--show` prints just the container name.
+
+Use 1 to 24 lowercase ASCII letters, digits or hyphens for the name. The CPU
+limit takes a positive whole number and needs a name. If omitted, it defaults
+to half of Docker’s CPUs rounded up. If an existing named container has a
+different limit, rat stops. Choose a new name or use the limit it has.
+
+With neither variable set, rat keeps using its usual container. Two jobs with
+the same name on the same Docker share the proofs kept inside the container.
+Jobs with different names can use one `RAT_CACHE` for downloads. They keep
+proofs separately, even when checking the very same inputs. Pausing one leaves
+the other running. `rat clean` works on the selected worker only.
+
 Next: [your own den](8-your-own-den.md).

@@ -273,7 +273,14 @@ enum Cmd {
     /// Forget the token on this machine
     Logout,
     /// Get the prover ready. The first build does this too.
-    Setup,
+    Setup {
+        /// Show which container rat would use, without contacting Docker
+        #[arg(long)]
+        show: bool,
+        /// Say it as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Clear old proofs from the prover's disk. They are made again when a project needs them
     Clean,
     /// Write completions for a shell: bash, zsh, fish, elvish or powershell
@@ -661,9 +668,25 @@ fn go(cli: Cli) -> Result<()> {
             clap_complete::generate(shell, &mut <Cli as clap::CommandFactory>::command(), "rat", &mut std::io::stdout());
             Ok(())
         }
-        Cmd::Setup => {
-            prover::start()?;
-            println!("Rattle {} is ready in the container {}", &prover::rattle()[..9], prover::container());
+        Cmd::Setup { show, json } => {
+            let worker = prover::worker()?;
+            if !show {
+                prover::start()?;
+            }
+            if json {
+                return say(
+                    "setup-1",
+                    json!({
+                        "rattle": prover::rattle(), "container": worker.container, "worker": worker.name,
+                        "requested_cpus": worker.requested_cpus, "ready": (!show).then_some(true),
+                    }),
+                );
+            }
+            if show {
+                println!("{}", worker.container);
+            } else {
+                println!("Rattle {} is ready in the container {}", &prover::rattle()[..9], worker.container);
+            }
             Ok(())
         }
         Cmd::Clean => {

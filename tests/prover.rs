@@ -152,7 +152,7 @@ fn releases_are_proved_again() {
     assert!(said.contains("✓ top 1.0.0 with Rattle ") && said.contains(", base 1.0.1\n"), "{said}");
     assert!(said.contains("✗ liar 1.0.0") && said.contains("    error"), "{said}");
     // From nothing: the proofs that publishing left are still there, and this run left none of its own.
-    let container = format!("rat-{}", grotto_prover::told("id"));
+    let container = w.printed(".", &["setup", "--show"]).trim().to_string();
     let count = || Command::new("docker").args(["exec", &container, "sh", "-c", "ls /rat/work"]).output().unwrap().stdout;
     let before = String::from_utf8(count()).unwrap();
     let said = w.ok(".", &["den", "reprove", "den", "top@1.0.0", "--json"]);
@@ -537,11 +537,74 @@ fn many_rats_prove_at_once() {
     });
 }
 
+/// Two processes using one worker may see the same finished proof. A second
+/// worker with the same cache has to do that proof for itself.
+#[test]
+#[ignore = "needs Docker"]
+fn two_named_provers() {
+    let w = World::new();
+    w.ok(".", &["new", "count"]);
+    w.ok("count", &["lock"]);
+    let rat = |worker: &str, args: &[&str]| {
+        let done = w.command("count", args).env("RAT_WORKER", worker).env("RAT_WORKER_CPUS", "1").output().unwrap();
+        assert!(done.status.success(), "{args:?} {}", String::from_utf8_lossy(&done.stderr));
+        serde_json::from_slice::<serde_json::Value>(&done.stdout).unwrap()
+    };
+    let docker = |args: &[&str]| {
+        let done = Command::new("docker").args(args).output().unwrap();
+        assert!(done.status.success(), "{args:?} {}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8(done.stdout).unwrap().trim().to_string()
+    };
+    struct Remove([String; 2]);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            for name in &self.0 {
+                let _ = Command::new("docker").args(["rm", "-f", name]).output();
+            }
+        }
+    }
+    let workers = ["a", "b"].map(|letter| format!("test-{}-{letter}", std::process::id()));
+    let names = workers.each_ref().map(|worker| format!("rat-{}-{worker}", grotto_prover::told("id")));
+    let here = docker(&["ps", "-a", "--format", "{{.Names}}"]);
+    assert!(!here.lines().any(|s| names.iter().any(|n| n == s)));
+    let _remove = Remove(names.clone());
+    let prove = |worker: &str| {
+        let answer = rat(worker, &["prove", "--locked", "--json"]);
+        assert_eq!(answer["packages"][0]["proved"], true);
+    };
+    // First setup may race. Everybody starts the same project with the same RAT_CACHE.
+    std::thread::scope(|scope| {
+        scope.spawn(|| prove(&workers[0]));
+        scope.spawn(|| prove(&workers[0]));
+        scope.spawn(|| {
+            let answer = rat(&workers[1], &["setup", "--json"]);
+            assert_eq!(answer["container"], names[1]);
+        });
+    });
+    let kept = |name: &str| docker(&["exec", name, "find", "/rat/work", "-name", "proved"]);
+    let first = kept(&names[0]);
+    assert_eq!(first.lines().count(), 1);
+    assert_eq!(kept(&names[1]), "");
+    std::thread::scope(|scope| {
+        for worker in &workers {
+            scope.spawn(|| prove(worker));
+        }
+    });
+    for name in &names {
+        assert_eq!(kept(name), first);
+        let how = "{{.HostConfig.NanoCpus}} {{.HostConfig.NetworkMode}} {{len .Mounts}}";
+        assert_eq!(docker(&["inspect", "--format", how, name]), "1000000000 none 0");
+    }
+    let other = w.command(".", &["setup"]).env("RAT_WORKER", &workers[0]).env("RAT_WORKER_CPUS", "2").output().unwrap();
+    assert!(!other.status.success() && String::from_utf8_lossy(&other.stderr).contains("expected 2 CPUs"));
+    assert_eq!(docker(&["inspect", "--format", "{{.HostConfig.NanoCpus}}", &names[0]]), "1000000000");
+}
+
 #[test]
 #[ignore = "needs Docker"]
 fn old_proofs_can_go() {
     let w = World::new();
-    let container = format!("rat-{}", grotto_prover::told("id"));
+    let container = w.printed(".", &["setup", "--show"]).trim().to_string();
     let id = format!("test-clean-{}", std::process::id());
     let inside = |script: &str| {
         let done = Command::new("docker").args(["exec", &container, "sh", "-ec", script]).output().unwrap();
@@ -568,7 +631,7 @@ fn old_proofs_can_go() {
 #[ignore = "needs Docker"]
 fn a_proof_can_be_stopped() {
     let w = World::new();
-    let container = format!("rat-{}", grotto_prover::told("id"));
+    let container = w.printed(".", &["setup", "--show"]).trim().to_string();
     let name = format!("slow{}", std::process::id());
     w.ok(".", &["new", &name]);
     // Far more than can be proved before rat is killed below.

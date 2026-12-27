@@ -208,7 +208,7 @@ impl Entry<'_> {
 fn packages(project: &Project, all: bool) -> Result<Vec<Package>> {
     let lock = project.settle(Mode::Usual, &[])?;
     let units = project.units(&lock, &project.some()?, false)?;
-    let done = prover::done(&units.iter().collect::<Vec<_>>());
+    let done = prover::done(&units.iter().collect::<Vec<_>>())?;
     let own: BTreeSet<&str> = project.members.iter().map(|m| m.name()).collect();
     let mut client = None;
     let mut found = vec![];
