@@ -126,7 +126,7 @@ In Rattle's repository this is one example, built by Bazel, with a crate for eac
 4. **A decision about size.** One package would be simpler to look at. Ten let somebody use the checksum alone, or replace one part and prove only that again.
 
 ```console
-$ rat info zlib_checksum
+$ rat info zlib_checksum | head -3
 zlib_checksum: The Adler-32 checksum, for zlib. From Rattle's examples, repackaged for rat
   licence Apache-2.0  https://github.com/anthropics/rattle
   0.1.0  2026-12-23  proved by the publisher
