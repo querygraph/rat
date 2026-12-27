@@ -16,8 +16,9 @@ impl World {
     fn at(&self, path: &str) -> PathBuf {
         self.0.path().join(path)
     }
-    fn rat(&self, dir: &str, args: &[&str]) -> (bool, String) {
-        let done = Command::new(env!("CARGO_BIN_EXE_rat"))
+    fn command(&self, dir: &str, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rat"));
+        command
             .args(args)
             .current_dir(self.at(dir))
             .envs([
@@ -25,9 +26,11 @@ impl World {
                 ("RAT_CACHE", self.at("cache")),
                 ("RAT_DEN_KEY", PathBuf::from(&self.1)),
             ])
-            .env_remove("CI")
-            .output()
-            .unwrap();
+            .env_remove("CI");
+        command
+    }
+    fn rat(&self, dir: &str, args: &[&str]) -> (bool, String) {
+        let done = self.command(dir, args).output().unwrap();
         (done.status.success(), String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr))
     }
     #[track_caller]
@@ -35,6 +38,13 @@ impl World {
         let (good, said) = self.rat(dir, args);
         assert!(good, "rat {args:?}\n{said}");
         said
+    }
+    /// What a program prints, without what rat says beside it: on a new machine, rat gets the prover first and says so.
+    #[track_caller]
+    fn printed(&self, dir: &str, args: &[&str]) -> String {
+        let done = self.command(dir, args).output().unwrap();
+        assert!(done.status.success(), "rat {args:?}\n{}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8(done.stdout).unwrap()
     }
     fn write(&self, path: &str, text: &str) {
         std::fs::create_dir_all(self.at(path).parent().unwrap()).unwrap();
@@ -66,7 +76,7 @@ fn from_nothing_to_a_proved_release() {
         "app/src/main.rt",
         "#[total]\nfn seven() -> u8 ensures { result ≡ 7 } { counter::next(6) }\n\n#[unconfined]\nfn main() { println!(\"{}\", seven()); }\n",
     );
-    assert_eq!(w.ok("app", &["run"]), "7\n");
+    assert_eq!(w.printed("app", &["run"]), "7\n");
     let said = w.ok("app", &["prove"]);
     assert!(said.contains("✓ counter 0.1.0") && said.contains("✓ app 0.1.0"), "{said}");
     assert!(w.ok("app", &["audit"]).contains("proved by the den"));
@@ -97,7 +107,7 @@ fn a_false_package_is_refused() {
     // A program can't reach the prover or the network.
     w.ok(".", &["new", "spy", "--bin"]);
     w.write("spy/src/main.rt", "#![dialect(Rust)]\nfn main() { println!(\"{}\", std::fs::write(\"/rat/work/forged\", \"x\").is_err()); }\n");
-    assert_eq!(w.ok("spy", &["run"]), "true\n");
+    assert_eq!(w.printed("spy", &["run"]), "true\n");
 }
 
 #[test]
@@ -176,7 +186,7 @@ fn a_roxified_crate_under_a_scute() {
     assert!(!good && said.contains("wants io"), "{said}");
     w.ok("app", &["add", "some-halves", "--rox", "--grant", "io"]);
     w.write("app/src/main.rt", "#![dialect(Rust)]\nfn main() { println!(\"{} {}\", some_halves::up(7), some_halves::down(7)); }\n");
-    assert_eq!(w.ok("app", &["run"]), "4 3\n");
+    assert_eq!(w.printed("app", &["run"]), "4 3\n");
     assert!(w.ok("app", &["prove"]).contains("✓ rox:some-halves 1.2.0"));
     w.ok(".", &["den", "site", "den"]);
     let html = std::fs::read_to_string(w.at("den/c/some-halves.html")).unwrap();
@@ -858,7 +868,7 @@ fn main() {
     let said = "words.txt: Some(\"scales\")\ntrue\nit's $HOME.txt: Some(\"odd\")\ntrue\nempty: Some(\"\")\ntrue\nother: None\ntrue\ntrue\n";
     // The second run gets copies again, and not what the first one wrote.
     for _ in 0..2 {
-        assert_eq!(w.ok("reader", &args), said);
+        assert_eq!(w.printed("reader", &args), said);
     }
     assert_eq!(std::fs::read_to_string(w.at("words.txt")).unwrap(), "scales");
 }
@@ -869,8 +879,8 @@ fn an_optimized_program() {
     let w = World::new();
     w.ok(".", &["new", "fast", "--bin"]);
     w.write("fast/src/main.rt", "#![dialect(Rust)]\nfn main() { println!(\"{}\", (0..100u32).map(|n| n * n).sum::<u32>()); }\n");
-    assert_eq!(w.ok("fast", &["run"]), "328350\n");
-    assert_eq!(w.ok("fast", &["run", "--release"]), "328350\n");
+    assert_eq!(w.printed("fast", &["run"]), "328350\n");
+    assert_eq!(w.printed("fast", &["run", "--release"]), "328350\n");
     let built = |args: &[&str]| (w.ok("fast", args), std::fs::read(w.at("fast/.rat/fast")).unwrap());
     let ((said, plain), (says, fast)) = (built(&["build"]), built(&["build", "--release"]));
     assert!(!said.contains("optimized") && says.contains("Built .rat/fast, optimized, for") && plain != fast, "{said}{says}");
