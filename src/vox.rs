@@ -383,7 +383,14 @@ impl shelf::Report for Report {
             let clause = what.2.strip_prefix('`').and_then(|t| t.strip_suffix("` was proved"));
             clause.is_none_or(|c| is_own(c) || !fewer(&now, &was, &(what.0.clone(), what.1.clone(), c.to_string(), false)))
         };
-        let gone = was.keys().filter(|what| fewer(&now, &was, what)).filter(is_news).map(|(_, function, what, _)| format!("{function}: {what}"));
+        // What was taken for granted and is proved now is no loss.
+        let has = |what: &Said, text: String| now.contains_key(&(what.0.clone(), what.1.clone(), text, false));
+        let is_proved = |what: &&Said| what.3 && has(what, what.2.clone()) && has(what, format!("`{}` was proved", what.2));
+        let gone = was
+            .keys()
+            .filter(|what| fewer(&now, &was, what) && !is_proved(what))
+            .filter(is_news)
+            .map(|(_, function, what, _)| format!("{function}: {what}"));
         let known: BTreeSet<_> = last.said.iter().map(|f| (&f.file, &f.function)).collect();
         let more = now.keys().filter(|what| fewer(&was, &now, what) && known.contains(&(&what.0, &what.1)));
         let more = more.filter_map(|(_, function, what, given)| match given {
@@ -433,10 +440,9 @@ impl Report {
         if self.patches.contains(char::is_control) || (!self.patches.is_empty() && self.kind != Kind::AsPublished) {
             bail!("{at} has patches where none belong");
         }
-        for (name, _) in opam::conditions(&self.patches).with_context(|| format!("in the patches of {at}"))? {
-            if !self.system.contains_key(&name) {
-                bail!("{at} has a patch that opam applies by `{name}`, and has to say in `system` what that was");
-            }
+        let there = opam::applied(&self.patches, &|name| self.system.get(name).cloned()).with_context(|| format!("in the patches of {at}"))?;
+        if let Some((patch, _)) = there.iter().find(|(_, is)| is.is_none()) {
+            bail!("opam applies {patch} only under a condition, and {at} doesn't say in `system` what decides it");
         }
         if is_copy(&self.version.to_string()) != (self.kind == Kind::Changed) {
             bail!("a changed copy, and nothing else, has a version that ends with +vox");
@@ -488,20 +494,15 @@ impl Report {
         built_by(&self.with).unwrap_or_default()
     }
 
-    /// The variable by which opam applies other patches in a switch than it did where this was checked, or could. `here` gives
-    /// such a variable of the switch.
-    pub fn other_patches(&self, here: impl Fn(&str) -> Option<String>) -> Result<Option<(String, String)>> {
-        for (name, text) in opam::conditions(&self.patches)? {
-            let (there, here) = (self.system.get(&name).cloned(), here(&name));
-            let same = match &text {
-                Some(text) => (there.as_ref() == Some(text)) == (here.as_ref() == Some(text)),
-                None => there == here,
-            };
-            if here.is_none() || !same {
-                return Ok(Some((name, there.unwrap_or_default())));
-            }
-        }
-        Ok(None)
+    /// A patch that opam applies in a switch and didn't where this was checked, or the other way round, or of which rat can't tell.
+    /// `here` gives one of opam's variables in the switch.
+    pub fn other_patch(&self, here: impl Fn(&str) -> Option<String>) -> Result<Option<String>> {
+        let (there, here) = (opam::applied(&self.patches, &|name| self.system.get(name).cloned())?, opam::applied(&self.patches, &here)?);
+        Ok(there.into_iter().zip(here).find(|(there, here)| there != here || here.1.is_none()).map(|((patch, _), here)| match here.1 {
+            Some(true) => format!("opam applies {patch} here, and didn't where the package was checked"),
+            Some(false) => format!("opam doesn't apply {patch} here, and did where the package was checked"),
+            None => format!("rat can't tell whether opam applies {patch} here"),
+        }))
     }
 
     /// Whether a switch has the compiler that this is about. `version` gives that of a package in the switch.
@@ -1083,8 +1084,9 @@ pub fn pages(folder: &Folder, proofs: &Proofs, view: View) -> Result<usize> {
         let at = index.versions.iter().rposition(|r| r.yanked.is_none()).unwrap_or(index.versions.len() - 1);
         let top = &index.versions[at];
         let link = format!("/vox/p/{name}.html");
-        let note = match shelf::refused::<Vox>(proofs, &name, &top.version.to_string()).first() {
-            Some(count) => format!("not accepted by {}", e(&count.compiler)),
+        // By the newest count, whichever compiler it is about. The page has them all.
+        let note = match proofs.counted(&Vox::in_counts(&name), &top.version.to_string()).next_back().filter(|c| c.report.is_none()) {
+            Some(count) => format!("not accepted by {} for {}", e(&count.compiler), e(&count.on)),
             None => known[at].0.note(),
         };
         list += &site::row(&link, &site::mark("vox", 44), &name, &top.version.to_string(), &top.description, &note);

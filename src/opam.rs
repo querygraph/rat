@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 /// A version as opam writes and orders it: `v0.17.0`, `20230101`, `1.14.0+ox1`. The order is Debian's, without its epochs. Two
@@ -387,34 +387,56 @@ fn find<'a>(fields: &'a [Field], name: &str) -> Option<&'a [Value]> {
     fields.iter().find(|f| f.name == name).map(|f| f.value.as_slice())
 }
 
-/// What decides whether opam applies a patch, from the text that `File::patches` gives: each variable in a condition, and the text
-/// that it is held against. None if it is used in some other way.
-pub fn conditions(patches: &str) -> Result<BTreeSet<(String, Option<String>)>> {
-    fn walk(all: &[Value], in_condition: bool, found: &mut BTreeSet<(String, Option<String>)>) {
-        for (n, value) in all.iter().enumerate() {
-            match value {
-                Value::List(inside) | Value::Group(inside) => walk(inside, in_condition, found),
-                Value::Filter(inside) => walk(inside, true, found),
-                // A text can have a variable in it.
-                Value::Text(text) if in_condition && text.contains("%{") => drop(found.insert((text.clone(), None))),
-                Value::Word(word)
-                    if in_condition && word.starts_with(|c: char| c.is_ascii_alphabetic()) && !matches!(word.as_str(), "true" | "false") =>
-                {
-                    let text = match all.get(n + 1..n + 3) {
-                        Some([Value::Word(sign), Value::Text(text)]) if matches!(sign.as_str(), "=" | "!=") && !text.contains("%{") => {
-                            Some(text.clone())
-                        }
-                        _ => None,
-                    };
-                    found.insert((word.clone(), text));
-                }
-                _ => {}
-            }
+/// The patches in the text that `File::patches` gives, each with whether opam applies it. `variable` gives one of opam's variables.
+/// None if rat can't tell.
+pub fn applied(patches: &str, variable: &impl Fn(&str) -> Option<String>) -> Result<Vec<(String, Option<bool>)>> {
+    let file = File::parse(&format!("opam-version: \"2.0\"\npatches: [{patches}]\n"))?;
+    let mut found: Vec<(String, Option<bool>)> = vec![];
+    for value in bare(file.field("patches").unwrap_or_default()) {
+        match (value, found.last_mut()) {
+            (Value::Text(name), _) => found.push((name, Some(true))),
+            (Value::Filter(condition), Some((_, is))) if *is == Some(true) => *is = holds(&condition, variable),
+            _ => bail!("rat can't read `patches`"),
         }
     }
-    let mut found = BTreeSet::new();
-    walk(File::parse(&format!("opam-version: \"2.0\"\npatches: [{patches}]\n"))?.field("patches").unwrap_or_default(), false, &mut found);
     Ok(found)
+}
+
+/// Whether a condition holds. `|` binds least, then `&`, then `!`. None if rat can't tell.
+fn holds(all: &[Value], variable: &impl Fn(&str) -> Option<String>) -> Option<bool> {
+    let at = |sign: &str| all.iter().position(|v| matches!(v, Value::Word(w) if w == sign));
+    // One side can decide it, whatever the other one is.
+    for (sign, enough) in [("|", true), ("&", false)] {
+        if let Some(at) = at(sign) {
+            let (one, two) = (holds(&all[..at], variable), holds(&all[at + 1..], variable));
+            return if one == Some(enough) || two == Some(enough) { Some(enough) } else { one.and(two) };
+        }
+    }
+    let text = |value: &Value| match value {
+        Value::Text(text) if !text.contains("%{") => Some(text.clone()),
+        Value::Word(word) if word.starts_with(|c: char| c.is_ascii_alphabetic()) => variable(word),
+        _ => None,
+    };
+    match all {
+        [Value::Word(sign), rest @ ..] if sign == "!" => holds(rest, variable).map(|is| !is),
+        [Value::Group(inside)] => holds(inside, variable),
+        [Value::Word(word)] if matches!(word.as_str(), "true" | "false") => Some(word == "true"),
+        [one] => text(one)?.parse().ok(),
+        [one, Value::Word(sign), two] => {
+            // opam compares any two texts as it compares versions.
+            let order = Version::try_from(text(one)?).ok()?.cmp(&Version::try_from(text(two)?).ok()?);
+            match sign.as_str() {
+                "=" => Some(order.is_eq()),
+                "!=" => Some(order.is_ne()),
+                "<" => Some(order.is_lt()),
+                "<=" => Some(order.is_le()),
+                ">" => Some(order.is_gt()),
+                ">=" => Some(order.is_ge()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// A value without the brackets that opam puts around it or leaves out.
@@ -794,13 +816,6 @@ extra-files: [["two.patch" "sha256=33"]]
             r#""one.patch" {os = "win32"}"#
         );
         assert_eq!(with("patches: [\"one.patch\" \"two.patch\"]", "patches: \"one.patch\"").patches(), r#""one.patch""#);
-        let conditions = |patches: &str| conditions(patches).unwrap().into_iter().map(|(name, text)| format!("{name} {text:?}")).collect::<Vec<_>>();
-        assert!(conditions(r#""a.patch" "b.patch""#).is_empty() && conditions("").is_empty());
-        assert_eq!(
-            conditions(r#""a" {os = "win32" | !(arch != "arm64")} "b" {os-version >= "20" & flag}"#),
-            [r#"arch Some("arm64")"#, "flag None", r#"os Some("win32")"#, "os-version None"]
-        );
-        assert_eq!(conditions(r#""a" {"%{os}%" = "linux"}"#), ["%{os}% None"]);
         for more in ["build-test: [[\"sh\"]]", "build-doc: [[\"sh\"]]", "run-test: [[\"sh\"]]", "depexts: [[\"x\"]]", "flags: [plugin]", "odd: \"x\""]
         {
             assert!(!with("patches:", &format!("{more}\npatches:")).is_plain(), "{more}");
@@ -831,6 +846,38 @@ extra-files: [["two.patch" "sha256=33"]]
             let other = with(old, new);
             assert_eq!((one.differs(&other).as_deref(), other.differs(&one).as_deref()), (Some(at), Some(at)));
         }
+    }
+
+    #[test]
+    fn a_condition_says_whether_a_patch_is_applied() {
+        let here = |name: &str| {
+            let known = [("os", "linux"), ("arch", "arm64"), ("os-distribution", "ubuntu"), ("os-version", "20.10"), ("flag", "true")];
+            known.iter().find(|(n, _)| *n == name).map(|(_, value)| value.to_string())
+        };
+        for (condition, is) in [
+            ("os = \"linux\"", Some(true)),
+            ("os != \"linux\"", Some(false)),
+            // As base v0.17.1 and z3 have them.
+            ("arch=\"arm64\" & os=\"macos\"", Some(false)),
+            ("(os-family = \"suse\" | os = \"win32\") | (os-distribution = \"ubuntu\" & os-version <= \"20.04\")", None),
+            ("os = \"win32\" | os-distribution = \"ubuntu\" & os-version <= \"20.04\"", Some(false)),
+            ("os = \"linux\" | os = \"macos\" & arch = \"x86_64\"", Some(true)),
+            ("(os = \"linux\" | os = \"macos\") & arch = \"x86_64\"", Some(false)),
+            ("os-version >= \"20.9\"", Some(true)),
+            ("!(os = \"linux\")", Some(false)),
+            ("!os = \"macos\"", Some(true)),
+            ("flag & !false", Some(true)),
+            ("nobody", None),
+            ("nobody & os = \"macos\"", Some(false)),
+            ("nobody | os = \"macos\"", None),
+            ("\"%{os}%\" = \"linux\"", None),
+            ("?os", None),
+        ] {
+            let patches = format!("\"a.patch\" {{{condition}}} \"b.patch\"");
+            let want = vec![("a.patch".to_string(), is), ("b.patch".to_string(), Some(true))];
+            assert_eq!(applied(&patches, &here).unwrap(), want, "{condition}");
+        }
+        assert!(applied("", &here).unwrap().is_empty() && applied("{os = \"linux\"}", &here).is_err());
     }
 
     /// opam writes its own form of a file into a switch, which `opam lint --normalise` prints. That one says the same. OPAM_FORMS is

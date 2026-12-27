@@ -2215,7 +2215,7 @@ fn ocaml_packages_in_the_den() {
     refused(&with_patch("a.patch", ""), "opam applies other patches to bytes_plus v0.9");
     refused(&with_patch("b.patch", "\"a.patch\" {os != \"win32\"}"), "opam puts other files beside bytes_plus v0.9 than the report says: a.patch");
     let nowhere = vox_release(&w, "bytes_plus", "v0.9", "as-published", |r| r["patches"] = "\"a.patch\" {os != \"win32\"}".into());
-    refused(&nowhere, "has a patch that opam applies by `os`, and has to say in `system` what that was");
+    refused(&nowhere, "opam applies a.patch only under a condition, and the report about bytes_plus v0.9 doesn't say in `system` what decides it");
     copy(&w.at("den"), &w.at("trial"));
     w.ok(".", &["den", "opam", "trial", &with_patch("a.patch", "\"a.patch\" {os != \"win32\"}"), "--repository", "opam", "--repository", "ox"]);
     std::fs::remove_dir_all(w.at("opam/packages/bytes_plus/bytes_plus.v0.9/files")).unwrap();
@@ -2346,6 +2346,28 @@ fn ocaml_packages_in_the_den() {
         &[],
     );
     assert!(!good && said.contains("read: ensures fine\n  read: now takes for granted: ensures fine\n"), "{said}");
+    // What was taken for granted and is proved now is no loss.
+    let proved = |r: &mut Value| {
+        asked(r);
+        let limit = &mut r["verdicts"]["functions"][0];
+        limit["given"] = serde_json::json!([]);
+        limit["asked"].as_array_mut().unwrap().push(serde_json::json!({"text": "requires small", "verdict": "proved"}));
+    };
+    let (good, said) = trial(&proved, "1.0.2", &[]);
+    assert!(good, "{said}");
+    // Nobody is asked about a count, so whoever checks the den hears of one that says less.
+    let again = vox_release(&w, "tally", "1.0", "new", |r| {
+        r["checked"]["version"] = "0.9.0".into();
+        r["verdicts"]["functions"][0]["given"] = serde_json::json!(["requires small", "requires false"]);
+    });
+    w.ok(".", &["den", "recount", "trial", &again]);
+    w.ok(".", &["den", "sign", "trial", "--key", "den.key"]);
+    w.ok(".", &["den", "site", "trial"]);
+    let said = w.ok(".", &["den", "check", "trial", "--base", "den"]);
+    assert!(
+        said.contains("look at this: vox:tally 1.0, checked again with vox 0.9.0, says less: limit: now takes for granted: requires false"),
+        "{said}"
+    );
     assert!(take(&vox_release(&w, "tally", "1.1", "new", weaken), &["--approve", "contracts"]).0);
     // Whoever checks a den that somebody changed sees what taking it in asks for.
     w.sign();
@@ -2609,7 +2631,7 @@ esac
         std::fs::write(w.at("os"), os).unwrap();
         let (found, said) = run(&["opam", "--check"]);
         assert!(found == Some(code) && said.contains("cards 1: "), "{os}: {said}");
-        assert_eq!(said.contains("opam applies its patches by `os`, which is macos here and was linux for the report"), code == 1, "{said}");
+        assert_eq!(said.contains("nothing is proved about it with the patches for this system\n    opam applies one.patch here, and didn't where the package was checked"), code == 1, "{said}");
     }
 
     // A newer report about another compiler is no report about this one, and an older one still is.

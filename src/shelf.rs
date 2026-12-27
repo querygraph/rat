@@ -430,7 +430,7 @@ impl<L: Language> Shelf for Of<L> {
     }
 
     fn news(&self, folder: &Folder, base: &Folder) -> Result<Vec<String>> {
-        let (proofs, mut news) = (Proofs::read(folder)?, vec![]);
+        let (proofs, before, mut news) = (Proofs::read(folder)?, Proofs::read(base)?, vec![]);
         for name in names::<L>(folder)? {
             let (index, old) = (index::<L>(folder, &name)?.context("no index")?, index::<L>(base, &name)?);
             for (n, release) in index.versions.iter().enumerate() {
@@ -440,7 +440,7 @@ impl<L: Language> Shelf for Of<L> {
                     // As it was when this one came in: later counts of the one before can say more or less.
                     let last = n.checked_sub(1).map(|before| &index.versions[before]).map(|before| {
                         let (key, version) = (L::in_counts(&name), before.version().to_string());
-                        let then = proofs.counted(&key, &version).filter(|c| c.first <= release.published()).filter_map(|c| c.report.as_deref());
+                        let then = proofs.counted(&key, &version).filter(|c| c.first < release.published()).filter_map(|c| c.report.as_deref());
                         read_report::<L>(folder, then.last().unwrap_or(before.report()))
                     });
                     let last = last.transpose()?;
@@ -450,6 +450,18 @@ impl<L: Language> Shelf for Of<L> {
                         let what = if lost.is_empty() { String::new() } else { format!(": {}", lost.join("; ")) };
                         news.push(format!("{}{name} {version} asks for {}{what}", L::PREFIX, asks.join(", ")));
                     }
+                }
+                // Whoever checks a release again doesn't ask, and the next release is held against what came out.
+                let key = L::in_counts(&name);
+                let known: Vec<&str> = before.counted(&key, &version).filter_map(|c| c.report.as_deref()).collect();
+                let mut last = read_report::<L>(folder, release.report())?;
+                for hash in proofs.counted(&key, &version).filter_map(|c| c.report.as_deref()) {
+                    let new = read_report::<L>(folder, hash)?;
+                    let lost = if known.contains(&hash) { vec![] } else { new.lost(&last) };
+                    if !lost.is_empty() {
+                        news.push(format!("{}{name} {version}, checked again with {}, says less: {}", L::PREFIX, new.compiler(), lost.join("; ")));
+                    }
+                    last = new;
                 }
             }
         }

@@ -46,6 +46,8 @@ enum State {
     Unsure,
     /// The files are the same, and the switch has another compiler than the report is about.
     Compiler,
+    /// opam applies other patches on this system than where the package was checked, or rat can't tell.
+    System,
     /// The den knows the package, and not this version of it.
     Unknown,
     /// It is in the project's lock and not installed, so nothing says which files it will be.
@@ -59,6 +61,7 @@ impl State {
             State::Other => "other",
             State::Unsure => "unsure",
             State::Compiler => "compiler",
+            State::System => "system",
             State::Unknown => "unknown",
             State::Absent => "absent",
         }
@@ -200,12 +203,9 @@ fn look(client: &mut Client) -> Result<Vec<Found>> {
                     state = State::Compiler;
                     also.push((format!("the report is about {}, and this switch has {}", report.compiled_by(), compiler(&switch)), false));
                 }
-                if let Some((name, there)) = report.other_patches(|name| opam(&["var", name]).ok())?
-                    && state == State::Same
-                {
-                    state = State::Unsure;
-                    let here = opam(&["var", &name]).unwrap_or_else(|_| "nothing".into());
-                    also.push((format!("opam applies its patches by `{name}`, which is {here} here and was {there} for the report"), false));
+                if let Some(why) = report.other_patch(|name| opam(&["var", name]).ok())? {
+                    state = if state == State::Same { State::System } else { state };
+                    also.push((why, false));
                 }
                 // Another version below can have another type or another rule, so people have to hear of it.
                 if let [first, more @ ..] = report.others(|name| version_of(&switch, name)).as_slice() {
@@ -249,13 +249,20 @@ fn used() -> Result<Vec<Used>> {
     Ok(names.split_whitespace().map(|n| Used { name: n.into(), address: all.get(n).cloned().unwrap_or_default() }).collect())
 }
 
-/// Whether it is one of this den's, under whatever name. A den on this machine is one that somebody tries out.
-fn is_ours(client: &Client, used: &Used, place: &str) -> bool {
-    // opam writes a folder as an address, and somebody may leave out the `s`.
-    let whole = |address: &str| address.trim_start_matches("file://").replacen(&HOME.replacen("https", "http", 1), HOME, 1);
-    let address = whole(&used.address);
-    let Some(den) = address.trim_end_matches('/').strip_suffix(place).and_then(|d| d.strip_suffix('/')) else { return false };
-    den == HOME || den == whole(client.url()) || den.starts_with("http://127.0.0.1:") || den.starts_with("http://localhost:")
+/// The den that a repository belongs to by its address. opam writes a folder as an address, and somebody may leave out the `s`.
+fn den_of(address: &str) -> String {
+    let address = address.trim_start_matches("file://").trim_end_matches('/');
+    let folder = std::fs::canonicalize(address).ok().and_then(|f| f.to_str().map(str::to_string));
+    folder.unwrap_or_else(|| address.replacen(&HOME.replacen("https", "http", 1), HOME, 1))
+}
+
+/// Whether it is one of this den's, under whatever name. A den in a folder is a copy to try out: its opam files name their archives
+/// at the public den, and somebody may serve it on this machine.
+fn is_ours(den: &str, address: &str, place: &str) -> bool {
+    let Some(from) = address.trim_end_matches('/').strip_suffix(place).and_then(|d| d.strip_suffix('/')) else { return false };
+    let local = |address: &str| ["http://127.0.0.1:", "http://localhost:"].iter().any(|l| address.starts_with(l));
+    let (from, den) = (den_of(from), den_of(den));
+    from == den || ((local(&den) || !den.starts_with("http")) && (from == HOME || local(&from)))
 }
 
 /// What opam has of a repository of the den.
@@ -293,7 +300,12 @@ fn files(folder: &Path) -> Result<BTreeMap<String, Option<Vec<u8>>>> {
 fn kept(client: &mut Client) -> Result<Vec<Kept>> {
     let mut all = vec![];
     for used in used()? {
-        let Some((_, place)) = NAMES.into_iter().find(|(_, place)| is_ours(client, &used, place)) else { continue };
+        let Some((_, place)) = NAMES.into_iter().find(|(_, place)| is_ours(client.url(), &used.address, place)) else {
+            if den_of(&used.address).starts_with(HOME) {
+                eprintln!("note: rat didn't check the repository `{}` of {HOME}, because this project's den is {}", used.name, client.url());
+            }
+            continue;
+        };
         let name = used.name;
         let folder = PathBuf::from(opam(&["var", "root"])?).join("repo").join(&name);
         if !folder.is_dir() {
@@ -332,7 +344,7 @@ fn add(client: &mut Client, asked: &Asked) -> Result<()> {
     }
     let has = used()?;
     for ((name, place), served) in NAMES.into_iter().zip(served) {
-        if !served || (place != NEW && !asked.copies) || has.iter().any(|u| is_ours(client, u, place)) {
+        if !served || (place != NEW && !asked.copies) || has.iter().any(|u| is_ours(client.url(), &u.address, place)) {
             continue;
         }
         if let Some(other) = has.iter().find(|u| u.name == name) {
@@ -355,7 +367,7 @@ fn add(client: &mut Client, asked: &Asked) -> Result<()> {
 
 pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
     if asked.remove {
-        for used in used()?.iter().filter(|u| NAMES.iter().any(|(_, place)| is_ours(&client, u, place))) {
+        for used in used()?.iter().filter(|u| NAMES.iter().any(|(_, place)| is_ours(client.url(), &u.address, place))) {
             opam(&["repository", "remove", &used.name, "--this-switch"])?;
             println!("Took the repository `{}` out of this switch. What is installed stays.", used.name);
         }
@@ -365,7 +377,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         add(&mut client, asked)?;
     }
     let (found, kept) = (look(&mut client)?, kept(&mut client)?);
-    let is_wrong = |state: State| matches!(state, State::Other | State::Unsure | State::Compiler);
+    let is_wrong = |state: State| matches!(state, State::Other | State::Unsure | State::Compiler | State::System);
     let wrong = found.iter().filter(|f| is_wrong(f.state)).count();
     let taken_back = found.iter().filter(|f| !is_wrong(f.state) && f.also.iter().any(|(_, bad)| *bad)).count();
     if asked.json {
@@ -385,6 +397,7 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
                 State::Other => "this isn't what the den signed, so the den's report isn't about it".into(),
                 State::Unsure => format!("{}, if it is the same package: opam's file has no sha256 or sha512 of it", f.note),
                 State::Compiler => "nothing is proved about it with this compiler".into(),
+                State::System => "nothing is proved about it with the patches for this system".into(),
                 State::Unknown => "the den has reports only about other versions".into(),
                 State::Absent => format!("{}. It isn't installed", f.note),
             };
@@ -429,4 +442,41 @@ pub fn run(mut client: Client, asked: &Asked) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repository_belongs_to_one_den() {
+        let folder = tempfile::tempdir().unwrap();
+        let den = folder.path().join("den");
+        std::fs::create_dir(&den).unwrap();
+        let den = den.to_str().unwrap();
+        let at = |den: &str| format!("{den}/opam/new");
+        for (client, address, ours) in [
+            (HOME, at(HOME), true),
+            (HOME, at("http://den.rattle.fast"), true),
+            (HOME, at("http://127.0.0.1:80/den"), false),
+            (HOME, at(den), false),
+            ("https://den.example", at("https://den.example"), true),
+            ("https://den.example", at(HOME), false),
+            // One in a folder is a copy to try out.
+            (den, at(den), true),
+            (den, format!("file://{}/", at(den)), true),
+            (den, at(HOME), true),
+            (den, at("http://127.0.0.1:80/den"), true),
+            (den, at("https://den.example"), false),
+            (den, "https://opam.ocaml.org".into(), false),
+        ] {
+            assert_eq!(is_ours(client, &address, NEW), ours, "{client} {address}");
+        }
+        #[cfg(unix)]
+        {
+            let link = folder.path().join("link");
+            std::os::unix::fs::symlink(den, &link).unwrap();
+            assert!(is_ours(link.to_str().unwrap(), &at(den), NEW) && is_ours(den, &at(link.to_str().unwrap()), NEW));
+        }
+    }
 }
