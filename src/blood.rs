@@ -101,6 +101,8 @@ struct Safety {
     proved: usize,
     total: usize,
     at_run_time: Vec<String>,
+    /// Functions that Blood's prover left out. Their checks aren't in the numbers above.
+    skipped_functions: usize,
     unavailable: Option<String>,
 }
 
@@ -226,15 +228,23 @@ impl Report {
             n => format!("The den ran {} itself, compiled, and all passed. The interpreter ran out of time.", count(n, "test")),
         };
         let left = safety.at_run_time.len();
-        let safe = match (&safety.unavailable, safety.total) {
+        let skipped = safety.skipped_functions;
+        let mut safe = match (&safety.unavailable, safety.total) {
             (Some(_), _) => "Not measured.".into(),
+            (None, 0) if skipped > 0 => "Blood’s prover found no overflow or bounds check in what it read.".into(),
             (None, 0) => "Its own code needs no overflow or bounds check.".into(),
+            (None, n) if left == 0 && skipped > 0 => {
+                format!("Blood proved the {} that it looked at in advance.", count(n, "overflow and bounds check"))
+            }
             (None, n) if left == 0 => format!("Blood proved all {} in advance.", count(n, "overflow and bounds check")),
             (None, n) => {
                 let proved = safety.proved;
                 format!("Blood proved {proved} of {} in advance. The other {left} can stop the program.", count(n, "overflow and bounds check"))
             }
         };
+        if safety.unavailable.is_none() && skipped > 0 {
+            safe += &format!(" It skipped {}, so nothing is known about the checks there.", count(skipped, "function"));
+        }
         let stated = match self.contracts() {
             (0, 0) => "It states none.".into(),
             (r, e) => {
@@ -687,6 +697,18 @@ mod tests {
             assert!(said.contains(why), "{at} {value}: {said}");
         }
         assert!(report(|r| r["tests"]["vm"] = serde_json::json!({"stopped_after_seconds": 60})).is_ok());
+    }
+
+    #[test]
+    fn skipped_functions_are_never_called_proved() {
+        let said = |proved: usize, left: &[&str], skipped: usize| {
+            let safety = serde_json::json!({"proved": proved, "total": proved + left.len(), "at_run_time": left, "skipped_functions": skipped});
+            report(|r| r["safety"] = safety).unwrap().said()[1].1.clone()
+        };
+        assert_eq!(said(5, &[], 0), "Blood proved all 5 overflow and bounds checks in advance.");
+        for text in [said(5, &[], 2), said(0, &[], 2), said(1, &["a.blood:1"], 2)] {
+            assert!(text.contains("skipped 2 functions") && !text.contains("all") && !text.contains("needs no"), "{text}");
+        }
     }
 
     #[test]

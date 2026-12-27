@@ -3,6 +3,7 @@
 ## Next
 
 - A den can hold packages for Blood too, on a shelf of their own under the same signature. `den blood DEN FOLDER` takes in a release that was checked in a container: a report and a Git bundle. The ordinary `blood pkg add` installs it from the den, which serves a plain Git repository for each package. `search` and `info` show them as `blood:NAME`, and the two languages have a front page each. A den without Blood packages looks and reads as before.
+- The page of a Blood package says how many functions Blood’s prover skipped, and then doesn’t say that all checks are proved.
 - `den check` covers both languages at once, so a change in either has to pass the checks of the whole den.
 - Continuous Proving. `den reprove DEN` proves a den's releases again, from nothing and with the newest versions below them, and puts what comes out in `assets/proofs.json`, which `den.signed` covers. Runs that find the same only count up. `den check` and every client refuse a den whose record lost or changed an entry, and a failure stays on the page. `den record DEN FILE` takes the results of other provers.
 - `audit` says when the den last proved a release again, whether that was with the project's own versions, and if it failed. `info` shows the whole record.
