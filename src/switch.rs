@@ -36,7 +36,7 @@ struct Found {
 enum State {
     /// It was built from the very files that the den's report is about.
     Same,
-    /// opam built it from other files, or it only has the name of a package that this den had first.
+    /// opam built it from other files or with other commands, or it only has the name of a package that this den had first.
     Other,
     /// opam's file names the archive only by MD5, or not at all.
     Unsure,
@@ -135,7 +135,13 @@ fn look(client: &mut Client) -> Result<Vec<Found>> {
             (Some(_), None) => State::Absent,
             (Some(release), Some((_, folder))) => {
                 let text = String::from_utf8(util::read(&folder.join("opam"))?).with_context(|| format!("the opam file of {name} isn't text"))?;
-                compare(release, &File::parse(&text).and_then(|f| f.sources()).with_context(|| format!("in the opam file of {name}"))?)
+                let has = File::parse(&text).with_context(|| format!("in the opam file of {name}"))?;
+                // The den has the opam file only of what it serves itself. opam's own repository can change those of all others.
+                let signed = vox::opam_file(client, release)?;
+                match signed.map(|text| File::parse(&text)).transpose()? {
+                    Some(signed) if signed.runs() != has.runs() => State::Other,
+                    _ => compare(release, &has.sources().with_context(|| format!("in the opam file of {name}"))?),
+                }
             }
         };
         let note = release.map(|r| vox::latest(client, &name, r).map(|report| report.note())).transpose()?.unwrap_or_default();

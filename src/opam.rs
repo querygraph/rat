@@ -177,6 +177,19 @@ impl File {
         }
     }
 
+    /// The commands that opam runs for it, and what changes the files before that. opam writes a list of one thing without
+    /// the list.
+    pub fn runs(&self) -> Vec<(&'static str, Vec<Value>)> {
+        fn bare(value: &[Value]) -> &[Value] {
+            match value {
+                [Value::List(inner)] if inner.len() == 1 => bare(inner),
+                other => other,
+            }
+        }
+        let fields = ["build", "install", "remove", "patches", "substs", "build-env"];
+        fields.into_iter().filter_map(|f| self.field(f).filter(|v| *v != [Value::List(vec![])]).map(|v| (f, bare(v).to_vec()))).collect()
+    }
+
     /// All that opam builds from, in order: the archive, and then what is added to it.
     pub fn sources(&self) -> Result<Vec<Source>> {
         let mut all = vec![];
@@ -570,6 +583,25 @@ extra-files: [["two.patch" "sha256=33"]]
             assert_eq!(flags(&taken), [Value::List(vec![word("plugin"), word("avoid-version")])]);
             assert!(taken.contains("flags: [plugin avoid-version]\npatches:"));
         }
+    }
+
+    /// opam writes its own form of a file into a switch. That one runs the same: OPAM_REPO=~/.opam/repo OPAM_SWITCH=~/.opam/default
+    #[test]
+    #[ignore]
+    fn an_installed_file_runs_what_the_published_one_does() {
+        let at = |name: &str| std::path::PathBuf::from(std::env::var(name).unwrap());
+        let read = |path: std::path::PathBuf| std::fs::read_to_string(path.join("opam")).ok().and_then(|t| File::parse(&t).ok());
+        let (mut same, mut other) = (0, vec![]);
+        for entry in std::fs::read_dir(at("OPAM_SWITCH").join(".opam-switch/packages")).unwrap().flatten() {
+            let title = entry.file_name().into_string().unwrap();
+            let Some((name, _)) = title.split_once('.') else { continue };
+            let published: Vec<File> =
+                ["ox", "default"].iter().filter_map(|r| read(at("OPAM_REPO").join(r).join("packages").join(name).join(&title))).collect();
+            let Some(has) = read(entry.path()).filter(|_| !published.is_empty()) else { continue };
+            if published.iter().any(|p| p.runs() == has.runs()) { same += 1 } else { other.push(title) }
+        }
+        println!("{same} run the same, {} don't: {other:?}", other.len());
+        assert!(same > 10);
     }
 
     /// Every file in a copy of opam's repository: OPAM_REPO=~/.opam/repo/default

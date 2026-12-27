@@ -585,6 +585,13 @@ pub fn latest(client: &mut Client, name: &str, release: &Release) -> Result<Repo
     shelf::fetch_report::<Vox>(client, hash)
 }
 
+/// The signed `opam` file of a release that the den serves itself.
+pub fn opam_file(client: &Client, release: &Release) -> Result<Option<String>> {
+    let Some(hash) = &release.opam else { return Ok(None) };
+    let file = client.report(&part_path(hash, "opam"), hash)?;
+    Ok(Some(String::from_utf8(file).context("the den's opam file isn't text")?))
+}
+
 /// What Vox said about each function of NAME or NAME@VERSION, and about what.
 pub fn verdicts(client: &mut Client, wanted: &str) -> Result<(String, Verdicts)> {
     let (name, version) = wanted.split_once('@').map_or((wanted, None), |(n, v)| (n, Some(v)));

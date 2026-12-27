@@ -2262,6 +2262,19 @@ esac
         std::fs::remove_dir_all(w.at("prefix/.opam-switch/packages").join(title)).unwrap();
     }
 
+    // The den has the opam file of what it serves, so another command is seen too. opam writes a file in its own form.
+    let hash = serde_json::from_slice::<Value>(&std::fs::read(w.at("den/vox/index/tally.json")).unwrap()).unwrap();
+    let own = std::fs::read_to_string(w.at(&format!("den/vox/parts/{}/opam", hash["versions"][0]["opam"].as_str().unwrap()))).unwrap();
+    for (build, code) in [("[[\"dune\" \"build\" \"-p\" name \"-j\" jobs]]", 0), ("[[\"dune\" \"build\" \"-p\" name] [\"rm\" \"x\"]]", 1)] {
+        let file = own.replace("[\"dune\" \"build\" \"-p\" name \"-j\" jobs]", build);
+        assert_ne!(file, own);
+        has("tally.1.0", file.trim_start_matches("opam-version: \"2.0\"\n"));
+        has("bytes_plus.v0.9", &url(&sha512));
+        let (found, said) = run(&["opam", "--check"]);
+        assert!(found == Some(code) && said.contains("tally 1.0: ") && (code == 0) != said.contains("this isn't what the den signed"), "{said}");
+    }
+    std::fs::remove_dir_all(w.at("prefix/.opam-switch/packages/tally.1.0")).unwrap();
+
     // A lock names versions. What isn't installed isn't checked.
     std::fs::remove_dir_all(w.at("prefix/.opam-switch/packages/bytes_plus.v0.9")).unwrap();
     let lock = "opam-version: \"2.0\"\ndepends: [\n  \"bytes_plus\" {= \"v0.9\"}\n  \"dune\" {= \"3.20\"}\n]\n";

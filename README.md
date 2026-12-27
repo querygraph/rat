@@ -234,7 +234,8 @@ The two repositories tell rat whose name `tally` is.
 
 In a project, `rat opam` adds the den to the opam switch in use and says what is proved about the packages that it has, and
 `--copies` adds the changed copies. opam checks no den's signature. `rat opam --check` does, for CI: it fails if a package was built
-from other files than the den signed, or only has the name of one. `rat opam --remove` goes back.
+from other files than the den signed, or only has the name of one. For a package that the den serves, it also compares the commands
+that opam runs. For one from opam's own repository it can't: only that repository has those. `rat opam --remove` goes back.
 
 The verdicts hold for OxCaml and not for stock OCaml. The public den has no OCaml packages yet.
 
