@@ -458,6 +458,11 @@ impl Client {
         self.blob(&blood::report_path(sha256), sha256).context("can't get the den's report about a Blood package")
     }
 
+    /// Rox's report with this hash.
+    pub fn rox_report(&self, sha256: &str) -> Result<Vec<u8>> {
+        self.blob(&rox::report_path(sha256), sha256).context("can't get Rox's report")
+    }
+
     /// Every scute in the den.
     pub fn names(&mut self) -> Result<Vec<String>> {
         Ok(self.root()?.packages.keys().cloned().collect())

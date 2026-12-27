@@ -24,6 +24,7 @@ mod util;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use grotto_verdicts::Verdict;
 use manifest::{Cap, ROX};
 use project::{Member, Mode, Project};
 use proofs::Outcome;
@@ -201,6 +202,9 @@ enum Cmd {
     /// Show a package, or a roxified crate as rox:NAME
     Info {
         name: String,
+        /// What Rox found about each function of rox:NAME, or of rox:NAME@VERSION
+        #[arg(long)]
+        functions: bool,
         #[arg(long)]
         json: bool,
     },
@@ -541,7 +545,8 @@ fn go(cli: Cli) -> Result<()> {
         Cmd::Outdated { json } => outdated::run(&open()?, json),
         Cmd::Audit { json } => audit(&open()?, json),
         Cmd::Search { words, json } => search(any_client(offline, &only)?, &words, json),
-        Cmd::Info { name, json } => info(any_client(offline, &only)?, &name, json),
+        Cmd::Info { name, functions: true, json } => functions(any_client(offline, &only)?, &name, json),
+        Cmd::Info { name, functions: false, json } => info(any_client(offline, &only)?, &name, json),
         Cmd::Map { patterns, json } => map::list(&open()?, &patterns, json),
         Cmd::Show { name, json } => map::show(&open()?, &name, json),
         Cmd::Diff { name, old, new, json } => diff(offline, &only, name, old, new, json),
@@ -1592,6 +1597,65 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
                 if check.why.is_empty() { String::new() } else { format!(". {}", check.why) }
             );
         }
+    }
+    Ok(())
+}
+
+/// What Rox found about each function of a crate. With `--json` it is `verdicts-1`, which `rox verdicts` and `vox verdicts` print too.
+fn functions(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
+    if let Some(name) = name.strip_prefix(blood::PREFIX) {
+        bail!("the functions of a Blood package are on its page: {}/blood/p/{name}.html", den::HOME);
+    }
+    let Some(wanted) = name.strip_prefix(ROX) else {
+        bail!(
+            "Rattle proves a package as a whole, so `rat info {name}` says it for all its functions. `rat map` lists them for a project that uses it"
+        );
+    };
+    let (name, version) = wanted.split_once('@').map_or((wanted, None), |(n, v)| (n, Some(v)));
+    let index = client.copies(name)?.with_context(|| format!("the den has no roxified `{name}`"))?;
+    let version = match version {
+        Some(v) => Version::parse(v).with_context(|| format!("{v} is no version"))?,
+        None => den::best(&index).or(index.versions.last()).context("it has no release")?.version.clone(),
+    };
+    let copy = client.copy(name, &version)?;
+    let what = format!("{name} {}", copy.shown());
+    let Some(record) = copy.standing().last() else {
+        bail!(
+            "the den has no report of Rox about {what}{}",
+            if copy.best_proof().is_some() { ". It was proved as a whole, to have no undefined behavior" } else { "" }
+        );
+    };
+    let said = copy.verdicts(&client.rox_report(&record.report)?)?;
+    if as_json {
+        print!("{}", said.write());
+        return Ok(());
+    }
+    let words = [Verdict::Proved, Verdict::Partial, Verdict::Refuted, Verdict::Open, Verdict::Unknown];
+    let counts = words.iter().map(|w| (said.functions.iter().filter(|f| f.verdict == *w).count(), w.word())).filter(|c| c.0 > 0);
+    let counts: Vec<String> = counts.map(|(n, word)| format!("{n} {word}")).collect();
+    println!(
+        "{what}, with features [{}]: {}{}{}",
+        record.features.as_ref().unwrap_or(&copy.origin.features).join(", "),
+        count(said.functions.len(), "function"),
+        if counts.is_empty() { "" } else { ", " },
+        counts.join(", ")
+    );
+    for f in &said.functions {
+        println!("  {:<8} {}  {}:{}", f.verdict.word(), f.function, f.file, f.line);
+        if f.verdict != Verdict::Proved {
+            for each in f.asked.iter().filter(|a| a.verdict != Verdict::Proved) {
+                println!("           {}: {}", each.text, each.verdict.word());
+            }
+            if let Some(why) = f.why.first().filter(|w| !f.given.contains(&w.message)) {
+                println!("           {}", why.message.lines().next().unwrap_or_default());
+            }
+        }
+        for given in &f.given {
+            println!("           given: {given}");
+        }
+    }
+    if copy.unsafe_code != Some(false) {
+        println!("It has unsafe code, so this doesn't count for a Cargo build unless its profile has {}", rox::LIKE_RATTLE.replace('\n', ", "));
     }
     Ok(())
 }

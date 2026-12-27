@@ -718,6 +718,29 @@ fn a_crate_as_published() {
     assert!(!text.contains("secret"));
     std::fs::write(&place, text.replace("as-published-1", "roxified-1")).unwrap();
     w.fails(".", &["den", "check", "den"], "whether it was changed");
+
+    std::fs::write(&place, text).unwrap();
+
+    // What Rox found about each function, in the form that its own `rox verdicts` prints. It has no file for these.
+    w.sign();
+    w.fails(".", &["info", "rox:some-crate", "--functions"], "can't read Rox's report about some-crate 1.2.0");
+    better["functions"] = serde_json::json!([
+        {"id": "fine", "file": "lib.rs", "line": 1, "safe": "yes", "panics": "never", "ends": "yes", "rules": []},
+        {"id": "S::<T>::far", "file": "far/off.rs", "line": 7, "safe": "unknown", "panics": "may", "ends": "not asked", "rules": []}
+    ]);
+    write("best.json", &better.to_string());
+    let (good, said) = run(&["--report", "best.json", "--withdraw", "It names no files"]);
+    assert!(good, "{said}");
+    w.sign();
+    w.ok(".", &["den", "check", "den", "--base", "base"]);
+    let said = w.ok(".", &["info", "rox:some-crate@1.2.0", "--functions"]);
+    assert!(said.contains("some-crate 1.2.0, with features [") && said.contains("2 functions, 1 proved, 1 unknown"), "{said}");
+    assert!(said.contains("proved   fine  src/lib.rs:1") && said.contains("unknown  S::<T>::far  src/far/off.rs:7"), "{said}");
+    let said: Value = serde_json::from_str(&w.ok(".", &["info", "rox:some-crate", "--functions", "--json"])).unwrap();
+    assert!(said["format"] == "verdicts-1" && said["tool"] == "rox" && said["unit"] == "some-crate 1.2.0", "{said}");
+    assert!(said["functions"][0]["verdict"] == "proved" && said["functions"][1]["file"] == "src/far/off.rs", "{said}");
+    w.fails(".", &["info", "rox:some-crate@1.3.0", "--functions"], "the den has no roxified some-crate 1.3.0");
+    w.fails(".", &["info", "some-crate", "--functions"], "proves a package as a whole");
 }
 
 /// The den's host limits how often one address may ask.

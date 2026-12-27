@@ -14,7 +14,8 @@ use crate::den::{Folder, Proof, Prover, Release, pretty};
 use crate::manifest::{self, Cap, ROX};
 use crate::pack::Files;
 use crate::util;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use grotto_verdicts::{Verdicts, rox_check};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -293,6 +294,14 @@ impl Copy {
         Ok(())
     }
 
+    /// What a report of Rox about this copy says of each function, in the form that Rox and Vox share.
+    pub fn verdicts(&self, report: &[u8]) -> Result<Verdicts> {
+        let unit = format!("{} {}{}", self.name, self.shown(), if self.as_published() { "" } else { ", roxified" });
+        // The den overwrote the folder in the report, as that was on Rox's machine. The files start where the crate's root is.
+        let folder = self.root.rsplit_once('/').map_or("", |r| r.0);
+        rox_check::verdicts(&serde_json::from_slice(report)?, &unit, folder).map_err(|why| anyhow!("can't read Rox's report about {unit}. {why}"))
+    }
+
     /// Rox's reports that still stand. The newest says the most.
     pub fn standing(&self) -> impl DoubleEndedIterator<Item = &Record> {
         self.records.iter().filter(|r| r.withdrawn.is_none())
@@ -320,6 +329,11 @@ pub fn record_path(path: &str) -> Option<(u32, &str, Version)> {
 
 pub fn archive_path(name: &str, version: &Version, sha256: &str) -> String {
     format!("crates/{name}/{version}/{sha256}.crate")
+}
+
+/// Where a report of Rox is, from the den's top.
+pub fn report_path(sha256: &str) -> String {
+    format!("rox/reports/{sha256}.json")
 }
 
 /// Where Cargo looks for a crate's index.

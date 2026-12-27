@@ -4,6 +4,7 @@
 
 - `run --with FILE...` copies files into the folder where the program runs, under their own names. The program can change its copies, and they go when it ends.
 - With `--json`, each command prints one document, and its `format` names the form, such as `rat-prove-1`. Within a form, keys may be added and none goes or changes its meaning. `den reprove --json` and `den history --json` printed bare lists, which are now under `releases` and `lists`.
+- `info rox:NAME --functions` lists what Rox found about each function of a crate: what is proved, what isn't and why. With `--json` it prints `verdicts-1`, the form that `rox verdicts` and `vox verdicts` print too.
 - `prove --json` says where a proof fails: the message, the file, the line and the open goals.
 - `prove`, `test`, `audit` and the checks of `lock`, `bazel` and `cargo` end with 1 for an answer that isn't good, and with 2 if there is no answer, such as when Docker isn't running or time ran out.
 - `audit --json` lists a wrong hash as a row of its own, and goes on to the others.

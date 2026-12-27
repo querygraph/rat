@@ -60,6 +60,8 @@ adler2 2.0.1, as published on crates.io
 
 “Proved” means that Rattle proved the crate's code free of undefined behavior, with the features that it lists. It doesn't mean that the checksum is the right one: a Rust crate has no contracts that would say so. And it is about the code as Rattle compiles it, which is what you get here. Cargo compiles it with other settings, and [chapter 6](6-rust-crates.md) says when that matters.
 
+`rat info rox:NAME --functions` goes through the functions of a crate that Rox read, and says of each what is proved, what isn't and why. It takes `rox:NAME@VERSION` too. With `--json` it prints the form `verdicts-1`, for an editor or another program.
+
 ## See what it offers
 
 `rat map` lists what a package offers to others, with a pattern for the names. `rat show` has the details of one function:

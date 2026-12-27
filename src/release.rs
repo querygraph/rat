@@ -283,7 +283,7 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
         }
         rox::check_listed(&folder.0, copy).with_context(|| format!("Cargo can't use roxified {} {}", copy.name, copy.shown()))?;
         for record in &copy.records {
-            let bytes = util::read(&folder.0.join(format!("rox/reports/{}.json", record.report)))?;
+            let bytes = util::read(&folder.0.join(rox::report_path(&record.report)))?;
             if util::sha256(&bytes) != record.report {
                 bail!("a report about roxified {} {} was changed", copy.name, copy.version);
             }
