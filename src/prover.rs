@@ -95,7 +95,7 @@ impl Worker {
 /// `$d` is a new folder that goes when it ends.
 fn script(name: &str, script: &str, tar: &[u8]) -> Result<Output> {
     let whole = format!(
-        "exec 3<&0 < /dev/null; (cat <&3 > /dev/null; kill -TERM 0) & w=$!; mkdir -p /rat/run; find /rat/run -mindepth 1 -maxdepth 1 -mmin +2880 -exec rm -rf {{}} +; d=$(mktemp -d /rat/run/XXXXXX)
+        "exec 3<&0 < /dev/null; (cat <&3 > /dev/null; kill -TERM 0) & w=$!; mkdir -p /rat/run; find /rat/run -mindepth 1 -maxdepth 1 -mmin +2880 -exec rm -rf {{}} + 2> /dev/null || true; d=$(mktemp -d /rat/run/XXXXXX)
 trap 'kill $w 2> /dev/null; rm -rf \"$d\"' EXIT; trap 'exit 143' TERM INT
 {script}"
     );
