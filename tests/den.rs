@@ -1739,6 +1739,25 @@ fn blood_release(w: &World, version: &str, change: impl FnOnce(&mut Value)) -> S
 }
 
 #[test]
+fn a_program_gets_only_files() {
+    let w = World::new();
+    w.ok(".", &["new", "reader", "--bin"]);
+    for folder in ["a", "b"] {
+        std::fs::create_dir(w.at(folder)).unwrap();
+        std::fs::write(w.at(folder).join("data"), folder).unwrap();
+    }
+    // It says so before it compiles anything, so this needs no Docker.
+    for (with, why) in [
+        (vec!["../a/data", "../b/data"], "two of the files are called data"),
+        (vec!["../a"], "`--with` takes files, and ../a isn't one"),
+        (vec!["../none"], "can't read ../none"),
+    ] {
+        let args: Vec<&str> = ["run", "--with"].into_iter().chain(with).collect();
+        w.fails("reader", &args, why);
+    }
+}
+
+#[test]
 fn two_languages_in_one_den() {
     let w = World::new();
     w.publish("ferry", "0.1.0", F, "", 9);

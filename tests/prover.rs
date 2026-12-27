@@ -836,6 +836,35 @@ fn only_affected_tests_run() {
 
 #[test]
 #[ignore = "needs Docker"]
+fn a_program_gets_copies_of_files() {
+    let w = World::new();
+    w.ok(".", &["new", "reader", "--bin"]);
+    w.write(
+        "reader/src/main.rt",
+        r#"#![dialect(Rust)]
+fn main() {
+    for name in std::env::args().skip(1) {
+        println!("{name}: {:?}", std::fs::read_to_string(&name).ok());
+        println!("{:?}", std::fs::write(&name, "changed").is_ok());
+    }
+    println!("{:?}", std::fs::create_dir("made").is_ok() && std::fs::write("made/new", "x").is_ok());
+}
+"#,
+    );
+    w.write("words.txt", "scales");
+    w.write("reader/it's $HOME.txt", "odd");
+    w.write("empty", "");
+    let args = ["run", "--with", "../words.txt", "it's $HOME.txt", "--with", "../empty", "--", "words.txt", "it's $HOME.txt", "empty", "other"];
+    let said = "words.txt: Some(\"scales\")\ntrue\nit's $HOME.txt: Some(\"odd\")\ntrue\nempty: Some(\"\")\ntrue\nother: None\ntrue\ntrue\n";
+    // The second run gets copies again, and not what the first one wrote.
+    for _ in 0..2 {
+        assert_eq!(w.ok("reader", &args), said);
+    }
+    assert_eq!(std::fs::read_to_string(w.at("words.txt")).unwrap(), "scales");
+}
+
+#[test]
+#[ignore = "needs Docker"]
 fn an_optimized_program() {
     let w = World::new();
     w.ok(".", &["new", "fast", "--bin"]);

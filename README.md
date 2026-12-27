@@ -13,6 +13,7 @@ cargo install --git https://github.com/querygraph/rat
 ```
 rat new hello --bin && cd hello
 rat run                 # compile and run
+rat run --with FILE     # the same, with a copy of a file beside the program
 rat test                # run its tests
 rat prove               # check the proofs of this project and of all that it uses
 rat prove --only NAME   # while you work: check just some functions, which is no proof
@@ -28,7 +29,7 @@ rat clean               # free the disk that old proofs take
 [The Rat Guide](guide/README.md) takes you through all of it, one short chapter at a time.
 
 The first build downloads a pinned prover of 158 MB, which unpacks to 1.4 GB. Rattle compiles
-for x86-64 Linux only, so programs run in rat's container, on a Mac too.
+for x86-64 Linux only, so programs run in rat's container, on a Mac too. A program there sees only the files that you copy in.
 
 A Rattle package is called a *scute*. [DESIGN.md](DESIGN.md) says why rat works as it does, and what it can't do.
 

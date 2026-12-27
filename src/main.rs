@@ -102,8 +102,12 @@ enum Cmd {
         /// Optimize it. That takes longer to compile
         #[arg(long)]
         release: bool,
+        /// Copy these files into the folder where it runs, under their own names. It can change its copies, and they go when it ends
+        #[arg(long, value_name = "FILE", num_args = 1..)]
+        with: Vec<PathBuf>,
         #[arg(long)]
         locked: bool,
+        /// What the program gets as its arguments
         #[arg(last = true)]
         args: Vec<String>,
     },
@@ -462,7 +466,7 @@ fn go(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Run { release, locked, args } => {
+        Cmd::Run { release, with, locked, args } => {
             let project = open()?;
             let mut programs = vec![];
             for member in project.some()? {
@@ -475,11 +479,12 @@ fn go(cli: Cli) -> Result<()> {
                 [] => bail!("there is no program here to run, only a library"),
                 _ => bail!("which program? Say `-p NAME`, with one of {}", programs.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ")),
             };
+            let mut with = prover::handed(&with)?;
             let (bytes, is_program) = compile(&project, member, mode(locked), release)?;
             if !is_program {
                 bail!("this package is a library, so there is nothing to run");
             }
-            std::process::exit(prover::run(&bytes, &args)?)
+            std::process::exit(prover::run(&bytes, &args, &mut with)?)
         }
         Cmd::Test { names, ignored, affected, prove, timeout, locked, json } => {
             let asked = prover::Asked { filters: &names, ignored, seconds: timeout, known: BTreeSet::new() };

@@ -10,8 +10,9 @@ use anyhow::{Context, Result, bail};
 pub use grotto_prover::{RECIPE, rattle, told};
 use grotto_prover::{docker, processors, ran};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const RATTLE: &str = "https://github.com/anthropics/rattle";
@@ -239,19 +240,62 @@ pub fn build(units: &[&Unit], release: bool) -> Result<(Vec<u8>, String)> {
     Ok((done.stdout, said))
 }
 
-/// Run an executable in the container as nobody, so it can't touch the prover or its results.
-pub fn run(program: &[u8], args: &[String]) -> Result<i32> {
-    let place = format!("/rat/run/{}-{}", &util::sha256(program)[..16], std::process::id());
-    let name = container();
-    ran(&["exec", "-i", &name, "sh", "-ec", &format!("cat > {place} && chmod 755 {place}")], Some(&mut &*program))?;
-    let mut command = Command::new("docker");
-    command.args(["exec", "-i"]);
-    if std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-        command.arg("-t");
+/// Files that a program gets, each with the name that it sees. They are opened here, before anything is compiled, so a
+/// wrong name is known at once.
+pub fn handed(paths: &[PathBuf]) -> Result<Vec<(String, File)>> {
+    let mut files: Vec<(String, File)> = vec![];
+    for path in paths {
+        let shown = path.display();
+        if !std::fs::metadata(path).with_context(|| format!("can't read {shown}"))?.is_file() {
+            bail!("`--with` takes files, and {shown} isn't one");
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).with_context(|| format!("the name of {shown} isn't UTF-8"))?;
+        if files.iter().any(|f| f.0 == name) {
+            bail!("two of the files are called {name}, and the program could see only one of them");
+        }
+        files.push((name.to_string(), File::open(path).with_context(|| format!("can't read {shown}"))?));
     }
-    let status = command.args(["-u", "65534:65534", "-w", "/tmp", &name, &place]).args(args).status()?;
-    docker(&["exec", &name, "rm", "-f", &place], None)?;
-    Ok(status.code().unwrap_or(1))
+    Ok(files)
+}
+
+/// Whom programs and tests run as in the container.
+const NOBODY: &str = "65534:65534";
+
+/// Run an executable in the container as nobody, so it can't touch the prover or its results. It starts in a new folder
+/// with copies of the files that it was given, and what it writes there goes with the folder.
+pub fn run(program: &[u8], args: &[String], with: &mut [(String, File)]) -> Result<i32> {
+    let place = format!("/rat/run/{}-{}", &util::sha256(program)[..16], std::process::id());
+    let folder = format!("{place}.with");
+    let name = container();
+    let mut start = || -> Result<i32> {
+        ran(&["exec", "-i", &name, "sh", "-ec", &format!("cat > {place} && chmod 755 {place}")], Some(&mut &*program))?;
+        if !with.is_empty() {
+            // Root has no rights over others' files in this container, so nobody writes the copies itself.
+            ran(&["exec", &name, "mkdir", "-m", "777", &folder], None)?;
+        }
+        for (file, bytes) in with.iter_mut() {
+            // A read that fails here only ends the copy early, so its size has to be right too.
+            let size = bytes.metadata()?.len().to_string();
+            let steps =
+                "cat > \"$1\"; n=$(stat -c %s \"$1\"); [ \"$n\" = \"$2\" ] || { echo \"the copy has $n bytes, and the file $2\" >&2; exit 1; }";
+            let copy = ["exec", "-i", "-u", NOBODY, &name, "sh", "-ec", steps, "sh", &format!("{folder}/{file}"), &size];
+            ran(&copy, Some(bytes)).with_context(|| format!("can't copy {file} into the container"))?;
+        }
+        let mut command = Command::new("docker");
+        command.args(["exec", "-i"]);
+        if std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+            command.arg("-t");
+        }
+        let at = if with.is_empty() { "/tmp" } else { &folder };
+        let status = command.args(["-u", NOBODY, "-w", at, &name, &place]).args(args).status()?;
+        Ok(status.code().unwrap_or(1))
+    };
+    let ended = start();
+    if !with.is_empty() {
+        docker(&["exec", "-u", NOBODY, &name, "find", &folder, "-mindepth", "1", "-delete"], None)?;
+    }
+    docker(&["exec", &name, "rm", "-rf", &place, &folder], None)?;
+    ended
 }
 
 /// One `#[test]`, and how it went.
@@ -451,7 +495,7 @@ cat \"$t\"/*.said",
     );
     let ids: String = found.iter().filter(|(k, _)| k.runs).map(|(k, _)| format!("{}\n", k.id)).collect();
     if !ids.is_empty() {
-        let done = ran(&["exec", "-i", "-u", "65534:65534", "-w", "/tmp", container, "sh", "-c", &script], Some(&mut ids.as_bytes()))?;
+        let done = ran(&["exec", "-i", "-u", NOBODY, "-w", "/tmp", container, "sh", "-c", &script], Some(&mut ids.as_bytes()))?;
         for line in String::from_utf8_lossy(&done.stdout).lines() {
             let words: Vec<&str> = line.split(' ').collect();
             let [own, status, millis, out, err] = words[..] else { bail!("a test's result can't be read") };
