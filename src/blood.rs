@@ -164,9 +164,40 @@ struct Failed {
     failed: String,
 }
 
-/// A signature without the word that Blood puts there for each `ensures`. A function that promises more is still the same one.
+/// A signature without its `ensures`. A function that promises more is still the same one. Blood 0.0.24 leaves only the word there,
+/// and a later one may give the whole clause, so both have to come out as the same.
 fn plain_signature(signature: &str) -> String {
-    signature.split(' ').filter(|word| *word != "ensures").collect::<Vec<_>>().join(" ")
+    let (mut plain, mut rest) = (String::new(), signature);
+    while let Some(at) = rest.find(" ensures").filter(|at| rest[at + 8..].is_empty() || rest[at + 8..].starts_with(' ')) {
+        plain += &rest[..at];
+        rest = &rest[at + 8..];
+        if rest.trim_start().starts_with('{') {
+            let Some(end) = end_of_braces(rest) else { break };
+            rest = &rest[end..];
+        }
+    }
+    plain + rest
+}
+
+/// Where the first block in braces ends. Braces in a string don't count.
+fn end_of_braces(text: &str) -> Option<usize> {
+    let (mut deep, mut string, mut escaped) = (0usize, false, false);
+    for (at, c) in text.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if string => escaped = true,
+            '"' => string = !string,
+            '{' if !string => deep += 1,
+            '}' if !string => {
+                deep = deep.checked_sub(1)?;
+                if deep == 0 {
+                    return Some(at + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn is_name(name: &str) -> bool {
@@ -1033,6 +1064,21 @@ mod tests {
         let mut without = with(&["fn b()"], &[]);
         without.functions = vec![Function { name: "ferry.b".into(), public: true, proved: 0, open: vec![], skipped: None }];
         assert!(without.lost(&was).is_empty());
+    }
+
+    #[test]
+    fn a_signature_is_the_same_with_and_without_its_promises() {
+        for (signature, plain) in [
+            ("fn a(x: u64) -> u64", "fn a(x: u64) -> u64"),
+            ("fn a(x: u64) -> u64 ensures ensures", "fn a(x: u64) -> u64"),
+            ("fn a(x: u64) -> u64 ensures { n => n > 0 } ensures { n => { n < 9 } }", "fn a(x: u64) -> u64"),
+            ("fn a() requires x > 0 ensures { s => s != \"}\" } fails Bad", "fn a() requires x > 0 fails Bad"),
+            // What it doesn't understand stays, so that a change there isn't missed.
+            ("fn a() ensures { n => n", "fn a() { n => n"),
+            ("fn a(ensures_all: bool)", "fn a(ensures_all: bool)"),
+        ] {
+            assert_eq!(plain_signature(signature), plain);
+        }
     }
 
     #[test]
