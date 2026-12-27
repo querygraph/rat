@@ -501,7 +501,31 @@ fn a_den_says_how_it_is() {
     }
     w.ok(".", &["den", "site", "den"]);
     assert_eq!(status()["crates"].as_u64(), Some(1));
-    assert!(std::fs::read_to_string(w.at("den/index.html")).unwrap().contains("Not proved</a> <small>1</small>"));
+    let front = || std::fs::read_to_string(w.at("den/index.html")).unwrap();
+    assert!(front().contains("Not proved</a> <small>1</small>"));
+
+    // Who sent what, once the keeper says it.
+    assert!(!front().contains("Latest submitters"));
+    let people = |list: Value| std::fs::write(w.at("den/assets/people.json"), serde_json::json!({"format": 1, "people": list}).to_string()).unwrap();
+    people(serde_json::json!([
+        {"name": "late", "scutes": ["old", "not_here_yet"]},
+        {"name": "ghost", "link": "https://a.example/", "scutes": ["not_here_yet"]},
+        {"name": "me<b>", "link": "https://a.example/?a&b", "scutes": ["part", "whole"], "drops": ["nothing"]},
+        {"name": "Rox", "link": "https://b.example/", "roxies": true},
+        {"name": "early", "scutes": ["new"]},
+    ]));
+    w.ok(".", &["den", "site", "den"]);
+    let html = front();
+    let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("no {text} in {html}"));
+    // The newest first, and of two that came together the one that uses the other.
+    assert!(at("<strong><a href=\"https://b.example/\">Rox</a>") < at("<strong>early</strong>"));
+    assert!(at("<strong>early</strong>") < at("<a href=\"https://a.example/?a&amp;b\">me&lt;b&gt;</a>") && at(">whole</a>") < at(">part</a>"));
+    assert!(at(">part</a>") < at("<strong>late</strong>") && at("title=\"some-crate, a roxie\"") > 0);
+    assert!(!html.contains("ghost") && !html.contains("not_here_yet") && !html.contains(", a drop"));
+    assert!(html.contains("scute, a Rattle package") && html.contains("roxie, a changed Rust crate") && !html.contains("a Blood package</span>"));
+    w.ok(".", &["den", "check", "den"]);
+    people(serde_json::json!([{"name": "me", "link": "javascript:alert(1)", "scutes": ["part"]}]));
+    w.fails(".", &["den", "site", "den"], "the link of me isn't https");
 }
 
 #[test]

@@ -124,6 +124,13 @@ combination that passed, which rat doesn't do. rattlery takes packages that it m
 them. All of these hold packages of one language. We know of no other registry that also takes ordinary Rust crates, proved whole
 or in part, and says function by function what is open.
 
+## Who sent what
+
+`assets/people.json` says whose each name is, and the front page shows the latest submitters from it. The file has no dates and no
+versions, since those come from the shelves. The keeper writes it. It isn't under the signature: it proves nothing, and no client
+reads it. A name that somebody chose for the den has no link, because the same name elsewhere can be another person's. The page
+says submitter, since whoever sends a package didn't always write it.
+
 ## A second language
 
 One den, one key and one signed list hold packages for Rattle and for Blood. Each language has its own names, so both can have a

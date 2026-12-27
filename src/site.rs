@@ -3,6 +3,7 @@ use crate::backlog::{self, Backlog};
 use crate::blood;
 use crate::count;
 use crate::den::{Folder, Index, Proof, Prover, Release, archive_path, best};
+use crate::people;
 use crate::proofs::Proofs;
 use crate::proving;
 use crate::rattle_index;
@@ -515,7 +516,7 @@ pub fn write(folder: &Folder) -> Result<usize> {
 <p class="lead">Packages for Rattle, and Rust crates that Rattle proved or Rox checked, some of them changed for that. A release here can’t change, and its number has to fit what its contracts say.</p>
 <pre>cargo install --git https://github.com/querygraph/rat
 rat new hello --bin && cd hello && rat run</pre>
-{}<section id="publish"><h2>Publish</h2>
+{}{}<section id="publish"><h2>Publish</h2>
 <p>Log in at <a href="https://publish.rattle.fast/">publish.rattle.fast</a> with GitHub or Google and make a token. Then, in your package:</p>
 <pre>rat login
 rat publish</pre>
@@ -531,6 +532,7 @@ rat publish</pre>
 <section id="rox"><h2>{}Rust crates</h2>
 <p>These are as their authors published them, byte for byte. rat proved them or Rox checked them. The changed ones are the <a href="/#roxies">roxies</a>.</p>
 {}</section>{}"#,
+        people::strip(folder, &indexes, &by_name)?,
         proving::section(&indexes, &proofs, &grown, view.both),
         mark("scutes", 44),
         if scutes.is_empty() { empty } else { &scutes },

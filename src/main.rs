@@ -9,6 +9,7 @@ mod manifest;
 mod map;
 mod outdated;
 mod pack;
+mod people;
 mod project;
 mod proofs;
 mod prover;

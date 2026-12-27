@@ -30,11 +30,14 @@ footer{margin:64px 0 40px;padding-top:18px;border-top:1px solid var(--rule);font
 .top{display:flex;gap:24px;align-items:flex-end;justify-content:space-between}.top>div{min-width:0}
 .scute{position:relative;flex:none;margin-bottom:14px;color:#0b2130;text-align:center;text-decoration:none;transition:transform .15s}.scute:hover{color:#0b2130;transform:rotate(-4deg) scale(1.05)}
 .scute img{vertical-align:top}.scute span{position:absolute;inset:60px 0 auto 6px;font:700 15px/1.15 'DM Sans',system-ui,sans-serif}
+.strip{display:flex;gap:14px;overflow-x:auto;margin:14px 0 8px;padding-bottom:12px;scrollbar-width:thin;scrollbar-color:var(--rule) transparent}
+.strip li{flex:0 0 190px;display:flex;flex-direction:column;align-items:flex-start;gap:5px;padding:14px 16px;border:1px solid #294a5b;border-radius:7px;background:#0e2939;overflow-wrap:anywhere}.strip strong{font-size:19px;line-height:1.2}.strip li>small{margin-bottom:5px}.strip li>small:last-child{margin:auto 0 0}
+.strip li>a,.key span{display:inline-flex;gap:8px;align-items:center;min-width:0}.strip li>a{font-size:15px;line-height:1.35}.strip img,.key img{flex:none}.key{display:flex;flex-wrap:wrap;gap:4px 22px;font-size:15px;color:var(--soft);margin:0}
 @media(max-width:560px){.top{display:block}.scute{display:inline-block}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 @media print,(monochrome){
 :root{color-scheme:light;--cream:#000;--soft:#000;--rule:#000;--teal:#000;--accent:#000;--gold:#000;background:#fff}
-.color{display:none}.black{display:inline}.lead,.hash,pre,.warn{color:#000}pre,.warn,.proving{background:none;border-color:#000}.scute span{color:#fff}pre{white-space:pre-wrap;overflow-wrap:anywhere}img[src$=".svg"]:not(.black){filter:grayscale(1) contrast(9)}
+.color{display:none}.black{display:inline}.lead,.hash,pre,.warn{color:#000}pre,.warn,.proving,.strip li{background:none;border-color:#000}.strip{flex-wrap:wrap;overflow:visible}.scute span{color:#fff}pre{white-space:pre-wrap;overflow-wrap:anywhere}img[src$=".svg"]:not(.black){filter:grayscale(1) contrast(9)}
 }
 details{margin:18px 0}summary{cursor:pointer}details ul{columns:2 260px}details li{border:0;padding:3px 0;overflow-wrap:anywhere;break-inside:avoid}
 .jump{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline}.jump small{margin-right:14px}h3 small{font:400 16px "DM Sans",system-ui,sans-serif;letter-spacing:0}
