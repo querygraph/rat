@@ -114,16 +114,13 @@ fn locked() -> Result<BTreeMap<String, String>> {
     Ok(all)
 }
 
-/// Whether opam built it from the parts that a report is about. Each file has to have a hash that tells, in the same order. The
-/// files beside the archive have to have the same names too, since the package can look for them.
+/// Whether opam built it from the parts that a report is about. Each file has to have a hash that tells, and the ones beside the
+/// archive have to have the same names, since the package and its patches go by them.
 fn compare(release: &Release, sources: &[Source]) -> State {
     let hash = |source: &Source, kind: &str| source.checksums.iter().find_map(|c| c.strip_prefix(kind).map(str::to_lowercase));
-    let same_name = |(part, source): (&vox::Part, &Source)| source.name.as_ref().is_none_or(|name| *name == part.name);
-    if release.parts.len() != sources.len() || !release.parts.iter().zip(sources).all(same_name) {
-        return State::Other;
-    }
+    let Some(pairs) = vox::pairs(&release.parts, sources) else { return State::Other };
     let mut state = State::Same;
-    for (part, source) in release.parts.iter().zip(sources) {
+    for (part, source) in pairs {
         let known = [(hash(source, "sha256="), &part.sha256), (hash(source, "sha512="), &part.sha512)];
         let known: Vec<bool> = known.iter().filter_map(|(has, want)| has.as_ref().map(|h| h == *want)).collect();
         if known.contains(&false) {
@@ -179,8 +176,9 @@ fn look(client: &mut Client) -> Result<Vec<Found>> {
         let release = index.versions.iter().find(|r| r.version.to_string() == version);
         let mut also = vec![];
         let mut state = match (release, place) {
-            // Somebody else has the name too, or a copy says that it is from this den and isn't.
-            (None, _) if index.versions.iter().any(|r| r.kind == Kind::New) || vox::is_copy(&version) => State::Other,
+            // Somebody else has the name too, or a copy says that it is from this den and isn't. A package that went to opam's
+            // repository later has releases there that the den never saw.
+            (None, _) if index.versions.last().is_some_and(|r| r.kind == Kind::New) || vox::is_copy(&version) => State::Other,
             (None, _) => State::Unknown,
             (Some(_), None) => State::Absent,
             (Some(release), Some((_, folder))) => {
@@ -202,13 +200,21 @@ fn look(client: &mut Client) -> Result<Vec<Found>> {
                     state = State::Compiler;
                     also.push((format!("the report is about {}, and this switch has {}", report.compiled_by(), compiler(&switch)), false));
                 }
+                if let Some((name, there)) = report.other_patches(|name| opam(&["var", name]).ok())?
+                    && state == State::Same
+                {
+                    state = State::Unsure;
+                    let here = opam(&["var", &name]).unwrap_or_else(|_| "nothing".into());
+                    also.push((format!("opam applies its patches by `{name}`, which is {here} here and was {there} for the report"), false));
+                }
                 // Another version below can have another type or another rule, so people have to hear of it.
                 if let [first, more @ ..] = report.others(|name| version_of(&switch, name)).as_slice() {
                     let more = if more.is_empty() { String::new() } else { format!(", and {} more", more.len()) };
                     also.push((format!("the report is about another version of a package here: {} {}{more}", first.0, first.1), false));
                 }
             }
-            also.extend(vox::refusal(client, &name, &release.version)?.map(|why| (why, true)));
+            let refusals = vox::refusals(client, &name, &release.version)?.into_iter();
+            also.extend(refusals.filter(|(on, _)| fits && *on == report.compiled_by()).map(|(_, why)| (why, true)));
             also.extend(release.yanked.as_ref().map(|why| (format!("yanked: {why}"), true)));
         }
         found.push(Found { name, version, state, note, also });
@@ -245,8 +251,11 @@ fn used() -> Result<Vec<Used>> {
 
 /// Whether it is one of this den's, under whatever name. A den on this machine is one that somebody tries out.
 fn is_ours(client: &Client, used: &Used, place: &str) -> bool {
-    let Some(den) = used.address.trim_end_matches('/').strip_suffix(place).and_then(|d| d.strip_suffix('/')) else { return false };
-    den == HOME || den == client.url() || den.starts_with("http://127.0.0.1:") || den.starts_with("http://localhost:")
+    // opam writes a folder as an address, and somebody may leave out the `s`.
+    let whole = |address: &str| address.trim_start_matches("file://").replacen(&HOME.replacen("https", "http", 1), HOME, 1);
+    let address = whole(&used.address);
+    let Some(den) = address.trim_end_matches('/').strip_suffix(place).and_then(|d| d.strip_suffix('/')) else { return false };
+    den == HOME || den == whole(client.url()) || den.starts_with("http://127.0.0.1:") || den.starts_with("http://localhost:")
 }
 
 /// What opam has of a repository of the den.

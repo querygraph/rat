@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 /// A version as opam writes and orders it: `v0.17.0`, `20230101`, `1.14.0+ox1`. The order is Debian's, without its epochs. Two
@@ -304,25 +304,28 @@ impl File {
                 return false;
             }
             // A bare word is one of opam's variables, and in quotes it is itself.
-            let mut said = vec![];
-            for word in all {
-                match word {
-                    Value::Text(text) => said.push(text.as_str()),
-                    Value::Word(w) if w == "name" => said.push("NAME"),
-                    Value::Word(w) if w == "jobs" => said.push("JOBS"),
-                    Value::Filter(_) => {}
-                    _ => return false,
+            let said: Option<Vec<(bool, &str)>> = all
+                .iter()
+                .filter(|word| !matches!(word, Value::Filter(_)))
+                .map(|word| match word {
+                    Value::Text(text) => Some((false, text.as_str())),
+                    Value::Word(word) => Some((true, word.as_str())),
+                    _ => None,
+                })
+                .collect();
+            let known = |w: &(bool, &str)| match w {
+                (true, variable) => matches!(*variable, "name" | "jobs"),
+                (false, text) => {
+                    matches!(*text, "-p" | "-j" | "--profile" | "release" | "--promote-install-files=false" | "--root" | ".") || text.starts_with('@')
                 }
-            }
-            let known = |w: &&str| {
-                matches!(*w, "-p" | "NAME" | "-j" | "JOBS" | "--profile" | "release" | "--promote-install-files=false" | "--root" | ".")
-                    || w.starts_with('@')
             };
-            let is_own = |rest: &[&str]| rest.windows(2).any(|pair| pair == ["-p", "NAME"]);
-            match said.as_slice() {
-                ["dune", "subst", rest @ ..] => rest.iter().all(|w| matches!(*w, "--root" | ".")),
-                ["dune", "build", rest @ ..] => is_own(rest) && rest.iter().all(known),
-                ["dune", "install", rest @ ..] => is_own(rest) && rest.iter().all(|w| known(w) || *w == "--create-install-files"),
+            let is_own = |rest: &[(bool, &str)]| rest.windows(2).any(|pair| pair == [(false, "-p"), (true, "name")]);
+            match said.as_deref() {
+                Some([(false, "dune"), (false, "subst"), rest @ ..]) => rest.iter().all(|w| matches!(w, (false, "--root" | "."))),
+                Some([(false, "dune"), (false, "build"), rest @ ..]) => is_own(rest) && rest.iter().all(known),
+                Some([(false, "dune"), (false, "install"), rest @ ..]) => {
+                    is_own(rest) && rest.iter().all(|w| known(w) || *w == (false, "--create-install-files"))
+                }
                 _ => false,
             }
         };
@@ -382,6 +385,36 @@ impl File {
 
 fn find<'a>(fields: &'a [Field], name: &str) -> Option<&'a [Value]> {
     fields.iter().find(|f| f.name == name).map(|f| f.value.as_slice())
+}
+
+/// What decides whether opam applies a patch, from the text that `File::patches` gives: each variable in a condition, and the text
+/// that it is held against. None if it is used in some other way.
+pub fn conditions(patches: &str) -> Result<BTreeSet<(String, Option<String>)>> {
+    fn walk(all: &[Value], in_condition: bool, found: &mut BTreeSet<(String, Option<String>)>) {
+        for (n, value) in all.iter().enumerate() {
+            match value {
+                Value::List(inside) | Value::Group(inside) => walk(inside, in_condition, found),
+                Value::Filter(inside) => walk(inside, true, found),
+                // A text can have a variable in it.
+                Value::Text(text) if in_condition && text.contains("%{") => drop(found.insert((text.clone(), None))),
+                Value::Word(word)
+                    if in_condition && word.starts_with(|c: char| c.is_ascii_alphabetic()) && !matches!(word.as_str(), "true" | "false") =>
+                {
+                    let text = match all.get(n + 1..n + 3) {
+                        Some([Value::Word(sign), Value::Text(text)]) if matches!(sign.as_str(), "=" | "!=") && !text.contains("%{") => {
+                            Some(text.clone())
+                        }
+                        _ => None,
+                    };
+                    found.insert((word.clone(), text));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut found = BTreeSet::new();
+    walk(File::parse(&format!("opam-version: \"2.0\"\npatches: [{patches}]\n"))?.field("patches").unwrap_or_default(), false, &mut found);
+    Ok(found)
 }
 
 /// A value without the brackets that opam puts around it or leaves out.
@@ -743,6 +776,8 @@ extra-files: [["two.patch" "sha256=33"]]
             ("\"-p\" name", "\"-p\" {false} name {false}"),
             ("[\"dune\" \"build\"", "[\"dune\" {false} \"build\""),
             ("\"-p\" name", "\"-p\" \"name\""),
+            ("\"-p\" name", "\"-p\" \"NAME\""),
+            ("\"-p\" name", "\"-p\" name \"jobs\""),
             ("[\"dune\" \"build\"", "[dune \"build\""),
             ("\"-p\" name", "\"-p\" \"%{x}%\""),
         ] {
@@ -759,6 +794,13 @@ extra-files: [["two.patch" "sha256=33"]]
             r#""one.patch" {os = "win32"}"#
         );
         assert_eq!(with("patches: [\"one.patch\" \"two.patch\"]", "patches: \"one.patch\"").patches(), r#""one.patch""#);
+        let conditions = |patches: &str| conditions(patches).unwrap().into_iter().map(|(name, text)| format!("{name} {text:?}")).collect::<Vec<_>>();
+        assert!(conditions(r#""a.patch" "b.patch""#).is_empty() && conditions("").is_empty());
+        assert_eq!(
+            conditions(r#""a" {os = "win32" | !(arch != "arm64")} "b" {os-version >= "20" & flag}"#),
+            [r#"arch Some("arm64")"#, "flag None", r#"os Some("win32")"#, "os-version None"]
+        );
+        assert_eq!(conditions(r#""a" {"%{os}%" = "linux"}"#), ["%{os}% None"]);
         for more in ["build-test: [[\"sh\"]]", "build-doc: [[\"sh\"]]", "run-test: [[\"sh\"]]", "depexts: [[\"x\"]]", "flags: [plugin]", "odd: \"x\""]
         {
             assert!(!with("patches:", &format!("{more}\npatches:")).is_plain(), "{more}");

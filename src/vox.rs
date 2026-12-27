@@ -147,6 +147,9 @@ pub struct Report {
     parts: Vec<Part>,
     #[serde(default)]
     patches: String,
+    /// The variables of opam that decide which patches it applies, as they were where the package was checked.
+    #[serde(default)]
+    system: BTreeMap<String, String>,
     #[serde(default)]
     opam: Option<String>,
     #[serde(default)]
@@ -210,6 +213,24 @@ struct Rule {
 /// The package that says which kind of OCaml a switch has, and the one that builds it. The first goes with any version of the second.
 pub const COMPILER: &str = "ocaml-variants";
 pub const CORE: &str = "oxcaml-compiler";
+
+/// `5.4.0+ox (oxcaml-compiler 5.4.0-ox9)`, by the packages of a switch.
+pub fn built_by(with: &BTreeMap<String, String>) -> Result<String> {
+    let version = |name: &str| with.get(name).with_context(|| format!("it doesn't say in `with` which {name} it is about"));
+    Ok(format!("{} ({CORE} {})", version(COMPILER)?, version(CORE)?))
+}
+
+/// Each part beside the file of opam that it is about: the archive first, and the others by name, since opam sorts some of them.
+/// None if they aren't the same files.
+pub fn pairs<'a>(parts: &'a [Part], sources: &'a [opam::Source]) -> Option<Vec<(&'a Part, &'a opam::Source)>> {
+    let mut left: Vec<&Part> = parts.iter().collect();
+    let find = |source: &'a opam::Source| {
+        let at = left.iter().position(|part| source.name.as_ref().is_none_or(|name| *name == part.name))?;
+        Some((left.remove(at), source))
+    };
+    let all = sources.iter().map(find).collect::<Option<Vec<_>>>()?;
+    (parts.len() == sources.len()).then_some(all)
+}
 
 /// `+vox`, or `+vox1` and so on for a better copy.
 pub fn is_copy(version: &str) -> bool {
@@ -277,6 +298,10 @@ impl shelf::Report for Report {
         &self.by
     }
 
+    fn on(&self) -> String {
+        self.compiled_by()
+    }
+
     fn release(&self, report: String, published: u64) -> Release {
         Release {
             version: self.version.clone(),
@@ -331,50 +356,41 @@ impl shelf::Report for Report {
     /// digest, is here, and all that was proved about a function and isn't now, also if the function went. So is what the proof
     /// of a function takes for granted and didn't before: with enough of that, anything can be proved.
     fn lost(&self, last: &Report) -> Vec<String> {
-        // How often each is said: a file can have two functions of one name.
+        // How often each is said, and whether it is taken for granted: a file can have two functions of one name.
+        type Said = (String, String, String, bool);
+        const RULE: &str = "a rule with the digest ";
         let stated = |r: &Report| {
-            let mut all: BTreeMap<(String, String, String), usize> = BTreeMap::new();
-            let mut say = |file: &str, function: &str, what: String| *all.entry((file.into(), function.into(), what)).or_default() += 1;
+            let mut all: BTreeMap<Said, usize> = BTreeMap::new();
+            let mut say = |file: &str, function: &str, what: String, given| *all.entry((file.into(), function.into(), what, given)).or_default() += 1;
             for f in &r.said {
-                for text in f.given.iter().chain(f.asked.iter().map(|a| &a.text)).filter(|text| !is_own(text)) {
-                    say(&f.file, &f.function, text.clone());
-                }
+                f.given.iter().for_each(|text| say(&f.file, &f.function, text.clone(), true));
+                f.asked.iter().filter(|a| !is_own(&a.text)).for_each(|a| say(&f.file, &f.function, a.text.clone(), false));
                 for a in f.asked.iter().filter(|a| a.verdict == Verdict::Proved) {
-                    say(&f.file, &f.function, format!("`{}` was proved", a.text));
+                    say(&f.file, &f.function, format!("`{}` was proved", a.text), false);
                 }
                 if f.verdict == Verdict::Proved {
-                    say(&f.file, &f.function, "it was proved".into());
+                    say(&f.file, &f.function, "it was proved".into(), false);
                 }
             }
-            for rule in &r.rules {
-                say(&rule.file, &rule.function, format!("a rule with the digest {}", rule.digest));
-            }
+            r.rules.iter().for_each(|rule| say(&rule.file, &rule.function, format!("{RULE}{}", rule.digest), false));
             all
         };
-        let now = stated(self);
-        let was = stated(last);
-        let gone = |what: &(String, String, String)| now.get(what).is_none_or(|m| *m < was[what]);
+        let (now, was) = (stated(self), stated(last));
+        let fewer =
+            |one: &BTreeMap<Said, usize>, other: &BTreeMap<Said, usize>, what: &Said| one.get(what).unwrap_or(&0) < other.get(what).unwrap_or(&0);
         // Of a clause that isn't there any more, nobody has to hear that it was proved too.
-        let said = |what: &&(String, String, String)| {
+        let is_news = |what: &&Said| {
             let clause = what.2.strip_prefix('`').and_then(|t| t.strip_suffix("` was proved"));
-            clause.is_none_or(|c| is_own(c) || !gone(&(what.0.clone(), what.1.clone(), c.to_string())))
+            clause.is_none_or(|c| is_own(c) || !fewer(&now, &was, &(what.0.clone(), what.1.clone(), c.to_string(), false)))
         };
-        let mut lost: Vec<String> =
-            was.keys().filter(|what| gone(what)).filter(said).map(|(_, function, what)| format!("{function}: {what}")).collect();
+        let gone = was.keys().filter(|what| fewer(&now, &was, what)).filter(is_news).map(|(_, function, what, _)| format!("{function}: {what}"));
         let known: BTreeSet<_> = last.said.iter().map(|f| (&f.file, &f.function)).collect();
-        for f in self.said.iter().filter(|f| known.contains(&(&f.file, &f.function))) {
-            let key = |what: &String| (f.file.clone(), f.function.clone(), what.clone());
-            lost.extend(
-                f.given.iter().filter(|text| !was.contains_key(&key(text))).map(|text| format!("{}: now takes for granted: {text}", f.function)),
-            );
-        }
-        for rule in self.rules.iter().filter(|r| known.contains(&(&r.file, &r.function))) {
-            let what = format!("a rule with the digest {}", rule.digest);
-            if !was.contains_key(&(rule.file.clone(), rule.function.clone(), what.clone())) {
-                lost.push(format!("{}: now has {what}", rule.function));
-            }
-        }
-        lost
+        let more = now.keys().filter(|what| fewer(&was, &now, what) && known.contains(&(&what.0, &what.1)));
+        let more = more.filter_map(|(_, function, what, given)| match given {
+            true => Some(format!("{function}: now takes for granted: {what}")),
+            false => what.starts_with(RULE).then(|| format!("{function}: now has {what}")),
+        });
+        gone.chain(more).collect()
     }
 }
 
@@ -416,6 +432,11 @@ impl Report {
         }
         if self.patches.contains(char::is_control) || (!self.patches.is_empty() && self.kind != Kind::AsPublished) {
             bail!("{at} has patches where none belong");
+        }
+        for (name, _) in opam::conditions(&self.patches).with_context(|| format!("in the patches of {at}"))? {
+            if !self.system.contains_key(&name) {
+                bail!("{at} has a patch that opam applies by `{name}`, and has to say in `system` what that was");
+            }
         }
         if is_copy(&self.version.to_string()) != (self.kind == Kind::Changed) {
             bail!("a changed copy, and nothing else, has a version that ends with +vox");
@@ -464,7 +485,23 @@ impl Report {
 
     /// `5.4.0+ox (oxcaml-compiler 5.4.0-ox9)`
     pub fn compiled_by(&self) -> String {
-        format!("{} ({CORE} {})", self.checked.compiler, self.with.get(CORE).map_or("", String::as_str))
+        built_by(&self.with).unwrap_or_default()
+    }
+
+    /// The variable by which opam applies other patches in a switch than it did where this was checked, or could. `here` gives
+    /// such a variable of the switch.
+    pub fn other_patches(&self, here: impl Fn(&str) -> Option<String>) -> Result<Option<(String, String)>> {
+        for (name, text) in opam::conditions(&self.patches)? {
+            let (there, here) = (self.system.get(&name).cloned(), here(&name));
+            let same = match &text {
+                Some(text) => (there.as_ref() == Some(text)) == (here.as_ref() == Some(text)),
+                None => there == here,
+            };
+            if here.is_none() || !same {
+                return Ok(Some((name, there.unwrap_or_default())));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether a switch has the compiler that this is about. `version` gives that of a package in the switch.
@@ -548,6 +585,10 @@ impl Language for Vox {
 
     fn compiler(said: &str) -> &str {
         said
+    }
+
+    fn built_by(with: &BTreeMap<String, String>) -> Result<String> {
+        built_by(with)
     }
 
     fn listed(root: &Root) -> &Listed {
@@ -676,10 +717,11 @@ fn check_published(report: &Report, repositories: &[PathBuf]) -> Result<()> {
     if file.patches() != report.patches {
         bail!("opam applies other patches to {at} than the report says, or in another order: {}", file.patches());
     }
-    for (part, source) in report.parts.iter().zip(&sources) {
-        if source.name.as_ref().is_some_and(|name| *name != part.name) {
-            bail!("opam puts a file {} beside {at}, and the report calls it {}", source.name.as_deref().unwrap_or_default(), part.name);
-        }
+    let Some(pairs) = pairs(&report.parts, &sources) else {
+        let names: Vec<&str> = sources.iter().filter_map(|s| s.name.as_deref()).collect();
+        bail!("opam puts other files beside {at} than the report says: {}", names.join(", "));
+    };
+    for (part, source) in pairs {
         // A file that is in the repository itself can be read here, whatever it is named by.
         let own = source.name.as_ref().filter(|n| source.src.is_none() && is_file(n)).map(|n| util::read(&place.join("files").join(n)));
         let known: Vec<bool> = match own.transpose()? {
@@ -723,21 +765,21 @@ fn check_name(folder: &Folder, name: &str, kind: Kind, repositories: &[PathBuf],
         bail!("rat has to know which names are taken: give a copy of opam's repository and one of OxCaml's, each with --repository");
     }
     let had = index::<Vox>(folder, name)?.is_some();
+    // Nobody can allow this one. Say so before somebody is asked about others.
+    if kind == Kind::New
+        && !had
+        && let Some(near) = names::<Vox>(folder)?.iter().find(|other| lookalike(name, other))
+    {
+        bail!("`{name}` looks too much like `{near}`, which the den has");
+    }
     match (is_taken(name, repositories)?, kind) {
         (true, Kind::New) if had => bail!(
             "opam's or OxCaml's repository has a package `{name}` now, and a switch takes both for one. If it is this one, its releases come in as published there, with --approve name"
         ),
         (true, Kind::New) => bail!("`{name}` is taken: opam's or OxCaml's repository has a package with that name"),
         (false, Kind::New) if !had && !approve.iter().any(|a| a == "name") => {
-            for repository in repositories {
-                for other in std::fs::read_dir(repository.join("packages"))? {
-                    let other = other?.file_name().to_string_lossy().into_owned();
-                    if lookalike(name, &other) {
-                        bail!(
-                            "`{name}` looks much like `{other}`, which opam's or OxCaml's repository has. If that is all right, say --approve name"
-                        );
-                    }
-                }
+            if let Some(near) = near(name, repositories)? {
+                bail!("`{name}` looks much like `{near}`, which opam's or OxCaml's repository has. If that is all right, say --approve name");
             }
             Ok(())
         }
@@ -757,6 +799,31 @@ fn guarded(name: &str, repositories: &[PathBuf]) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// A name of opam's or OxCaml's that a reader could take for this one.
+fn near(name: &str, repositories: &[PathBuf]) -> Result<Option<String>> {
+    for repository in repositories {
+        for other in std::fs::read_dir(repository.join("packages"))? {
+            let other = other?.file_name().to_string_lossy().into_owned();
+            if other != name && lookalike(name, &other) {
+                return Ok(Some(other));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Names that `base` doesn't have, that were first published here and that look like one of opam's or OxCaml's, with that one.
+pub fn near_names(folder: &Folder, base: &Folder, repositories: &[PathBuf]) -> Result<Vec<(String, String)>> {
+    let mut found = vec![];
+    for name in names::<Vox>(folder)? {
+        let is_new = index::<Vox>(base, &name)?.is_none() && index::<Vox>(folder, &name)?.is_some_and(|i| i.versions[0].kind == Kind::New);
+        if is_new && let Some(near) = near(&name, repositories)? {
+            found.push((name, near));
+        }
+    }
+    Ok(found)
 }
 
 /// Names that were first published here and that opam's or OxCaml's repository has now, from whoever it may be. opam takes both
@@ -833,14 +900,14 @@ pub fn served(client: &mut Client, from: &str) -> Result<BTreeMap<String, (Strin
     Ok(all)
 }
 
-/// `Vox 0.9.0 doesn't accept it any more`, if that is how the last count went.
-pub fn refusal(client: &mut Client, name: &str, version: &Version) -> Result<Option<String>> {
+/// `Vox 0.9.0 doesn't accept it any more for this compiler`, for each one with which the last count went that way.
+pub fn refusals(client: &mut Client, name: &str, version: &Version) -> Result<Vec<(String, String)>> {
     let proofs = client.proofs()?;
-    Ok(shelf::refused::<Vox>(&proofs, name, &version.to_string()).map(no_longer))
+    Ok(shelf::refused::<Vox>(&proofs, name, &version.to_string()).into_iter().map(|c| (c.on.clone(), no_longer(c))).collect())
 }
 
 fn no_longer(count: &Count) -> String {
-    format!("{} doesn't accept it any more: {}", count.compiler, count.why)
+    format!("{} doesn't accept it any more for {}: {}", count.compiler, count.on, count.why)
 }
 
 /// What Vox said about each function of NAME or NAME@VERSION, and about what.
@@ -874,7 +941,7 @@ pub fn info(client: &mut Client, name: &str, as_json: bool) -> Result<()> {
         println!("  {}  {}  {}{yanked}", r.version, util::date(r.published), r.parts.first().map_or("", |p| &p.sha256));
     }
     println!("\n{} with {}, for {} only: {}", top.version, report.by, report.compiled_by(), report.note());
-    if let Some(no) = refusal(client, name, &top.version)? {
+    for (_, no) in refusals(client, name, &top.version)? {
         println!("  {no}");
     }
     println!("  Function by function: rat info vox:{name} --functions, or {HOME}/vox/p/{name}.html");
@@ -944,7 +1011,7 @@ fn package(folder: &Folder, index: &Index, known: &[(Report, &str)], proofs: &Pr
         ),
     };
     let refused = shelf::refused::<Vox>(proofs, &index.name, &top.version.to_string());
-    let refused = refused.map_or(String::new(), |c| format!("<p class=\"no\">{}</p>\n", e(&no_longer(c))));
+    let refused: String = refused.into_iter().map(|c| format!("<p class=\"no\">{}</p>\n", e(&no_longer(c)))).collect();
     let changes: String = about.changes.iter().map(|c| format!("<li><code>{}</code> {}</li>\n", e(&c.file), e(&c.why))).collect();
     let changes = if changes.is_empty() { changes } else { format!("<h2>What was changed</h2>\n<ul class=\"checks\">\n{changes}</ul>\n") };
     let tested = if about.tests.is_some() { "Its own tests passed." } else { "It has no tests." };
@@ -993,7 +1060,7 @@ fn package(folder: &Folder, index: &Index, known: &[(Report, &str)], proofs: &Pr
                 Some(hash) => shelf::read_report::<Vox>(folder, hash)?.note(),
                 None => format!("it isn’t accepted: {}", e(&c.why)),
             };
-            again += &format!("<li>{}, with {}: {what}</li>\n", c.when(), e(&c.compiler));
+            again += &format!("<li>{}, with {} for {}: {what}</li>\n", c.when(), e(&c.compiler), e(&c.on));
         }
         let again = if again.is_empty() { again } else { format!("<ul class=\"checks\">\n{again}</ul>\n") };
         body += &format!(
@@ -1016,7 +1083,7 @@ pub fn pages(folder: &Folder, proofs: &Proofs, view: View) -> Result<usize> {
         let at = index.versions.iter().rposition(|r| r.yanked.is_none()).unwrap_or(index.versions.len() - 1);
         let top = &index.versions[at];
         let link = format!("/vox/p/{name}.html");
-        let note = match shelf::refused::<Vox>(proofs, &name, &top.version.to_string()) {
+        let note = match shelf::refused::<Vox>(proofs, &name, &top.version.to_string()).first() {
             Some(count) => format!("not accepted by {}", e(&count.compiler)),
             None => known[at].0.note(),
         };

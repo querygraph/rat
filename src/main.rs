@@ -734,6 +734,9 @@ fn den_command(command: DenCmd) -> Result<()> {
                 for shelf in shelf::ALL {
                     shelf.news(&den, base)?.iter().for_each(|news| eprintln!("look at this: {news}"));
                 }
+                for (name, near) in vox::near_names(&den, base, &repository)? {
+                    eprintln!("look at this: vox:{name} is new and looks much like opam's `{near}`");
+                }
             }
             if !repository.is_empty() {
                 for name in vox::clashes(&den, &repository)? {

@@ -68,6 +68,11 @@ pub trait Language: Sized + 'static {
     fn derived(_: &Folder) -> Result<Files> {
         Ok(Files::new())
     }
+    /// The compiler that builds a package, by what it was built with, if that isn't the tool that checks it. Then a count has to
+    /// name both.
+    fn built_by(_with: &BTreeMap<String, String>) -> Result<String> {
+        Ok(String::new())
+    }
     /// No file lies on the shelf that belongs to no release.
     fn check_rest(_: &Folder) -> Result<()> {
         Ok(())
@@ -99,6 +104,10 @@ pub trait Report: Sized {
     fn read(bytes: &[u8]) -> Result<Self>;
     fn name(&self) -> &str;
     fn compiler(&self) -> &str;
+    /// The compiler that built it, if that is another one.
+    fn on(&self) -> String {
+        String::new()
+    }
     /// What the index says of a release that has this report.
     fn release(&self, report: String, published: u64) -> Self::Release;
     /// The rules between a release and the one before it.
@@ -118,6 +127,8 @@ struct Failed<R: Release> {
     #[serde(flatten)]
     files: R::Files,
     compiler: String,
+    #[serde(default)]
+    with: BTreeMap<String, String>,
     failed: String,
 }
 
@@ -178,9 +189,10 @@ pub fn newest<'a, L: Language>(folder: &Folder, proofs: &'a Proofs, name: &str, 
     Ok((read_report::<L>(folder, hash)?, hash))
 }
 
-/// The last count of a release, if that compiler doesn't accept it any more.
-pub fn refused<'a, L: Language>(proofs: &'a Proofs, name: &str, version: &str) -> Option<&'a Count> {
-    proofs.counted(&L::in_counts(name), version).next_back().filter(|c| c.report.is_none())
+/// The last count of a release with each compiler that builds it, where that one wasn't good.
+pub fn refused<'a, L: Language>(proofs: &'a Proofs, name: &str, version: &str) -> Vec<&'a Count> {
+    let last: BTreeMap<&str, &Count> = proofs.counted(&L::in_counts(name), version).map(|c| (c.on.as_str(), c)).collect();
+    last.into_values().filter(|c| c.report.is_none()).collect()
 }
 
 /// Take in a release that was checked: `from` has report.json and the files. `approve` has what a person said yes to.
@@ -260,14 +272,16 @@ fn check_derived<L: Language>(folder: &Folder) -> Result<()> {
 pub fn recount<L: Language>(folder: &Folder, from: &Path) -> Result<(String, Count)> {
     let bytes = util::read_most(&from.join("report.json"), MOST_BYTES)?;
     let at = util::now();
-    let count =
-        |version: String, compiler: &str, report, why| Count { version, compiler: compiler.into(), report, why, first: at, last: at, runs: 1 };
+    let count = |version: String, compiler: &str, on, report, why| {
+        let compiler = compiler.into();
+        Count { version, compiler, on, report, why, first: at, last: at, runs: 1 }
+    };
     let (name, files, count) = match serde_json::from_slice::<Failed<L::Release>>(&bytes) {
-        Ok(no) => (no.name, no.files, count(no.version.to_string(), L::compiler(&no.compiler), None, short(&no.failed))),
+        Ok(no) => (no.name, no.files, count(no.version.to_string(), L::compiler(&no.compiler), L::built_by(&no.with)?, None, short(&no.failed))),
         Err(_) => {
             let (new, hash) = (L::Report::read(&bytes)?, util::sha256(&bytes));
             let release = new.release(hash.clone(), at);
-            (new.name().to_string(), release.files(), count(release.version().to_string(), new.compiler(), Some(hash), String::new()))
+            (new.name().to_string(), release.files(), count(release.version().to_string(), new.compiler(), new.on(), Some(hash), String::new()))
         }
     };
     let index = index::<L>(folder, &name)?.with_context(|| format!("the den has no {} `{name}`", L::KIND))?;
@@ -419,11 +433,17 @@ impl<L: Language> Shelf for Of<L> {
         let (proofs, mut news) = (Proofs::read(folder)?, vec![]);
         for name in names::<L>(folder)? {
             let (index, old) = (index::<L>(folder, &name)?.context("no index")?, index::<L>(base, &name)?);
-            let mut last: Option<L::Report> = None;
-            for release in &index.versions {
+            for (n, release) in index.versions.iter().enumerate() {
                 let version = release.version().to_string();
                 if old.as_ref().is_none_or(|old| find(old, &version).is_none()) {
                     let new = read_report::<L>(folder, release.report())?;
+                    // As it was when this one came in: later counts of the one before can say more or less.
+                    let last = n.checked_sub(1).map(|before| &index.versions[before]).map(|before| {
+                        let (key, version) = (L::in_counts(&name), before.version().to_string());
+                        let then = proofs.counted(&key, &version).filter(|c| c.first <= release.published()).filter_map(|c| c.report.as_deref());
+                        read_report::<L>(folder, then.last().unwrap_or(before.report()))
+                    });
+                    let last = last.transpose()?;
                     let asks: Vec<String> = new.asks(last.as_ref()).into_iter().collect();
                     let lost = last.as_ref().map(|l| new.lost(l)).unwrap_or_default();
                     if !asks.is_empty() {
@@ -431,7 +451,6 @@ impl<L: Language> Shelf for Of<L> {
                         news.push(format!("{}{name} {version} asks for {}{what}", L::PREFIX, asks.join(", ")));
                     }
                 }
-                last = Some(newest::<L>(folder, &proofs, &name, release)?.0);
             }
         }
         Ok(news)
@@ -441,13 +460,16 @@ impl<L: Language> Shelf for Of<L> {
         let at = format!("a count of the {} {name} {}", L::KIND, count.version);
         let index = index::<L>(folder, name)?.with_context(|| format!("{at}: the den doesn't have it"))?;
         let release = find(&index, &count.version).with_context(|| format!("{at}: the den has no such release"))?;
+        if count.on.is_empty() && !matches!(L::built_by(&BTreeMap::new()).as_deref(), Ok("")) {
+            bail!("{at} doesn't say which compiler built it");
+        }
         let Some(hash) = &count.report else { return Ok(()) };
         let found = read_report::<L>(folder, hash).with_context(|| format!("in {at}"))?;
         let about = found.release(hash.clone(), count.first);
         if found.name() != name || about.version() != release.version() || about.files() != release.files() {
             bail!("{at} has a report about something else");
         }
-        if found.compiler() != count.compiler {
+        if (found.compiler(), found.on()) != (count.compiler.as_str(), count.on.clone()) {
             bail!("{at} names another compiler than its report");
         }
         Ok(())

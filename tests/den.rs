@@ -2207,12 +2207,15 @@ fn ocaml_packages_in_the_den() {
             let sha512: String = sha2::Sha512::digest("a patch").iter().map(|b| format!("{b:02x}")).collect();
             r["parts"].as_array_mut().unwrap().push(serde_json::json!({"name": name, "sha256": patch, "sha512": sha512}));
             r["patches"] = patches.into();
+            r["system"] = serde_json::json!({"os": "linux"});
         })
     };
     std::fs::create_dir_all(w.at("opam/packages/bytes_plus/bytes_plus.v0.9/files")).unwrap();
     std::fs::write(w.at("opam/packages/bytes_plus/bytes_plus.v0.9/files/a.patch"), "a patch").unwrap();
     refused(&with_patch("a.patch", ""), "opam applies other patches to bytes_plus v0.9");
-    refused(&with_patch("b.patch", "\"a.patch\" {os != \"win32\"}"), "the report calls it b.patch");
+    refused(&with_patch("b.patch", "\"a.patch\" {os != \"win32\"}"), "opam puts other files beside bytes_plus v0.9 than the report says: a.patch");
+    let nowhere = vox_release(&w, "bytes_plus", "v0.9", "as-published", |r| r["patches"] = "\"a.patch\" {os != \"win32\"}".into());
+    refused(&nowhere, "has a patch that opam applies by `os`, and has to say in `system` what that was");
     copy(&w.at("den"), &w.at("trial"));
     w.ok(".", &["den", "opam", "trial", &with_patch("a.patch", "\"a.patch\" {os != \"win32\"}"), "--repository", "opam", "--repository", "ox"]);
     std::fs::remove_dir_all(w.at("opam/packages/bytes_plus/bytes_plus.v0.9/files")).unwrap();
@@ -2320,7 +2323,29 @@ fn ocaml_packages_in_the_den() {
         r["verdicts"]["functions"][0]["given"] = serde_json::json!(["requires small", "requires false"]);
         r["rules"] = serde_json::json!([{"file": "src/a.ml", "function": "limit", "digest": "x9"}]);
     });
-    refused(&more, "limit: now takes for granted: requires false\n  limit: now has a rule with the digest x9\n");
+    refused(&more, "limit: now has a rule with the digest x9\n  limit: now takes for granted: requires false\n");
+    // Nobody proved that `read` is right, and to take it for granted isn't a proof.
+    let asked = |r: &mut Value| {
+        let read = &mut r["verdicts"]["functions"][1];
+        read["asked"].as_array_mut().unwrap().push(serde_json::json!({"text": "ensures fine", "verdict": "unknown"}));
+    };
+    let trial = |change: &dyn Fn(&mut Value), version: &str, more: &[&str]| {
+        let args = ["den", "opam", "trial", &vox_release(&w, "tally", version, "new", change), "--repository", "opam", "--repository", "ox"];
+        w.rat(".", &args.into_iter().chain(more.iter().copied()).collect::<Vec<_>>())
+    };
+    std::fs::remove_dir_all(w.at("trial")).unwrap();
+    copy(&w.at("den"), &w.at("trial"));
+    assert!(trial(&asked, "1.0.1", &[]).0);
+    let (good, said) = trial(
+        &|r| {
+            let read = &mut r["verdicts"]["functions"][1];
+            (read["verdict"], read["given"], read["why"]) = ("proved".into(), serde_json::json!(["ensures fine"]), serde_json::json!([]));
+            read["asked"] = serde_json::json!([{"text": "safe", "verdict": "proved"}]);
+        },
+        "1.0.2",
+        &[],
+    );
+    assert!(!good && said.contains("read: ensures fine\n  read: now takes for granted: ensures fine\n"), "{said}");
     assert!(take(&vox_release(&w, "tally", "1.1", "new", weaken), &["--approve", "contracts"]).0);
     // Whoever checks a den that somebody changed sees what taking it in asks for.
     w.sign();
@@ -2407,10 +2432,17 @@ fn ocaml_packages_in_the_den() {
         "format": "voxie-1", "name": "tally", "version": "1.0", "parts": release["parts"], "opam": release["opam"], "compiler": "vox 1.0.0", "failed": "it doesn't compile"
     });
     std::fs::write(failed.join("report.json"), no.to_string()).unwrap();
+    w.fails(".", &["den", "recount", "den", "failed"], "which ocaml-variants it is about");
+    let mut no = no;
+    no["with"] = serde_json::json!({"ocaml-variants": "5.4.0+ox", "oxcaml-compiler": "5.4.0-ox9"});
+    std::fs::write(failed.join("report.json"), no.to_string()).unwrap();
     w.ok(".", &["den", "recount", "den", "failed"]);
     w.sign();
     w.ok(".", &["den", "site", "den"]);
-    assert!(w.ok(".", &["info", "vox:tally"]).contains("vox 1.0.0 doesn't accept it any more: it doesn't compile"));
+    assert!(
+        w.ok(".", &["info", "vox:tally"])
+            .contains("vox 1.0.0 doesn't accept it any more for 5.4.0+ox (oxcaml-compiler 5.4.0-ox9): it doesn't compile")
+    );
     assert!(std::fs::read_to_string(w.at("den/vox/p/tally.html")).unwrap().contains("<p class=\"no\">vox 1.0.0 doesn&#39;t accept it any more"));
     assert!(std::fs::read_to_string(w.at("den/vox/index.html")).unwrap().contains("not accepted by vox 1.0.0"));
     w.ok(".", &["den", "history"]);
@@ -2431,6 +2463,13 @@ fn ocaml_packages_in_the_den() {
     w.sign();
     w.ok(".", &["den", "site", "den"]);
     w.ok(".", &["den", "check", "den", "--base", "before"]);
+    // Whoever checks a changed den with opam's repositories hears of a new name that looks like one of theirs.
+    assert!(take(&vox_release(&w, "rally5", "1", "new", |_| ()), &[]).0);
+    std::fs::create_dir_all(w.at("opam/packages/rally6/rally6.1")).unwrap();
+    w.sign();
+    w.ok(".", &["den", "site", "den"]);
+    let said = w.ok(".", &["den", "check", "den", "--base", "before", "--repository", "opam", "--repository", "ox"]);
+    assert!(said.contains("look at this: vox:rally5 is new and looks much like opam's `rally6`"), "{said}");
 }
 
 /// An `opam` that has one switch. It notes what it is told to do with its repositories.
@@ -2468,6 +2507,21 @@ fn a_switch_has_what_the_den_signed() {
         }
         r["patches"] = "\"one.patch\" \"two.patch\"".into();
     });
+    // One whose files opam sorts, and a patch for one system.
+    let ([cards, _], _) = (sums("the files of cards 1"), ());
+    let file =
+        |name: &str, hash: &str| format!("extra-source \"{name}\" {{\n  src: \"https://example.com/{name}\"\n  checksum: \"sha256={hash}\"\n}}\n");
+    let (first, second) = (file("two.patch", &two), file("one.patch", &one));
+    let only = "patches: \"one.patch\" {os = \"macos\"}\n";
+    opam_has(&w, "cards.1", &format!("sha256={cards}"), &format!("build: [\"dune\" \"build\" \"-p\" name]\n{only}{first}{second}"));
+    let sorted = vox_release(&w, "cards", "1", "as-published", |r| {
+        for (name, text) in [("two.patch", "two"), ("one.patch", "one")] {
+            let [sha256, sha512] = sums(text);
+            r["parts"].as_array_mut().unwrap().push(serde_json::json!({"name": name, "sha256": sha256, "sha512": sha512}));
+        }
+        (r["patches"], r["system"]) = ("\"one.patch\" {os = \"macos\"}".into(), serde_json::json!({"os": "linux"}));
+    });
+    w.ok(".", &["den", "opam", "den", &sorted, "--repository", "opam", "--repository", "ox"]);
     w.ok(".", &["den", "opam", "den", &report, "--repository", "opam", "--repository", "ox"]);
     w.sign();
     // Like the real one, it has a copy of each repository that it was told of.
@@ -2475,6 +2529,7 @@ fn a_switch_has_what_the_den_signed() {
 case "$1 $2" in
 "var prefix") echo "$HERE/prefix";;
 "var root") echo "$HERE/root";;
+"var os") cat "$HERE/os";;
 "repository list") cut -d' ' -f3 "$HERE/added" 2>/dev/null; true;;
 "repository add") echo "$@" >> "$HERE/added"; mkdir -p "$HERE/root/repo/$3"; cp -R "$HERE/den/${4#https://den.rattle.fast/}/packages" "$HERE/den/${4#https://den.rattle.fast/}/repo" "$HERE/root/repo/$3/"
   printf 'opam-version: "2.0"\nrepositories: [\n  "default" {"https://opam.ocaml.org"}\n  "%s" {"%s"}\n]\n' "$3" "$4" > "$HERE/root/repo/repos-config";;
@@ -2547,6 +2602,16 @@ esac
     let (code, said) = run(&["opam", "--check"]);
     assert!(code == Some(0) && said.contains("cells 1: 1 of 2 functions proved"), "{said}");
 
+    // opam sorts the files beside an archive, and applies some patches on one system only.
+    let sorted = format!("{}{only}{second}{first}", url(&format!("sha256={cards}")));
+    has(ox, &[("cards.1", &sorted)]);
+    for (os, code) in [("linux", 0), ("freebsd", 0), ("macos", 1)] {
+        std::fs::write(w.at("os"), os).unwrap();
+        let (found, said) = run(&["opam", "--check"]);
+        assert!(found == Some(code) && said.contains("cards 1: "), "{os}: {said}");
+        assert_eq!(said.contains("opam applies its patches by `os`, which is macos here and was linux for the report"), code == 1, "{said}");
+    }
+
     // A newer report about another compiler is no report about this one, and an older one still is.
     let again = vox_release(&w, "bytes_plus", "v0.9", "as-published", |r| {
         (r["checked"]["compiler"], r["with"]["ocaml-variants"], r["with"]["oxcaml-compiler"]) =
@@ -2562,6 +2627,21 @@ esac
         let (code, said) = run(&["opam", "--check"]);
         assert!(code == Some(0) && said.contains(&format!("bytes_plus v0.9: {note} functions proved")), "{said}");
         assert_eq!(said.contains("another version of a package here: dune 3.20.0"), note == "2 of 2", "{said}");
+    }
+    // The same goes for a Vox that takes it no longer.
+    let failed = w.at("failed");
+    std::fs::create_dir_all(&failed).unwrap();
+    let no = serde_json::json!({
+        "format": "voxie-1", "name": "bytes_plus", "version": "v0.9", "parts": signed["versions"][0]["parts"], "compiler": "vox 1.0.0",
+        "with": {"ocaml-variants": "5.2.0+ox", "oxcaml-compiler": "5.2.0minus40"}, "failed": "no"
+    });
+    std::fs::write(failed.join("report.json"), no.to_string()).unwrap();
+    w.ok(".", &["den", "recount", "den", "failed"]);
+    w.sign();
+    for (compiler, code) in [(ox, 0), ("ocaml-variants.5.2.0+ox oxcaml-compiler.5.2.0minus40", 1)] {
+        has(compiler, &[bytes]);
+        let (found, said) = run(&["opam", "--check"]);
+        assert!(found == Some(code) && said.contains("vox 1.0.0 doesn't accept it any more for 5.2.0+ox") == (code == 1), "{said}");
     }
 
     // The den has the opam file of what it serves, so any other field is seen too. opam writes a file in its own form.
@@ -2612,6 +2692,10 @@ esac
     std::fs::write(w.at("root/repo/rats/repo"), "x").unwrap();
     let (code, said) = run(&["opam", "--check"]);
     assert!(code == Some(1) && said.contains("has as repo in the repository `rats`"), "{said}");
+    for same in ["http://den.rattle.fast".to_string(), format!("file://{den}"), den.clone()] {
+        std::fs::write(&config, had[0].replace("\"den\"", "\"rats\"").replace("https://den.rattle.fast", &same)).unwrap();
+        assert_eq!(run(&["opam", "--check"]).0, Some(1), "{same}");
+    }
     std::fs::rename(w.at("root/repo/rats"), w.at("root/repo/den")).unwrap();
     std::fs::write(&config, had[0].replace("https://den.rattle.fast/opam/new", "https://e.example/opam")).unwrap();
     std::fs::write(w.at("added"), &had[1]).unwrap();

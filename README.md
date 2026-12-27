@@ -237,7 +237,7 @@ tally 1.0 with vox 0.8.0, for 5.4.0+ox (oxcaml-compiler 5.4.0-ox9): 2 functions,
 ```
 
 The two repositories tell rat whose name `tally` is. It needs both, and refuses to go on with one. A new name that looks much like
-one of theirs needs `--approve name`.
+one of theirs needs `--approve name`, and one that looks much like a package in the den is refused.
 
 - **A package that opam or OxCaml's repository has** stays there. The den adds only the report, under the hashes of all that opam
   builds from, patches included.
@@ -251,8 +251,10 @@ It fails if
 
 - a package was built from other files than the den's report is about, or only has the name of one,
 - the den has no report about the compiler that the switch has. `ocaml-variants.5.4.0+ox` goes with several builds of
-  `oxcaml-compiler`, and both have to be the same,
-- the den took the release back, or a later Vox doesn't accept it,
+  `oxcaml-compiler`, and both have to be the same. rat goes by their versions, so it doesn't see a compiler that somebody pinned to
+  sources of their own,
+- opam applies other patches on this system than it did where the package was checked,
+- the den took the release back, or a later Vox doesn't accept it for this compiler,
 - opam's copy of the den's repository has a file that the den didn't sign.
 
 For a package that the den serves itself, it compares the whole `opam` file: dependencies, commands and all. For one from opam's own

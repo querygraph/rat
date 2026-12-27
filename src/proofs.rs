@@ -39,6 +39,9 @@ pub struct Count {
     /// As its language writes it.
     pub version: String,
     pub compiler: String,
+    /// The compiler that the package was built with, if the tool in `compiler` only checks it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub on: String,
     /// The hash of the report. None if this compiler doesn't accept the package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
@@ -52,7 +55,8 @@ pub struct Count {
 
 impl Count {
     fn same(&self, other: &Count) -> bool {
-        (&self.version, &self.compiler, &self.report, &self.why) == (&other.version, &other.compiler, &other.report, &other.why)
+        let what = |c: &Count| (c.version.clone(), c.compiler.clone(), c.on.clone(), c.report.clone(), c.why.clone());
+        what(self) == what(other)
     }
 
     pub fn when(&self) -> String {
@@ -486,6 +490,7 @@ mod tests {
             Count {
                 version: "0.1.0".into(),
                 compiler: compiler.into(),
+                on: String::new(),
                 report: report.map(Into::into),
                 why: why.into(),
                 first: at,
