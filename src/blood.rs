@@ -7,7 +7,7 @@
 //! The checks need Blood, and they run the package's own tests. So they run somewhere else, in a container with no network and
 //! no key, and leave report.json and source.bundle. rat takes those in and keeps the den's rules, which need no compiler.
 //!
-//! A repository has one commit for each release, with no parent. So a new release adds a pack and never replaces one.
+//! A repository has one commit for each release, with no parent. So a new release adds objects and never replaces one.
 use crate::count;
 use crate::den::{Folder, Summary, pretty};
 use crate::proofs::Proofs;
@@ -20,7 +20,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// How rat and the record of proofs name a Blood package.
 pub const PREFIX: &str = "blood:";
@@ -300,9 +300,13 @@ fn repository(folder: &Folder, name: &str) -> PathBuf {
     folder.0.join(format!("blood/git/{name}.git"))
 }
 
-/// Git with none of this machine's settings, and without the upkeep that it does after some commands. That would write
-/// indexes of its own, and newer versions pack the files anew, while a pack in the den has to stay as it is.
+/// Git with none of this machine's settings, and without the upkeep that it does after some commands. That would pack the
+/// objects anew, while a file in the den has to stay as it is.
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
+    git_reading(repo, args, Stdio::null())
+}
+
+fn git_reading(repo: &Path, args: &[&str], from: Stdio) -> Result<String> {
     let done = Command::new("git")
         .args(["-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "core.multiPackIndex=false"])
         .arg("--git-dir")
@@ -311,6 +315,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(from)
         .output()
         .context("rat needs `git`")?;
     if !done.status.success() {
@@ -380,12 +385,24 @@ fn with_release(old: &Path, new: &Path, bundle: &Path, report: &Report) -> Resul
     std::fs::create_dir_all(new.join("objects/pack"))?;
     let tag = format!("refs/tags/{}", report.tag);
     let bundle = std::fs::canonicalize(bundle).with_context(|| format!("can't read {}", bundle.display()))?;
-    let settings = ["-c", "fetch.unpackLimit=1", "-c", "fetch.fsckObjects=true"];
+    let packs = || -> Result<BTreeSet<PathBuf>> { Ok(std::fs::read_dir(new.join("objects/pack"))?.flatten().map(|f| f.path()).collect()) };
+    let before = packs()?;
+    let settings = ["-c", "fetch.fsckObjects=true"];
     let fetch = ["fetch", "-q", "--no-tags", "--no-write-fetch-head", &bundle.to_string_lossy(), &format!("{tag}:{tag}")].map(str::to_string);
     git(new, &settings.into_iter().chain(fetch.iter().map(String::as_str)).collect::<Vec<_>>())?;
     let (is, parents) = (git(new, &["rev-parse", &tag])?, git(new, &["rev-list", "--count", &tag])?);
     if is.trim() != report.commit || parents.trim() != "1" {
         bail!("the bundle doesn't have the one commit that the report is about");
+    }
+    // Every object becomes a file of its own. Git asks for that first, and where it has to look for a pack instead, the
+    // answers "not found" on the way there can stop it: Apple's Git hangs when they come compressed over HTTP/2.
+    let aside = new.with_extension("packs");
+    std::fs::create_dir_all(&aside)?;
+    for file in packs()?.difference(&before) {
+        std::fs::rename(file, aside.join(file.file_name().context("no name")?))?;
+    }
+    for file in std::fs::read_dir(&aside)?.flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "pack")) {
+        git_reading(new, &["unpack-objects", "-q", "--strict"], std::fs::File::open(file)?.into())?;
     }
     check_files(new, report)?;
     git(new, &["update-ref", "refs/heads/main", &report.commit])?;
@@ -452,8 +469,11 @@ pub fn only_grew(old: &Index, new: &Index) -> Result<()> {
 
 /// The files that a repository may have. Everything in the den is public, and Git would act on some others.
 fn served(path: &str) -> bool {
+    let object = path.strip_prefix("objects/").and_then(|p| p.split_once('/'));
+    // The den's first release for Blood came in a pack, and what is public stays.
     let pack = path.strip_prefix("objects/pack/pack-").and_then(|p| p.split_once('.'));
     ["HEAD", "config", "packed-refs", "info/refs", "objects/info/packs"].contains(&path)
+        || object.is_some_and(|(first, rest)| first.len() == 2 && is_commit(&format!("{first}{rest}")))
         || pack.is_some_and(|(hash, end)| is_commit(hash) && ["pack", "idx", "rev"].contains(&end))
 }
 

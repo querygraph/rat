@@ -142,8 +142,9 @@ new permission that nobody approved. The rest of the report, such as how many te
 broke out of its test run could lie about its own results. It couldn't change another package or sign anything.
 
 **Blood needs no new client.** `blood pkg add` reads any Git repository and checks a hash. So the den keeps one repository for
-each package, as plain files that any web server can hand out. A release is one commit with no parent. A new one adds a pack of
-its own and leaves the old ones as they are.
+each package, as plain files that any web server can hand out. A release is one commit with no parent. A new one adds its
+objects, each a file of its own, and leaves the old ones as they are. Git then finds whatever it asks for. That matters because
+Apple's Git can hang on a "not found" that comes compressed over HTTP/2.
 
 Not built yet: counting a package's proved checks again by itself when a new Blood comes out. The results can go in the record with
 `rat den record`, under `blood:NAME`.

@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 struct World {
     dir: tempfile::TempDir,
@@ -339,6 +340,13 @@ fn git_commits() {
 
 /// Serve a folder for as long as the test runs.
 fn serve(folder: PathBuf) -> String {
+    serve_and_note(folder).0
+}
+
+/// The server, and what it was asked for in vain.
+fn serve_and_note(folder: PathBuf) -> (String, Arc<Mutex<Vec<String>>>) {
+    let missing = Arc::new(Mutex::new(vec![]));
+    let note = missing.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -349,12 +357,15 @@ fn serve(folder: PathBuf) -> String {
             let line = String::from_utf8_lossy(&request[..n]).into_owned();
             // Like any web server for files, it looks past a question mark.
             let path = line.split([' ', '?']).nth(1).unwrap_or("/").trim_start_matches('/').to_string();
-            let (status, body) = std::fs::read(folder.join(path)).map_or(("404 Not Found", vec![]), |b| ("200 OK", b));
+            let (status, body) = std::fs::read(folder.join(&path)).map_or(("404 Not Found", vec![]), |b| ("200 OK", b));
+            if status != "200 OK" {
+                note.lock().unwrap().push(path);
+            }
             let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
             let _ = stream.write_all(&body);
         }
     });
-    url
+    (url, missing)
 }
 
 #[test]
@@ -1728,7 +1739,7 @@ fn two_languages_in_one_den() {
     assert!(front("den/index.html").contains("Show the Blood packages") && front("den/blood/index.html").contains("Show the Rattle packages"));
 
     // Git reads it from a plain web server, with no Git there.
-    let at = serve(w.at("den"));
+    let (at, missing) = serve_and_note(w.at("den"));
     let done = Command::new("git")
         .args(["clone", "-q", "--branch", "v0.1.0", &format!("{at}/blood/git/ferry.git"), "cloned"])
         .current_dir(w.at("."))
@@ -1736,6 +1747,8 @@ fn two_languages_in_one_den() {
     let done = done.unwrap();
     assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     assert_eq!(std::fs::read_to_string(w.at("cloned/src/ferry.blood")).unwrap(), "0.1.0");
+    // Apple's Git can hang on a compressed "not found", so it has to find whatever it asks for.
+    assert!(missing.lock().unwrap().is_empty(), "{missing:?}");
 
     // A den can't forget it, and rat refuses a list without it.
     copy(&w.at("den"), &w.at("lost"));
@@ -1766,11 +1779,16 @@ fn two_languages_in_one_den() {
     w.sign();
     w.ok(".", &["den", "check", "den", "--base", "before"]);
     assert!(w.ok(".", &["info", "blood:ferry"]).contains("--caps Net"));
-    // A new release adds files to the repository. The old pack stays as it was.
-    for entry in std::fs::read_dir(w.at("before/blood/git/ferry.git/objects/pack")).unwrap().flatten() {
-        let now = w.at("den/blood/git/ferry.git/objects/pack").join(entry.file_name());
-        assert_eq!(std::fs::read(entry.path()).unwrap(), std::fs::read(now).unwrap());
+    // A new release adds files to the repository. The old ones stay as they were.
+    let (old, mut kept) = (w.at("before/blood/git/ferry.git/objects"), 0);
+    for folder in std::fs::read_dir(&old).unwrap().flatten().filter(|f| f.file_name().len() == 2) {
+        for entry in std::fs::read_dir(folder.path()).unwrap().flatten() {
+            let now = w.at("den/blood/git/ferry.git/objects").join(folder.file_name()).join(entry.file_name());
+            assert_eq!(std::fs::read(entry.path()).unwrap(), std::fs::read(now).unwrap());
+            kept += 1;
+        }
     }
+    assert!(kept >= 5, "a commit, two trees and at least two files, not {kept}");
 
     // What another prover or a newer Blood finds goes into the same record.
     std::fs::write(
