@@ -122,7 +122,7 @@ fn copy(from: &Path, to: &Path) {
 fn compare_to_the_archive_a_reviewer_kept() {
     let w = World::new();
     let first = format!("ghost {{ from native.List use get_or }}; {F}");
-    w.package("words", "0.1.1", &first, "");
+    w.package("words", "0.1.1", &first, r#"base = "1""#);
     w.ok("words", &["pack"]);
     std::fs::rename(w.at("words/.rat/words-0.1.1.tar.gz"), w.at("reviewed.tar.gz")).unwrap();
 
@@ -130,7 +130,10 @@ fn compare_to_the_archive_a_reviewer_kept() {
     let args = &["diff", "--offline", "--against", "../reviewed.tar.gz"];
     assert!(w.ok("words", args).contains("No contract changed"));
     let changed = format!("ghost {{ from native.List use get_or, elements }}; {F}");
-    w.package("words", "0.1.1", &changed, "");
+    w.package("words", "0.1.1", &first, r#"base = "2""#);
+    let said = w.ok("words", args);
+    assert!(said.contains("breaks  base"), "{said}");
+    w.package("words", "0.1.1", &changed, r#"base = "1""#);
     let said = w.ok("words", args);
     assert!(said.contains("ghost") && said.contains("breaks"), "{said}");
     let json = w.ok("words", &["diff", "--against", "../reviewed.tar.gz", "--json"]);

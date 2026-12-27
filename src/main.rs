@@ -596,7 +596,7 @@ fn go(cli: Cli) -> Result<()> {
             if saved.name != current.name {
                 bail!("{} holds `{}`, but the project is `{}`", path.display(), saved.name, current.name);
             }
-            show(&iface::compare(&saved.api()?, &current.api()?), json)
+            show(&release::compare(&saved, &current)?, json)
         }
         Cmd::Diff { name, old, new, json, .. } => diff(offline, &only, name, old, new, json),
         Cmd::Bump => {

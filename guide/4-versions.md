@@ -136,7 +136,9 @@ rat compares the text of contracts. It doesn't prove that one implies another. W
 For a change under review, use `rat pack` on the version the reviewer approved. Keep the archive outside the project,
 since a second pack of the same version replaces it. In the proposed checkout, run
 `rat diff --against /path/to/reviewed.tar.gz`. The two packages must have the same name. Their versions can be the same.
-This uses the ordinary contract comparison even before the first release, without asking the den. A successful command
+This compares the interface and the requirements on other packages without asking the den.
+Also read `git diff` for changes to capabilities in `rat.toml`, proof files and function bodies.
+A successful command
 can still report changes. With `--json`, read the findings before accepting the change.
 
 Next: [publishing a scute](5-publishing.md).
