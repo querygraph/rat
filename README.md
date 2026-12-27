@@ -10,6 +10,17 @@ To install it, you need Rust, Git and Docker:
 cargo install --git https://github.com/querygraph/rat
 ```
 
+Without Rust, take a ready-built program from the [releases](https://github.com/querygraph/rat/releases) after 0.3.0. There is one for
+Macs with an Apple chip, one for Macs with an Intel processor, and one for Linux on x64:
+
+```sh
+shasum -a 256 --ignore-missing -c SHA256SUMS                     # is it whole?
+gh attestation verify rat-*.tar.gz --repo querygraph/rat         # did GitHub build it from this repository?
+tar -xzf rat-*.tar.gz && mv rat-*/rat ~/.local/bin/              # or another folder in your PATH
+```
+
+On a Mac, a browser marks what it downloads, and macOS then refuses a program that Apple doesn't know. `curl -LO` leaves no mark.
+
 ```
 rat new hello --bin && cd hello
 rat run                 # compile and run
