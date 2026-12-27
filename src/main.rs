@@ -1104,6 +1104,10 @@ fn changes(old: &project::Lock, new: &project::Lock) {
 fn compile(project: &Project, member: &Member, mode: Mode, release: bool) -> Result<(Vec<u8>, bool)> {
     let mut units = project.units(&project.settle(mode, &[])?, &[member], false)?;
     let is_program = units.last().is_some_and(|u| u.is_program());
+    let profile = match &member.manifest.package.profile {
+        Some(path) if release && is_program => Some(prover::profile(&member.dir.join(path))?),
+        _ => None,
+    };
     if !is_program {
         // A library needs a program around it to be compiled.
         let lib = units.last().context("no package")?.name.clone();
@@ -1114,7 +1118,7 @@ fn compile(project: &Project, member: &Member, mode: Mode, release: bool) -> Res
         units.push(unit);
     }
     prover::start()?;
-    let (bytes, said) = prover::build(&units.iter().collect::<Vec<_>>(), release)?;
+    let (bytes, said) = prover::build(&units.iter().collect::<Vec<_>>(), release, profile.as_deref())?;
     for line in said.lines().filter(|l| !l.contains("this build checks no proof")) {
         eprintln!("{line}");
     }

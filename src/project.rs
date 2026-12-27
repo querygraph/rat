@@ -822,6 +822,7 @@ pub fn rox_unit(copy: &crate::rox::Copy, files: Files) -> Unit {
         axioms: vec![],
         env: BTreeMap::new(),
         unproved: vec![],
+        profile: None,
     };
     // Cargo sets these for rustc. Few crates read them, and the others keep the proofs that they have.
     let asks = files.iter().any(|(p, b)| p.ends_with(".rs") && b.windows(6).any(|w| w == b"CARGO_"));

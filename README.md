@@ -150,6 +150,7 @@ counter = ["io"]
 ```
 
 `[package]` can also have `root`, `axioms`, `unproved`, and `env = { KEY = "value" }` for what `env!` finds.
+With `profile = "app.profile"`, release builds follow a file that says what ran most when the program was last measured. No proof depends on it.
 
 Commit rat.lock. Use `rat lock --check` in CI.
 

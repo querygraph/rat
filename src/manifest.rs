@@ -88,6 +88,9 @@ pub struct Package {
     /// Modules that its theorem leaves out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unproved: Vec<String>,
+    /// A file in its folder that says what ran most when the program was last measured. Release builds use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -254,6 +257,9 @@ pub fn parse(text: &str) -> Result<Manifest> {
     {
         bail!("`root` has to be a .rt or .rs file below src/, not {root}");
     }
+    if let Some(profile) = package.profile.as_ref().filter(|p| !pack::is_safe(p)) {
+        bail!("`profile` has to be a file in the package's folder, not {profile}");
+    }
     for word in package.axioms.iter().chain(&package.unproved) {
         let first = word.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_');
         if !first || !word.chars().all(|c| c.is_alphanumeric() || "_.:-".contains(c)) {
@@ -393,6 +399,7 @@ mod tests {
             "[package]\nname = \"std\"\nversion = \"1.0.0\"\n".to_string(),
             "[package]\nname = \"A-b\"\nversion = \"1.0.0\"\n".to_string(),
             "[package]\nname = \"a\"\nversion = \"1.0.0\"\nroot = \"src/../../x.rt\"\n".to_string(),
+            "[package]\nname = \"a\"\nversion = \"1.0.0\"\nprofile = \"../a.profile\"\n".to_string(),
             format!("{ok}[dependencies]\na = \"1\"\n"),
             format!("{ok}[dependencies]\nb = {{ git = \"https://x/y\", rev = \"main\" }}\n"),
             format!("{ok}[dependencies]\nb = {{ git = \"ext::sh -c x\", rev = \"{}\" }}\n", "a".repeat(40)),

@@ -1055,7 +1055,7 @@ fn unfit(folder: &Folder, copy: &Copy, files: Files) -> Result<Option<String>> {
     (user.features, user.edition) = (vec![], None);
     units.push(user);
     crate::prover::start()?;
-    let Err(error) = crate::prover::build(&crate::project::sort(&units)?, false) else { return Ok(None) };
+    let Err(error) = crate::prover::build(&crate::project::sort(&units)?, false, None) else { return Ok(None) };
     let said = format!("{error:#}");
     let first = said.lines().find_map(|l| l.strip_prefix("error: "));
     Ok(Some(first.with_context(|| said.clone())?.to_string()))

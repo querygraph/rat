@@ -104,6 +104,7 @@ pub fn published(manifest: &Manifest) -> Result<Manifest> {
             }
         }
     }
+    out.package.profile = None;
     out.dev_dependencies.clear();
     out.grants.clear();
     out.policy = Default::default();

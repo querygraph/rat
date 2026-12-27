@@ -911,4 +911,10 @@ fn an_optimized_program() {
     let built = |args: &[&str]| (w.ok("fast", args), std::fs::read(w.at("fast/.rat/fast")).unwrap());
     let ((said, plain), (says, fast)) = (built(&["build"]), built(&["build", "--release"]));
     assert!(!said.contains("optimized") && says.contains("Built .rat/fast, optimized, for") && plain != fast, "{said}{says}");
+    // One that knows nothing of this program costs nothing, and Rattle has read it.
+    let toml = std::fs::read_to_string(w.at("fast/rat.toml")).unwrap();
+    w.write("fast/rat.toml", &toml.replace("[package]\n", "[package]\nprofile = \"fast.profile\"\n"));
+    w.write("fast/fast.profile", "f 1 2 3 gone 4\nc 1 2\n");
+    assert_eq!(built(&["build", "--release"]).1, fast);
+    assert_eq!(w.ok("fast", &["run", "--release"]), "328350\n");
 }

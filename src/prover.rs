@@ -210,8 +210,34 @@ fn conditions(unit: &Unit) -> Vec<String> {
     words
 }
 
+/// Where a build finds the profile. No package can have this name.
+const PROFILE: &str = "rat.profile";
+
+/// What ran most when a program was last measured. Rattle passes over each line that it can't use, so a file of another
+/// kind would do nothing, and nobody would know.
+pub fn profile(path: &Path) -> Result<Vec<u8>> {
+    let bytes = util::read(path).context("rat.toml has a `profile`")?;
+    if !std::str::from_utf8(&bytes).is_ok_and(|text| text.lines().any(|l| l.starts_with("f ") || l.starts_with("c "))) {
+        bail!("{} isn't a profile: it has no line that Rattle would use", path.display());
+    }
+    Ok(bytes)
+}
+
 /// Compile a program from its units, dependencies first, with no proofs. Gives the executable and what Rattle said.
-pub fn build(units: &[&Unit], release: bool) -> Result<(Vec<u8>, String)> {
+pub fn build(units: &[&Unit], release: bool, profile: Option<&[u8]>) -> Result<(Vec<u8>, String)> {
+    let line = build_words(units, release, profile.is_some())?.iter().map(|w| quoted(w)).collect::<Vec<_>>().join(" ");
+    let steps = format!("mkdir \"$d/in\"; cd \"$d/in\"; $unpack; {line} >&2; cat ../out");
+    let files: Vec<_> = sources(units).chain(profile.map(|p| (PROFILE.to_string(), p.to_vec()))).collect();
+    let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
+    let done = script(&container(), &steps, &tar)?;
+    let said = String::from_utf8_lossy(&done.stderr).into_owned();
+    if !done.status.success() {
+        bail!("Rattle can't compile it.\n{}", said.trim());
+    }
+    Ok((done.stdout, said))
+}
+
+fn build_words(units: &[&Unit], release: bool, profile: bool) -> Result<Vec<String>> {
     let last = units.last().context("nothing to build")?;
     let program = format!("/rattle/{}", told("program"));
     let mut words: Vec<String> = [&program, "build", "--unproved", "--crate-name", &last.krate(), "--output", "../out"].map(str::to_string).into();
@@ -219,6 +245,9 @@ pub fn build(units: &[&Unit], release: bool) -> Result<(Vec<u8>, String)> {
     if release {
         // All crates as one: rat compiles each of them anyway, so this costs little more.
         words.extend(["-O3", "--whole-program"].map(str::to_string));
+        if profile {
+            words.extend(["--profile", PROFILE].map(str::to_string));
+        }
     }
     for unit in units {
         words.extend(conditions(unit));
@@ -228,16 +257,7 @@ pub fn build(units: &[&Unit], release: bool) -> Result<(Vec<u8>, String)> {
         let uses: String = unit.uses.iter().map(|u| format!(",{}", crate::project::krate(u))).collect();
         words.push(format!("{}={}/{},core,std{uses}", unit.krate(), unit.krate(), unit.root));
     }
-    let line = words.iter().map(|w| quoted(w)).collect::<Vec<_>>().join(" ");
-    let steps = format!("mkdir \"$d/in\"; cd \"$d/in\"; $unpack; {line} >&2; cat ../out");
-    let files: Vec<_> = sources(units).collect();
-    let tar = tar_of(files.iter().map(|(p, b)| (p.clone(), b.as_slice())))?;
-    let done = script(&container(), &steps, &tar)?;
-    let said = String::from_utf8_lossy(&done.stderr).into_owned();
-    if !done.status.success() {
-        bail!("Rattle can't compile it.\n{}", said.trim());
-    }
-    Ok((done.stdout, said))
+    Ok(words)
 }
 
 /// Files that a program gets, each with the name that it sees. They are opened here, before anything is compiled, so a
@@ -945,6 +965,15 @@ found 2 errors
             ]
         );
         assert_eq!((places[1].file.as_deref(), places[1].line, places[1].goals.len()), (None, None, 0));
+    }
+
+    #[test]
+    fn only_a_release_build_follows_a_profile() {
+        let own = crate::manifest::parse("[package]\nname = \"profile\"\nversion = \"1.0.0\"\n").unwrap();
+        let unit = Unit::new(own, [("rat.toml".into(), vec![]), ("src/main.rt".into(), b"fn main() {}".to_vec())].into()).unwrap();
+        let words = |release, profile| build_words(&[&unit], release, profile).unwrap().join(" ");
+        assert!(words(true, true).contains(" -O3 --whole-program --profile rat.profile "));
+        assert!(!words(true, false).contains("--profile") && !words(false, true).contains("--profile"));
     }
 
     #[test]

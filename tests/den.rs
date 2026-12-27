@@ -2283,3 +2283,29 @@ esac
     assert!(code == Some(0) && said.contains("bytes_plus v0.9: 1 of 2 functions proved. It isn't installed"), "{said}");
     assert!(run(&["opam", "--remove"]).1.contains("Took the repository `den` out") && !w.at("added").exists());
 }
+
+#[test]
+fn a_profile_is_for_release_builds_and_stays_at_home() {
+    let w = World::new();
+    let toml =
+        |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\nlicense = \"MIT\"\nprofile = \"it.profile\"\n");
+    let put = |path: &str, text: &str| {
+        std::fs::create_dir_all(w.at(path).parent().unwrap()).unwrap();
+        std::fs::write(w.at(path), text).unwrap();
+    };
+    put("app/rat.toml", &toml("app"));
+    put("app/src/main.rt", "fn main() {}\n");
+    // Both are said before anything is compiled.
+    w.fails("app", &["build", "--release"], "rat.toml has a `profile`");
+    put("app/it.profile", "{\"functions\": []}\n");
+    w.fails("app", &["build", "--release"], "it.profile isn't a profile");
+    // Those who install a package have their own programs to measure.
+    w.publish("base", "1.0.0", F, "", 30);
+    w.package("base", "1.0.1", F, "");
+    put("base/rat.toml", &toml("base").replace("1.0.0", "1.0.1"));
+    put("base/it.profile", "f 1 2 3\n");
+    w.ok("base", &["publish", "--to", "../den", "--unproved"]);
+    let packed = std::fs::File::open(w.at("den/pkg/base/1.0.1.tar.gz")).unwrap();
+    tar::Archive::new(flate2::read::GzDecoder::new(packed)).unpack(w.at("unpacked")).unwrap();
+    assert!(!std::fs::read_to_string(w.at("unpacked/rat.toml")).unwrap().contains("profile") && !w.at("unpacked/it.profile").exists());
+}
