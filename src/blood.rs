@@ -401,6 +401,13 @@ impl Report {
         Ok(())
     }
 
+    /// How many functions nothing is known about. Blood counts those that its prover left out, but not the methods of an
+    /// `impl`, a `trait` or a `layer`. It doesn't read those either, and the den's checker finds them in the source.
+    fn skipped(&self) -> usize {
+        let uncounted = |f: &&Function| matches!(f.skipped.as_deref(), Some("impl" | "trait" | "layer"));
+        self.safety.skipped_functions + self.functions.iter().filter(uncounted).count()
+    }
+
     fn contracts(&self) -> (usize, usize) {
         self.contracts.iter().fold((0, 0), |(r, e), c| (r + c.requires, e + c.ensures))
     }
@@ -416,7 +423,7 @@ impl Report {
             n => format!("The den ran {} itself, compiled, and all passed. The interpreter ran out of time.", count(n, "test")),
         };
         let left = safety.at_run_time.len();
-        let skipped = safety.skipped_functions;
+        let skipped = self.skipped();
         let mut safe = match (&safety.unavailable, safety.total) {
             (Some(_), _) => "Not measured.".into(),
             (None, 0) if skipped > 0 => "Blood’s prover found no overflow or bounds check in what it read.".into(),
@@ -637,7 +644,7 @@ fn numbers(client: &Client, hash: &str, first: u64, last: u64) -> Result<Value> 
     Ok(json!({
         "compiler": r.compiler(), "report": hash, "first": first, "last": last,
         "checks": known.then_some(r.safety.total), "proved": known.then_some(r.safety.proved), "open": r.safety.at_run_time,
-        "skipped_functions": known.then_some(r.safety.skipped_functions),
+        "skipped_functions": known.then_some(r.skipped()),
         "requires": requires, "ensures": ensures, "tests": r.tests.native.passed,
     }))
 }
@@ -709,6 +716,9 @@ fn functions(report: &Report) -> String {
         let checks = if f.open.is_empty() && f.proved > 0 { format!(" <small>{}</small>", count(f.proved, "check")) } else { String::new() };
         let why = match f.skipped.as_deref() {
             Some("generic") => " <small>generic</small>",
+            Some("impl") => " <small>in an <code>impl</code></small>",
+            Some("trait") => " <small>in a <code>trait</code></small>",
+            Some("layer") => " <small>in a <code>layer</code></small>",
             _ => "",
         };
         let said: Vec<&String> = report.contracts.iter().filter(|c| c.of(&f.name)).flat_map(|c| &c.said).collect();
@@ -722,7 +732,7 @@ fn functions(report: &Report) -> String {
         (
             "skipped",
             "Skipped",
-            "Blood’s prover didn’t read these, so nothing is known about their checks. It leaves out every generic function.",
+            "Blood’s prover didn’t read these, so nothing is known about their checks. It leaves out generic functions, those that need a service, and the methods of an <code>impl</code>, a <code>trait</code> or a <code>layer</code>.",
             all.clone().filter(|f| f.skipped.is_some()).collect(),
         ),
         (
@@ -749,7 +759,7 @@ fn functions(report: &Report) -> String {
             list.len()
         );
     }
-    if let Some(rest) = report.safety.skipped_functions.checked_sub(named).filter(|n| *n > 0) {
+    if let Some(rest) = report.skipped().checked_sub(named).filter(|n| *n > 0) {
         body += &format!("<p>Blood’s prover skipped {} more, and doesn’t say which.</p>\n", count(rest, "function"));
     }
     if report.contracts.iter().any(|c| !c.said.is_empty()) {
@@ -764,9 +774,9 @@ fn counts(proofs: &Proofs, folder: &Folder, name: &str, release: &Release) -> Re
     for c in proofs.counted(name, &release.version.to_string()).rev() {
         let found = match &c.report {
             Some(hash) => {
-                let safety = read_report::<Blood>(folder, hash)?.safety;
-                let skipped =
-                    if safety.skipped_functions > 0 { format!(", {} skipped", count(safety.skipped_functions, "function")) } else { String::new() };
+                let report = read_report::<Blood>(folder, hash)?;
+                let (safety, skipped) = (&report.safety, report.skipped());
+                let skipped = if skipped > 0 { format!(", {} skipped", count(skipped, "function")) } else { String::new() };
                 format!(
                     "<a href=\"/{}\">{} of {} proved in advance</a>{skipped}",
                     shelf::report_path::<Blood>(hash),
@@ -782,17 +792,17 @@ fn counts(proofs: &Proofs, folder: &Folder, name: &str, release: &Release) -> Re
 }
 
 fn note(report: &Report) -> String {
-    let safety = &report.safety;
+    let (safety, skipped) = (&report.safety, report.skipped());
     let safe = match safety.total {
         0 => String::new(),
         n => format!(
             "<span class=\"{}\">{} of {}</span> proved in advance · ",
-            if safety.proved == n && safety.skipped_functions == 0 { "yes" } else { "no" },
+            if safety.proved == n && skipped == 0 { "yes" } else { "no" },
             safety.proved,
             count(n, "safety check")
         ),
     };
-    let skipped = if safety.skipped_functions > 0 { format!("{} skipped · ", count(safety.skipped_functions, "function")) } else { String::new() };
+    let skipped = if skipped > 0 { format!("{} skipped · ", count(skipped, "function")) } else { String::new() };
     format!("{safe}{skipped}{} passed", count(report.tests.native.picked, "test"))
 }
 
@@ -866,7 +876,7 @@ pub fn pages(folder: &Folder, proofs: &Proofs) -> Result<usize> {
             &site::row(&format!("/blood/p/{name}.html"), &site::mark("blood", 44), &name, &top.version.to_string(), self::about(top), &note(about));
         proved += about.safety.proved;
         total += about.safety.total;
-        skipped += about.safety.skipped_functions;
+        skipped += about.skipped();
         let html = site::page(View::BLOOD, &format!("{name} · den.blood.fast"), &top.description, &package(folder, &index, &known, proofs)?);
         util::write(&folder.0.join(format!("blood/p/{name}.html")), html.as_bytes())?;
         many += 1;
@@ -1012,6 +1022,17 @@ mod tests {
         for text in [said(5, &[], 2), said(0, &[], 2), said(1, &["a.blood:1"], 2)] {
             assert!(text.contains("skipped 2 functions") && !text.contains("all") && !text.contains("needs no"), "{text}");
         }
+        // Blood says nothing about a method of an `impl`, not even that it left one out.
+        let method = report(|r| {
+            r["functions"] = serde_json::json!([
+                {"name": "ferry.a", "public": true, "proved": r["safety"]["proved"], "open": r["safety"]["at_run_time"]},
+                {"name": "ferry.Row.weight", "public": true, "proved": 0, "open": [], "skipped": "impl"},
+            ])
+        });
+        let method = method.unwrap();
+        let text = method.said()[1].1.clone();
+        assert!(text.contains("skipped 1 function") && !text.contains("all"), "{text}");
+        assert!(note(&method).contains("class=\"no\"") && functions(&method).contains("in an <code>impl</code>"));
     }
 
     #[test]
