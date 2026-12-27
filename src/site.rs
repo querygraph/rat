@@ -9,6 +9,7 @@ use crate::proving;
 use crate::rattle_index;
 use crate::rox::{self, Copy};
 use crate::util;
+use crate::vox;
 use anyhow::Result;
 use semver::Version;
 use serde_json::{Value, json};
@@ -458,7 +459,8 @@ pub fn write(folder: &Folder) -> Result<usize> {
     let grown = proving::grown(&by_name);
     let blood = blood::pages(folder, &proofs)?;
     let view = View { blood: false, both: blood > 0 };
-    let mut pages = 1 + blood;
+    let voxies = vox::pages(folder, &proofs, view)?;
+    let mut pages = 1 + blood + voxies;
     let mut scutes = String::new();
     // Proved, not proved, with nothing to prove, and macros: first the crates as published, then the roxies.
     let mut shelves: [[(usize, String); 4]; 2] = Default::default();
@@ -531,7 +533,7 @@ rat publish</pre>
 {}</section>
 <section id="rox"><h2>{}Rust crates</h2>
 <p>These are as their authors published them, byte for byte. rat proved them or Rox checked them. The changed ones are the <a href="/#roxies">roxies</a>.</p>
-{}</section>{}"#,
+{}</section>{}{}"#,
         people::strip(folder, &indexes, &by_name)?,
         proving::section(&indexes, &proofs, &grown, view.both),
         mark("scutes", 44),
@@ -540,6 +542,14 @@ rat publish</pre>
         section("roxies-", &shelves[1]),
         mark("crate", 44),
         section("", &shelves[0]),
+        if voxies > 0 {
+            format!(
+                "\n<section id=\"voxies\"><h2>{}Voxies</h2>\n<p>A voxie is an OCaml package that <a href=\"https://querygraph.github.io/vox/\">Vox</a> verified, in part or in full. <a href=\"/vox/index.html\">Show the voxies</a>.</p></section>",
+                mark("vox", 44)
+            )
+        } else {
+            String::new()
+        },
         if view.both {
             format!(
                 "\n<section id=\"blood\"><h2>{}Blood packages</h2>\n<p>This den keeps another language too. <a href=\"/blood/index.html\">Show the Blood packages</a>. One signed list covers both, and a change in either has to pass the checks of the whole den.</p></section>",
@@ -550,11 +560,13 @@ rat publish</pre>
         },
     );
     util::write(&folder.0.join("index.html"), page(view, "den.rattle.fast", "The package registry for Rattle", &body).as_bytes())?;
-    let assets: [(&str, &[u8]); 17] = [
+    let assets: [(&str, &[u8]); 19] = [
         ("den.css", include_bytes!("../assets/den.css")),
         ("den-blood.css", include_bytes!("../assets/den-blood.css")),
         ("blood.svg", include_bytes!("../assets/site/blood.svg")),
         ("blood-black.svg", include_bytes!("../assets/site/blood-black.svg")),
+        ("vox.svg", include_bytes!("../assets/site/vox.svg")),
+        ("vox-black.svg", include_bytes!("../assets/site/vox-black.svg")),
         ("crate.svg", include_bytes!("../assets/site/crate.svg")),
         ("crate-black.svg", include_bytes!("../assets/site/crate-black.svg")),
         ("rat.svg", include_bytes!("../assets/site/rat.svg")),

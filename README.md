@@ -192,7 +192,7 @@ cargo rattle update --index https://den.rattle.fast/rattle-index/     # adds wha
 are let in. List only what it accepts. It checks each archive against the hash in the index, but no den's signature, and it
 knows nothing of grants.
 
-### Two languages
+### Blood
 
 A den can keep packages for [Blood](https://blood.fast/) beside those for Rattle, under the same signature. `den blood` takes in a
 release that a container checked, and then `site`, `sign` and `check` work as for the rest:
@@ -206,7 +206,37 @@ $ rat info blood:ferry
 ```
 
 `info` has the line for `blood pkg add`, which installs it. Most Blood packages are proved only in part, and their pages say how
-many safety checks Blood proved and how many are left to run time. No Blood packages are in the public den yet.
+many safety checks Blood proved and how many are left to run time. The public den opens with its Blood packages at
+[den.blood.fast](https://den.blood.fast/).
+
+### OCaml
+
+A den can also keep what [Vox](https://querygraph.github.io/vox/) proved about OCaml packages, for the OxCaml compiler. We call such a
+package a voxie, and it may be proved only in part. Vox checks it in a container, and `den opam` takes in what comes out:
+
+```console
+$ rat den opam den checked/tally --repository opam-repository --repository oxcaml-repository
+$ rat info vox:tally --functions
+tally 1.0 with vox 0.8.0, for 5.4.0+ox: 2 functions, 1 proved, 1 unknown
+  proved   limit  src/a.ml:3
+           given: requires small
+  unknown  read  src/a.ml:9
+           Vox can't read functors
+```
+
+The two repositories tell rat whose name `tally` is.
+
+- **A package that opam or OxCaml's repository has** stays there. The den adds only the report, under the hashes of all that opam
+  builds from, patches included.
+- **One that was first published in the den** comes from `https://DEN/opam/new`, an ordinary repository for opam.
+- **A copy with changes** comes from `https://DEN/opam/vox`, and its version says so: `1.2.3+vox`. A project gets one only if it
+  added that repository.
+
+In a project, `rat opam` adds the den to the opam switch in use and says what is proved about the packages that it has, and
+`--copies` adds the changed copies. opam checks no den's signature. `rat opam --check` does, for CI: it fails if a package was built
+from other files than the den signed, or only has the name of one. `rat opam --remove` goes back.
+
+The verdicts hold for OxCaml and not for stock OCaml. The public den has no OCaml packages yet.
 
 ## Roxies
 

@@ -40,6 +40,9 @@ pub struct Root {
     /// The packages for Blood, which have their own names. A den without any looks as it did before there were two languages.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub blood: Listed,
+    /// The packages for OCaml, on the same terms.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vox: Listed,
     /// The hash of the log: a line with the number and the hash of each list before this one. So one list stands for
     /// all of them, and a den that shows two histories has to keep them apart for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -734,7 +737,7 @@ impl Folder {
             );
         }
         let rox = crate::rox::shelf(&self.0)?;
-        let mut root = Root { format: FORMAT, serial, time, packages, rox, proofs, blood: Listed::new(), log: None };
+        let mut root = Root { format: FORMAT, serial, time, packages, rox, proofs, blood: Listed::new(), vox: Listed::new(), log: None };
         for shelf in shelf::ALL {
             *shelf.listed_mut(&mut root) = shelf.summaries(self)?;
         }

@@ -14,6 +14,7 @@
 //! - Its number says whether it breaks something. What it newly may do, and what it doesn't check any more, waits for a person.
 //! - The same checks with a newer compiler are one more report in the record of proofs. The first report stays as it was.
 use crate::den::{Client, Folder, Root, Summary, pretty};
+use crate::pack::Files;
 use crate::proofs::{Count, Proofs, short};
 use crate::release::lookalike;
 use crate::util;
@@ -58,6 +59,12 @@ pub trait Language: Sized + 'static {
     fn store(folder: &Folder, from: &Path, report: &Self::Report) -> Result<()>;
     /// The files of a package are the ones that its reports are about, one report for each release, and nothing else is there.
     fn check_files(folder: &Folder, index: &Index<Self::Release>, reports: &[Self::Report]) -> Result<()>;
+    /// Folders in which every file follows from the rest of the shelf, such as a list of all packages for the language's own tool.
+    const DERIVED: &'static [&'static str] = &[];
+    /// Their files. rat writes them after each change, and makes them again to check them.
+    fn derived(_: &Folder) -> Result<Files> {
+        Ok(Files::new())
+    }
 }
 
 pub trait Release: Clone + PartialEq + Serialize + DeserializeOwned {
@@ -187,8 +194,38 @@ pub fn take<L: Language>(folder: &Folder, from: &Path, approve: &[String]) -> Re
     L::store(folder, from, &new)?;
     util::write(&folder.0.join(report_path::<L>(&hash)), &bytes)?;
     index.versions.push(release.clone());
-    util::write(&folder.0.join(index_path::<L>(&name)), &pretty(&index)?)?;
+    save::<L>(folder, &index)?;
     Ok((name, release))
+}
+
+fn save<L: Language>(folder: &Folder, index: &Index<L::Release>) -> Result<()> {
+    util::write(&folder.0.join(index_path::<L>(&index.name)), &pretty(index)?)?;
+    for (path, bytes) in L::derived(folder)? {
+        util::write(&folder.0.join(path), &bytes)?;
+    }
+    Ok(())
+}
+
+/// The derived files are there as they should be, and no others beside them.
+fn check_derived<L: Language>(folder: &Folder) -> Result<()> {
+    let want = L::derived(folder)?;
+    for (path, bytes) in &want {
+        if util::read(&folder.0.join(path)).ok().as_ref() != Some(bytes) {
+            bail!("{path} doesn't follow from the den's own list. `rat den site` writes it again.");
+        }
+    }
+    let mut left: Vec<String> = L::DERIVED.iter().map(|d| d.to_string()).collect();
+    while let Some(at) = left.pop() {
+        let place = folder.0.join(&at);
+        if place.is_dir() {
+            for entry in std::fs::read_dir(&place)? {
+                left.push(format!("{at}/{}", entry?.file_name().to_string_lossy()));
+            }
+        } else if place.exists() && !want.contains_key(&at) {
+            bail!("{at} doesn't belong there");
+        }
+    }
+    Ok(())
 }
 
 /// Put down what the same checks find with another compiler: `from` has their report.json, about a release that the den has.
@@ -245,6 +282,11 @@ pub trait Shelf: Sync {
     fn prefix(&self) -> &'static str;
     fn folder(&self) -> &'static str;
     fn kind(&self) -> &'static str;
+    /// The same with its article.
+    fn one(&self) -> String {
+        let kind = self.kind();
+        format!("{} {kind}", if kind.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" })
+    }
     fn listed<'a>(&self, root: &'a Root) -> &'a Listed;
     fn listed_mut<'a>(&self, root: &'a mut Root) -> &'a mut Listed;
     /// What den.json has to say about each package.
@@ -303,7 +345,7 @@ impl<L: Language> Shelf for Of<L> {
             if let Some(near) = all[n + 1..].iter().find(|other| lookalike(name, other)) {
                 bail!("the {kind}s `{name}` and `{near}` look too much alike");
             }
-            let index = index::<L>(folder, name)?.with_context(|| format!("`{name}` can't name a {kind}"))?;
+            let index = index::<L>(folder, name)?.with_context(|| format!("`{name}` is no name for one of the {kind}s"))?;
             if index.name != *name || index.versions.is_empty() {
                 bail!("{} isn't about `{name}`", index_path::<L>(name));
             }
@@ -322,6 +364,7 @@ impl<L: Language> Shelf for Of<L> {
             L::check_files(folder, &index, &reports)?;
             many += reports.len();
         }
+        check_derived::<L>(folder)?;
         if let Some(base) = base {
             for name in names::<L>(base)? {
                 let old = index::<L>(base, &name)?.context("no index")?;
@@ -352,12 +395,12 @@ impl<L: Language> Shelf for Of<L> {
         let mut index = index::<L>(folder, name)?.with_context(|| format!("the den has no {} `{name}`", L::KIND))?;
         let found = index.versions.iter_mut().find(|r| r.version().to_string() == version);
         *found.with_context(|| format!("the den has no {name} {version}"))?.yanked_mut() = Some(why);
-        util::write(&folder.0.join(index_path::<L>(name)), &pretty(&index)?)
+        save::<L>(folder, &index)
     }
 }
 
 /// Every shelf that this rat knows. A new language is one more here, with its part of den.json.
-pub const ALL: [&dyn Shelf; 1] = [&Of::<crate::blood::Blood>(PhantomData)];
+pub const ALL: [&dyn Shelf; 2] = [&Of::<crate::blood::Blood>(PhantomData), &Of::<crate::vox::Vox>(PhantomData)];
 
 /// The shelf of a package that is named with its prefix, and the name without it.
 pub fn of(name: &str) -> Option<(&'static dyn Shelf, &str)> {
@@ -388,6 +431,6 @@ pub fn fetch<L: Language>(client: &mut Client, name: &str) -> Result<Option<Inde
 
 /// A report from a den that rat reads.
 pub fn fetch_report<L: Language>(client: &Client, sha256: &str) -> Result<L::Report> {
-    let bytes = client.report(&report_path::<L>(sha256), sha256).with_context(|| format!("can't get the den's report about a {}", L::KIND))?;
+    let bytes = client.report(&report_path::<L>(sha256), sha256).with_context(|| format!("can't get the den's report on this {}", L::KIND))?;
     L::Report::read(&bytes)
 }

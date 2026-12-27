@@ -7,6 +7,7 @@ mod den;
 mod iface;
 mod manifest;
 mod map;
+mod opam;
 mod outdated;
 mod pack;
 mod people;
@@ -21,12 +22,14 @@ mod rox;
 mod said;
 mod shelf;
 mod site;
+mod switch;
 mod util;
+mod vox;
 
 use anyhow::{Context, Result, bail};
 use blood::Blood;
 use clap::{Parser, Subcommand};
-use grotto_verdicts::Verdict;
+use grotto_verdicts::{Verdict, Verdicts};
 use manifest::{Cap, ROX};
 use project::{Member, Mode, Project};
 use proofs::Outcome;
@@ -37,6 +40,7 @@ use shelf::Language as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
+use vox::Vox;
 
 /// The package manager for Rattle.
 #[derive(Parser)]
@@ -161,6 +165,21 @@ enum Cmd {
         /// Only say whether the files are up to date
         #[arg(long)]
         check: bool,
+    },
+    /// Use the den's OCaml packages in this opam switch, and say what is proved about those that it has
+    Opam {
+        /// Only say whether the switch has what the den signed, for CI
+        #[arg(long)]
+        check: bool,
+        /// Take the den's repositories out of the switch
+        #[arg(long, conflicts_with = "check")]
+        remove: bool,
+        /// Also offer the changed copies, whose versions end with +vox
+        #[arg(long, conflicts_with_all = ["check", "remove"])]
+        copies: bool,
+        /// Say it for programs
+        #[arg(long, conflicts_with = "remove")]
+        json: bool,
     },
     /// Use the den's crates in an ordinary Cargo project, and say what is proved about each
     Cargo {
@@ -299,6 +318,9 @@ enum DenCmd {
         den: PathBuf,
         #[arg(long)]
         base: Option<PathBuf>,
+        /// A copy of opam's repository, or of OxCaml's: say which names of this den's own OCaml packages it has by now
+        #[arg(long)]
+        repository: Vec<PathBuf>,
     },
     /// Read every list that a den ever signed, and see that nothing in them went or changed places
     History {
@@ -308,7 +330,7 @@ enum DenCmd {
     /// Keep new projects off a release
     Yank {
         den: PathBuf,
-        /// A package, a roxified crate as rox:NAME, or a Blood package as blood:NAME
+        /// A package, a roxified crate as rox:NAME, a Blood package as blood:NAME, or an OCaml package as vox:NAME
         name: String,
         version: String,
         why: String,
@@ -375,7 +397,18 @@ enum DenCmd {
         #[arg(long, value_delimiter = ',')]
         approve: Vec<String>,
     },
-    /// Put down what the same checks of a Blood package find with a newer Blood: folders with a report.json about a release of the den
+    /// Take in an OCaml package that Vox checked in a container: a folder with report.json, and with opam and parts/ if the den serves it
+    Opam {
+        den: PathBuf,
+        checked: PathBuf,
+        /// What you have looked at and allow: `commands` that opam runs, `foreign` code, or `contracts` that it drops
+        #[arg(long, value_delimiter = ',')]
+        approve: Vec<String>,
+        /// A copy of opam's repository, and one of OxCaml's. They say which names are taken
+        #[arg(long, required = true)]
+        repository: Vec<PathBuf>,
+    },
+    /// Put down what the same checks of a Blood or an OCaml package find with a newer compiler or prover: folders with a report.json about a release of the den
     Recount {
         den: PathBuf,
         #[arg(required = true)]
@@ -414,6 +447,7 @@ fn asks(command: &Cmd) -> bool {
         Cmd::Prove { .. } | Cmd::Test { .. } | Cmd::Audit { .. } => true,
         Cmd::Lock { check } | Cmd::Bazel { check, .. } => *check,
         Cmd::Cargo { check, prove, .. } => *check || *prove,
+        Cmd::Opam { check, .. } => *check,
         _ => false,
     }
 }
@@ -541,6 +575,7 @@ fn go(cli: Cli) -> Result<()> {
             let lock = project.settle(if check { Mode::Locked } else { Mode::Usual }, &[])?;
             bazel::write(&project, &lock, rattle.as_deref(), check)
         }
+        Cmd::Opam { check, remove, copies, json } => switch::run(some_client(offline, &only)?, &switch::Asked { check, remove, copies, json }),
         Cmd::Cargo { check, remove, dry_run, except, prove, timeout, json } => {
             let asked = cargo::Asked { check, remove, dry_run, prove: prove.then_some(timeout), except: &except, offline, json };
             cargo::run(some_client(offline, &only)?, &asked)
@@ -655,8 +690,14 @@ fn den_command(command: DenCmd) -> Result<()> {
                 None => println!("Nothing changed since the last signature"),
             }
         }
-        DenCmd::Check { den, base } => {
-            let releases = release::check_den(&den::Folder(den), base.map(den::Folder).as_ref())?;
+        DenCmd::Check { den, base, repository } => {
+            let den = den::Folder(den);
+            let releases = release::check_den(&den, base.map(den::Folder).as_ref())?;
+            if !repository.is_empty() {
+                for name in vox::clashes(&den, &repository)? {
+                    eprintln!("warning: opam's or OxCaml's repository has a package named `{name}` too, and opam takes both for one. Tell people");
+                }
+            }
             println!("The den is sound, with {}", count(releases, "release"));
         }
         DenCmd::History { json } => {
@@ -768,9 +809,15 @@ fn den_command(command: DenCmd) -> Result<()> {
             let (name, release) = shelf::take::<Blood>(&den::Folder(den), &checked, &approve)?;
             println!("Took in the Blood package {name} {}, {}. Sign the den to say so.", release.version, release.hash);
         }
+        DenCmd::Opam { den, checked, approve, repository } => {
+            let (name, release) = vox::take(&den::Folder(den), &checked, &approve, &repository)?;
+            println!("Took in the OCaml package {name} {}. Sign the den to say so.", release.version);
+        }
         DenCmd::Recount { den, checked } => {
             for from in &checked {
-                let (name, c) = shelf::recount::<Blood>(&den::Folder(den.clone()), from).with_context(|| format!("in {}", from.display()))?;
+                let den = den::Folder(den.clone());
+                let found = if vox::is_report(from) { shelf::recount::<Vox>(&den, from) } else { shelf::recount::<Blood>(&den, from) };
+                let (name, c) = found.with_context(|| format!("in {}", from.display()))?;
                 println!("{name} {} with {}: {}", c.version, c.compiler, if c.report.is_some() { "counted" } else { c.why.as_str() });
             }
             println!("Sign the den to say so.");
@@ -958,7 +1005,7 @@ fn add(project: &Project, add: &Add) -> Result<()> {
             None => (word.as_str(), None),
         };
         if let Some((shelf, _)) = shelf::of(name) {
-            bail!("`{name}` is a {}, and this is a Rattle project. `rat info {name}` says how to use it.", shelf.kind());
+            bail!("`{name}` is {}, and this is a Rattle project. `rat info {name}` says how to use it.", shelf.one());
         }
         // As `search` and `tree` write it.
         let (name, rox) = name.strip_prefix(ROX).map_or((name, add.rox), |bare| (bare, true));
@@ -1498,6 +1545,9 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
     if let Some(name) = name.strip_prefix(Blood::PREFIX) {
         return blood_info(&mut client, name, as_json);
     }
+    if let Some(name) = name.strip_prefix(Vox::PREFIX) {
+        return vox::info(&mut client, name, as_json);
+    }
     if let Some(name) = name.strip_prefix(ROX) {
         let copies = client.revisions(name)?;
         if copies.is_empty() {
@@ -1604,10 +1654,14 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
     Ok(())
 }
 
-/// What Rox found about each function of a crate. With `--json` it is `verdicts-1`, which `rox verdicts` and `vox verdicts` print too.
+/// What Rox or Vox found about each function. With `--json` it is `verdicts-1`, which `rox verdicts` and `vox verdicts` print too.
 fn functions(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
     if let Some(name) = name.strip_prefix(Blood::PREFIX) {
         bail!("the functions of a Blood package are on its page: {}/blood/p/{name}.html", den::HOME);
+    }
+    if let Some(name) = name.strip_prefix(Vox::PREFIX) {
+        let (what, said) = vox::verdicts(&mut client, name)?;
+        return list_functions(&what, &said, as_json);
     }
     let Some(wanted) = name.strip_prefix(ROX) else {
         bail!(
@@ -1629,6 +1683,15 @@ fn functions(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
         );
     };
     let said = copy.verdicts(&client.report(&rox::report_path(&record.report), &record.report).context("can't get Rox's report")?)?;
+    let what = format!("{what}, with features [{}]", record.features.as_ref().unwrap_or(&copy.origin.features).join(", "));
+    list_functions(&what, &said, as_json)?;
+    if copy.unsafe_code != Some(false) && !as_json {
+        println!("It has unsafe code, so this doesn't count for a Cargo build unless its profile has {}", rox::LIKE_RATTLE.replace('\n', ", "));
+    }
+    Ok(())
+}
+
+fn list_functions(what: &str, said: &Verdicts, as_json: bool) -> Result<()> {
     if as_json {
         print!("{}", said.write());
         return Ok(());
@@ -1636,13 +1699,7 @@ fn functions(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
     let words = [Verdict::Proved, Verdict::Partial, Verdict::Refuted, Verdict::Open, Verdict::Unknown];
     let counts = words.iter().map(|w| (said.functions.iter().filter(|f| f.verdict == *w).count(), w.word())).filter(|c| c.0 > 0);
     let counts: Vec<String> = counts.map(|(n, word)| format!("{n} {word}")).collect();
-    println!(
-        "{what}, with features [{}]: {}{}{}",
-        record.features.as_ref().unwrap_or(&copy.origin.features).join(", "),
-        count(said.functions.len(), "function"),
-        if counts.is_empty() { "" } else { ", " },
-        counts.join(", ")
-    );
+    println!("{what}: {}{}{}", count(said.functions.len(), "function"), if counts.is_empty() { "" } else { ", " }, counts.join(", "));
     for f in &said.functions {
         println!("  {:<8} {}  {}:{}", f.verdict.word(), f.function, f.file, f.line);
         if f.verdict != Verdict::Proved {
@@ -1656,9 +1713,6 @@ fn functions(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
         for given in &f.given {
             println!("           given: {given}");
         }
-    }
-    if copy.unsafe_code != Some(false) {
-        println!("It has unsafe code, so this doesn't count for a Cargo build unless its profile has {}", rox::LIKE_RATTLE.replace('\n', ", "));
     }
     Ok(())
 }
