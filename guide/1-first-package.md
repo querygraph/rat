@@ -39,8 +39,8 @@ fn main() {
 
 The program runs in rat's container, where it can't see your files. To give it some, name them, and put the program's own arguments after `--`:
 
-```console
-$ rat run --with ../data/words.txt -- words.txt
+```sh
+rat run --with ../data/words.txt -- words.txt
 ```
 
 It starts in a folder with a copy of each file, under the file's own name. It can change its copies, and they go when it ends. What you want to keep, print.

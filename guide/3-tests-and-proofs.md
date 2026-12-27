@@ -38,7 +38,7 @@ $ rat prove
 Every proof checks, against these exact versions, in 6.5 s
 $ rat test
 pick 0.1.0
-  ✗ tests::of_two: it panicked
+  ✗ tests::of_two: it panicked. For the message, put `use std::{assert, panic};` in the test module
 0 passed, 1 failed, in 2.6 s
 error: 1 test failed
 ```
