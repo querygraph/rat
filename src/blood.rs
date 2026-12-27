@@ -1,42 +1,67 @@
-//! Blood packages in a den: a second language, on a shelf of its own under the same signature.
+//! Blood packages in a den. shelf.rs has the rules that they share with other languages.
 //!
-//!   blood/index/NAME.json        its releases
-//!   blood/reports/SHA256.json    what the den found when it checked one, word for word
 //!   blood/git/NAME.git/          a plain Git repository, which the ordinary `blood pkg add` reads
 //!
-//! The checks need Blood, and they run the package's own tests. So they run somewhere else, in a container with no network and
-//! no key, and leave report.json and source.bundle. rat takes those in and keeps the den's rules, which need no compiler.
-//!
-//! When a newer Blood comes out, the same checks are done again. What they find is one more report, and `Count` in the record of
-//! proofs says when. The report that a release came in with stays as it was.
-//!
-//! A repository has one commit for each release, with no parent. So a new release adds objects and never replaces one.
+//! The checks of a release leave report.json and source.bundle. A repository has one commit for each release, with no parent.
+//! So a new release adds objects and never replaces one.
 use crate::count;
-use crate::den::{Client, Folder, Summary, pretty};
-use crate::proofs::{Count, Proofs, short};
+use crate::den::{Client, Folder, Root};
+use crate::proofs::{Count, Proofs};
 use crate::proving;
-use crate::release::lookalike;
+use crate::shelf::{self, Language, Listed, Report as _, index, names, newest, read_report};
 use crate::site::{self, View, e};
 use crate::util;
 use anyhow::{Context, Result, bail};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// How rat and the record of proofs name a Blood package.
-pub const PREFIX: &str = "blood:";
 pub const HOME: &str = "https://den.blood.fast";
 /// The packages that come with Blood.
 const OWN: &str = include_str!("../assets/blood-packages.txt");
 const MOST_BYTES: u64 = 32 << 20;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Index {
-    pub name: String,
-    pub versions: Vec<Release>,
+pub struct Blood;
+pub type Index = shelf::Index<Release>;
+
+impl Language for Blood {
+    const PREFIX: &'static str = "blood:";
+    const FOLDER: &'static str = "blood";
+    const KIND: &'static str = "Blood package";
+    type Release = Release;
+    type Report = Report;
+
+    fn is_name(name: &str) -> bool {
+        is_name(name)
+    }
+
+    fn compiler(said: &str) -> &str {
+        compiler(said)
+    }
+
+    fn listed(root: &Root) -> &Listed {
+        &root.blood
+    }
+
+    fn listed_mut(root: &mut Root) -> &mut Listed {
+        &mut root.blood
+    }
+
+    // The first counts in the record were Blood's, before another language could have the same name.
+    fn in_counts(name: &str) -> String {
+        name.to_string()
+    }
+
+    fn store(folder: &Folder, from: &Path, report: &Report) -> Result<()> {
+        store(folder, from, report)
+    }
+
+    fn check_files(folder: &Folder, index: &Index, reports: &[Report]) -> Result<()> {
+        check_repository(folder, index, reports)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,6 +81,46 @@ pub struct Release {
     pub ffi: bool,
     pub report: String,
     pub yanked: Option<String>,
+}
+
+/// The commit, and Blood's own hash of its files.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Files {
+    commit: String,
+    hash: String,
+}
+
+impl shelf::Release for Release {
+    type Version = Version;
+    type Files = Files;
+
+    fn version(&self) -> &Version {
+        &self.version
+    }
+
+    fn files(&self) -> Files {
+        Files { commit: self.commit.clone(), hash: self.hash.clone() }
+    }
+
+    fn published(&self) -> u64 {
+        self.published
+    }
+
+    fn description(&self) -> &str {
+        &self.description
+    }
+
+    fn report(&self) -> &str {
+        &self.report
+    }
+
+    fn yanked(&self) -> &Option<String> {
+        &self.yanked
+    }
+
+    fn yanked_mut(&mut self) -> &mut Option<String> {
+        &mut self.yanked
+    }
 }
 
 /// What the checks found.
@@ -154,17 +219,6 @@ struct Function {
     skipped: Option<String>,
 }
 
-/// What comes out when a newer Blood doesn't accept a release any more.
-#[derive(Debug, Deserialize)]
-struct Failed {
-    name: String,
-    version: Version,
-    commit: String,
-    hash: String,
-    compiler: String,
-    failed: String,
-}
-
 /// A signature without its `ensures`. A function that promises more is still the same one. Blood 0.0.24 leaves only the word there,
 /// and a later one may give the whole clause, so both have to come out as the same.
 fn plain_signature(signature: &str) -> String {
@@ -221,13 +275,96 @@ fn breaking(old: &Version, new: &Version) -> bool {
     old.major != new.major || (old.major == 0 && old.minor != new.minor)
 }
 
-impl Report {
+impl shelf::Report for Report {
+    type Release = Release;
+
     fn read(bytes: &[u8]) -> Result<Report> {
         let report: Report = serde_json::from_slice(bytes).context("can't read the report about a Blood package")?;
         report.check()?;
         Ok(report)
     }
 
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn compiler(&self) -> &str {
+        compiler(&self.compiler)
+    }
+
+    fn release(&self, report: String, published: u64) -> Release {
+        Release {
+            version: self.version.clone(),
+            commit: self.commit.clone(),
+            hash: self.hash.clone(),
+            published,
+            description: self.summary.clone(),
+            repository: self.author_url.clone(),
+            source: self.author_commit.clone(),
+            caps: self.caps.clone(),
+            ffi: self.ffi,
+            report,
+            yanked: None,
+        }
+    }
+
+    /// The rules between a release and the one before it.
+    fn follows(&self, last: &Report) -> Result<()> {
+        if self.version <= last.version {
+            bail!("{} {} isn't newer than {}", self.name, self.version, last.version);
+        }
+        if self.author_url != last.author_url {
+            bail!("{} comes from {}, and this release doesn't", self.name, last.author_url);
+        }
+        let now: BTreeSet<String> = self.api.iter().map(|a| plain_signature(a)).collect();
+        if let Some(gone) = last.api.iter().find(|a| !now.contains(&plain_signature(a))).filter(|_| !breaking(&last.version, &self.version)) {
+            bail!("{} {} changes or removes `{gone}`, so its number has to say that it breaks something", self.name, self.version);
+        }
+        Ok(())
+    }
+
+    /// What it may do that the release before it might not, and what it doesn't check any more. A person says yes to each.
+    fn asks(&self, last: Option<&Report>) -> BTreeSet<String> {
+        let had = |cap: &String| last.is_some_and(|l| l.caps.contains(cap));
+        let mut asks: BTreeSet<String> = self.caps.iter().filter(|c| !had(c)).cloned().collect();
+        if self.ffi && !last.is_some_and(|l| l.ffi) {
+            asks.insert("ffi".into());
+        }
+        if !self.native_or_unsafe.is_empty() && !last.is_some_and(|l| !l.native_or_unsafe.is_empty()) {
+            asks.insert("unsafe".into());
+        }
+        if last.is_some_and(|l| !self.lost(l).is_empty()) {
+            asks.insert("contracts".into());
+        }
+        asks
+    }
+
+    /// The contracts that the release before it had and this one doesn't, for the functions that it still has. Blood checks them
+    /// while the program runs. So whoever takes one out takes out a check, and nothing else would say so.
+    fn lost(&self, last: &Report) -> Vec<String> {
+        let mut lost = vec![];
+        for old in &last.contracts {
+            if !self.functions.is_empty() && !self.functions.iter().any(|f| old.of(&f.name)) {
+                continue;
+            }
+            let same = |c: &&Contract| if c.namespace.is_empty() || old.namespace.is_empty() { c.name == old.name } else { c.full() == old.full() };
+            let now: Vec<&Contract> = self.contracts.iter().filter(same).collect();
+            if old.said.is_empty() || now.iter().any(|c| c.said.is_empty()) {
+                let (requires, ensures) = now.iter().fold((0, 0), |(r, e), c| (r + c.requires, e + c.ensures));
+                let fewer = old.requires.saturating_sub(requires) + old.ensures.saturating_sub(ensures);
+                if fewer > 0 {
+                    lost.push(format!("{} of {}", count(fewer, "contract"), old.name));
+                }
+            } else {
+                let gone = old.said.iter().filter(|said| !now.iter().any(|c| c.said.contains(said)));
+                lost.extend(gone.map(|said| format!("{}: {said}", old.name)));
+            }
+        }
+        lost
+    }
+}
+
+impl Report {
     fn check(&self) -> Result<()> {
         let at = format!("{} {}", self.name, self.version);
         if !is_name(&self.name) {
@@ -264,83 +401,8 @@ impl Report {
         Ok(())
     }
 
-    /// The rules between a release and the one before it.
-    fn follows(&self, last: &Report) -> Result<()> {
-        if self.version <= last.version {
-            bail!("{} {} isn't newer than {}", self.name, self.version, last.version);
-        }
-        if self.author_url != last.author_url {
-            bail!("{} comes from {}, and this release doesn't", self.name, last.author_url);
-        }
-        let now: BTreeSet<String> = self.api.iter().map(|a| plain_signature(a)).collect();
-        if let Some(gone) = last.api.iter().find(|a| !now.contains(&plain_signature(a))).filter(|_| !breaking(&last.version, &self.version)) {
-            bail!("{} {} changes or removes `{gone}`, so its number has to say that it breaks something", self.name, self.version);
-        }
-        Ok(())
-    }
-
-    /// The contracts that the release before it had and this one doesn't, for the functions that it still has. Blood checks them
-    /// while the program runs. So whoever takes one out takes out a check, and nothing else would say so.
-    fn lost(&self, last: &Report) -> Vec<String> {
-        let mut lost = vec![];
-        for old in &last.contracts {
-            if !self.functions.is_empty() && !self.functions.iter().any(|f| old.of(&f.name)) {
-                continue;
-            }
-            let same = |c: &&Contract| if c.namespace.is_empty() || old.namespace.is_empty() { c.name == old.name } else { c.full() == old.full() };
-            let now: Vec<&Contract> = self.contracts.iter().filter(same).collect();
-            if old.said.is_empty() || now.iter().any(|c| c.said.is_empty()) {
-                let (requires, ensures) = now.iter().fold((0, 0), |(r, e), c| (r + c.requires, e + c.ensures));
-                let fewer = old.requires.saturating_sub(requires) + old.ensures.saturating_sub(ensures);
-                if fewer > 0 {
-                    lost.push(format!("{} of {}", count(fewer, "contract"), old.name));
-                }
-            } else {
-                let gone = old.said.iter().filter(|said| !now.iter().any(|c| c.said.contains(said)));
-                lost.extend(gone.map(|said| format!("{}: {said}", old.name)));
-            }
-        }
-        lost
-    }
-
-    /// What it may do that the release before it might not, and what it doesn't check any more. A person says yes to each.
-    fn asks(&self, last: Option<&Report>) -> BTreeSet<String> {
-        let had = |cap: &String| last.is_some_and(|l| l.caps.contains(cap));
-        let mut asks: BTreeSet<String> = self.caps.iter().filter(|c| !had(c)).cloned().collect();
-        if self.ffi && !last.is_some_and(|l| l.ffi) {
-            asks.insert("ffi".into());
-        }
-        if !self.native_or_unsafe.is_empty() && !last.is_some_and(|l| !l.native_or_unsafe.is_empty()) {
-            asks.insert("unsafe".into());
-        }
-        if last.is_some_and(|l| !self.lost(l).is_empty()) {
-            asks.insert("contracts".into());
-        }
-        asks
-    }
-
-    fn release(&self, report: String, published: u64) -> Release {
-        Release {
-            version: self.version.clone(),
-            commit: self.commit.clone(),
-            hash: self.hash.clone(),
-            published,
-            description: self.summary.clone(),
-            repository: self.author_url.clone(),
-            source: self.author_commit.clone(),
-            caps: self.caps.clone(),
-            ffi: self.ffi,
-            report,
-            yanked: None,
-        }
-    }
-
     fn contracts(&self) -> (usize, usize) {
         self.contracts.iter().fold((0, 0), |(r, e), c| (r + c.requires, e + c.ensures))
-    }
-
-    fn compiler(&self) -> &str {
-        compiler(&self.compiler)
     }
 
     /// Each kind of check and what came of it, as text that needs no escaping but `e`.
@@ -379,72 +441,6 @@ impl Report {
         };
         vec![("Tested", tested), ("Safety", safe), ("Contracts", stated)]
     }
-}
-
-pub fn index(folder: &Folder, name: &str) -> Result<Option<Index>> {
-    let path = folder.0.join(index_path(name));
-    if !is_name(name) || !path.exists() {
-        return Ok(None);
-    }
-    Ok(Some(serde_json::from_slice(&util::read(&path)?).with_context(|| format!("can't read {}", path.display()))?))
-}
-
-pub fn index_path(name: &str) -> String {
-    format!("blood/index/{name}.json")
-}
-
-fn names(folder: &Folder) -> Result<Vec<String>> {
-    let dir = folder.0.join("blood/index");
-    if !dir.exists() {
-        return Ok(vec![]);
-    }
-    let mut names = vec![];
-    for entry in std::fs::read_dir(dir)? {
-        names.extend(entry?.file_name().to_str().and_then(|n| n.strip_suffix(".json")).map(str::to_string));
-    }
-    names.sort();
-    Ok(names)
-}
-
-/// The newest release that wasn't yanked.
-pub fn best(index: &Index) -> Option<&Release> {
-    index.versions.iter().rfind(|r| r.yanked.is_none())
-}
-
-/// What den.json says about each of them.
-pub fn summaries(folder: &Folder) -> Result<BTreeMap<String, Summary>> {
-    let mut all = BTreeMap::new();
-    for name in names(folder)? {
-        let bytes = util::read(&folder.0.join(index_path(&name)))?;
-        let index: Index = serde_json::from_slice(&bytes)?;
-        let top = best(&index);
-        let description = top.or(index.versions.last()).map_or(String::new(), |r| r.description.clone());
-        all.insert(name, Summary { index: util::sha256(&bytes), latest: top.map(|r| r.version.clone()), description });
-    }
-    Ok(all)
-}
-
-pub fn report_path(hash: &str) -> String {
-    format!("blood/reports/{hash}.json")
-}
-
-fn read_report(folder: &Folder, hash: &str) -> Result<Report> {
-    let bytes = util::read(&folder.0.join(report_path(hash)))?;
-    if util::sha256(&bytes) != hash {
-        bail!("the report {hash} was changed");
-    }
-    Report::read(&bytes)
-}
-
-/// The report that a release came in with.
-fn report(folder: &Folder, release: &Release) -> Result<Report> {
-    read_report(folder, &release.report)
-}
-
-/// The report of the last count that worked, and its hash. Without one, that is the report that the release came in with.
-fn newest<'a>(folder: &Folder, proofs: &'a Proofs, name: &str, release: &'a Release) -> Result<(Report, &'a str)> {
-    let hash = proofs.counted(name, &release.version).filter_map(|c| c.report.as_deref()).next_back().unwrap_or(&release.report);
-    Ok((read_report(folder, hash)?, hash))
 }
 
 fn repository(folder: &Folder, name: &str) -> PathBuf {
@@ -562,125 +558,22 @@ fn with_release(old: &Path, new: &Path, bundle: &Path, report: &Report) -> Resul
     Ok(())
 }
 
-/// Take in a release that was checked: `from` has report.json and source.bundle. `approve` has what a person said yes to.
-pub fn take(folder: &Folder, from: &Path, approve: &[String]) -> Result<(String, Release)> {
-    let (bytes, bundle) = (util::read(&from.join("report.json"))?, from.join("source.bundle"));
+/// Put the one commit of a release into the package's repository. It is made beside the old one and takes its place at the end.
+fn store(folder: &Folder, from: &Path, report: &Report) -> Result<()> {
+    let bundle = from.join("source.bundle");
     if std::fs::metadata(&bundle).with_context(|| format!("can't read {}", bundle.display()))?.len() > MOST_BYTES {
         bail!("it has more than {} MiB", MOST_BYTES >> 20);
     }
-    let new = Report::read(&bytes)?;
-    let (name, all) = (new.name.clone(), names(folder)?);
-    if let Some(near) = all.iter().find(|other| **other != name && lookalike(&name, other)) {
-        bail!("`{name}` looks too much like `{near}`, which the den has");
-    }
-    let mut index = index(folder, &name)?.unwrap_or_else(|| Index { name: name.clone(), versions: vec![] });
-    let proofs = Proofs::read(folder)?;
-    let last = index.versions.last().map(|r| newest(folder, &proofs, &name, r)).transpose()?.map(|(report, _)| report);
-    if let Some(last) = &last {
-        new.follows(last)?;
-    }
-    let waits: Vec<String> = new.asks(last.as_ref()).into_iter().filter(|a| !approve.contains(a)).collect();
-    if waits.iter().any(|w| w == "contracts") {
-        let lost = last.as_ref().map(|l| new.lost(l)).unwrap_or_default();
-        bail!(
-            "{name} {} drops or changes what it checked before:\n  {}\nIf that is all right, say --approve {}",
-            new.version,
-            lost.join("\n  "),
-            waits.join(",")
-        );
-    }
-    if !waits.is_empty() {
-        bail!("{name} {} asks for {}. If that is all right, say --approve {}", new.version, waits.join(", "), waits.join(","));
-    }
-    let (place, hash) = (repository(folder, &name), util::sha256(&bytes));
+    let place = repository(folder, &report.name);
     let shelf = place.parent().context("no folder")?;
     std::fs::create_dir_all(shelf)?;
     let work = tempfile::Builder::new().prefix(".new-").tempdir_in(shelf)?;
     let made = work.path().join("new.git");
-    with_release(&place, &made, &bundle, &new)?;
-    util::write(&folder.0.join(report_path(&hash)), &bytes)?;
+    with_release(&place, &made, &bundle, report)?;
     if place.exists() {
         std::fs::rename(&place, work.path().join("old.git"))?;
     }
     std::fs::rename(&made, &place)?;
-    let release = new.release(hash, util::now());
-    index.versions.push(release.clone());
-    util::write(&folder.0.join(index_path(&name)), &pretty(&index)?)?;
-    Ok((name, release))
-}
-
-/// Put down what the same checks find with another Blood: `from` has their report.json, about a release that the den has.
-pub fn recount(folder: &Folder, from: &Path) -> Result<(String, Count)> {
-    let bytes = util::read(&from.join("report.json"))?;
-    let at = util::now();
-    let (name, commit, hash, count) = match serde_json::from_slice::<Failed>(&bytes) {
-        Ok(no) => {
-            let count = Count {
-                version: no.version,
-                compiler: compiler(&no.compiler).into(),
-                report: None,
-                why: short(&no.failed),
-                first: at,
-                last: at,
-                runs: 1,
-            };
-            (no.name, no.commit, no.hash, count)
-        }
-        Err(_) => {
-            let new = Report::read(&bytes)?;
-            let compiler = new.compiler().into();
-            let count =
-                Count { version: new.version, compiler, report: Some(util::sha256(&bytes)), why: String::new(), first: at, last: at, runs: 1 };
-            (new.name, new.commit, new.hash, count)
-        }
-    };
-    let index = index(folder, &name)?.with_context(|| format!("the den has no Blood package `{name}`"))?;
-    let release = index.versions.iter().find(|r| r.version == count.version).with_context(|| format!("the den has no {name} {}", count.version))?;
-    if release.commit != commit || release.hash != hash {
-        bail!("this is about other files than the den's {name} {}", count.version);
-    }
-    let mut proofs = Proofs::read(folder)?;
-    proofs.count(&name, count.clone())?;
-    if let Some(hash) = &count.report {
-        util::write(&folder.0.join(report_path(hash)), &bytes)?;
-    }
-    proofs.check(folder)?;
-    proofs.save(folder)?;
-    Ok((name, count))
-}
-
-/// Whether a count in the record is about a release that the den has, and its report about the same files.
-pub fn check_count(folder: &Folder, name: &str, count: &Count) -> Result<()> {
-    let at = format!("a count of the Blood package {name} {}", count.version);
-    let index = index(folder, name)?.with_context(|| format!("{at}: the den doesn't have it"))?;
-    let release = index.versions.iter().find(|r| r.version == count.version).with_context(|| format!("{at}: the den has no such release"))?;
-    let Some(hash) = &count.report else { return Ok(()) };
-    let found = read_report(folder, hash).with_context(|| format!("in {at}"))?;
-    if (&found.name, &found.version, &found.commit, &found.hash) != (&index.name, &release.version, &release.commit, &release.hash) {
-        bail!("{at} has a report about something else");
-    }
-    if found.compiler() != count.compiler {
-        bail!("{at} names another compiler than its report");
-    }
-    Ok(())
-}
-
-pub fn yank(folder: &Folder, name: &str, version: &Version, why: String) -> Result<()> {
-    let mut index = index(folder, name)?.with_context(|| format!("the den has no Blood package `{name}`"))?;
-    index.versions.iter_mut().find(|r| r.version == *version).with_context(|| format!("the den has no {name} {version}"))?.yanked = Some(why);
-    util::write(&folder.0.join(index_path(name)), &pretty(&index)?)
-}
-
-/// The later index has every release of the older one, and none changed.
-pub fn only_grew(old: &Index, new: &Index) -> Result<()> {
-    for was in &old.versions {
-        let Some(is) = new.versions.iter().find(|r| r.version == was.version) else {
-            bail!("{} {} is gone from the den, and a den never forgets a release", old.name, was.version);
-        };
-        if *was != (Release { yanked: was.yanked.clone(), ..is.clone() }) {
-            bail!("{} {} changed after it was published", old.name, was.version);
-        }
-    }
     Ok(())
 }
 
@@ -703,62 +596,33 @@ fn files_below(dir: &Path, at: &str, found: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// Check every release, and that the shelf only grew since `base`.
-pub fn check(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
-    let (mut many, all) = (0, names(folder)?);
-    for (n, name) in all.iter().enumerate() {
-        if let Some(near) = all[n + 1..].iter().find(|other| lookalike(name, other)) {
-            bail!("the Blood packages `{name}` and `{near}` look too much alike");
-        }
-        let index = index(folder, name)?.with_context(|| format!("`{name}` can't name a Blood package"))?;
-        if index.name != *name || index.versions.is_empty() {
-            bail!("{} isn't about `{name}`", index_path(name));
-        }
-        let repo = repository(folder, name);
-        let mut files = vec![];
-        files_below(&repo, "", &mut files)?;
-        if let Some(odd) = files.iter().find(|f| !served(f)) {
-            bail!("the repository of {name} has {odd}, which doesn't belong there");
-        }
-        std::fs::create_dir_all(repo.join("refs/heads"))?;
-        git(&repo, &["fsck", "--full", "--strict", "--no-dangling"]).with_context(|| format!("the repository of {name} is broken"))?;
-        let mut last: Option<Report> = None;
-        for release in &index.versions {
-            let at = format!("the Blood package {name} {}", release.version);
-            let found = report(folder, release).with_context(|| format!("in {at}"))?;
-            if found.name != *name
-                || (Release { yanked: release.yanked.clone(), ..found.release(release.report.clone(), release.published) }) != *release
-            {
-                bail!("the index of {at} says other things than its report");
-            }
-            if git(&repo, &["rev-parse", &format!("refs/tags/{}", found.tag)])?.trim() != release.commit {
-                bail!("the tag of {at} is on another commit");
-            }
-            check_files(&repo, &found)?;
-            if let Some(last) = &last {
-                found.follows(last)?;
-            }
-            last = Some(found);
-            many += 1;
-        }
-        if util::read(&repo.join("info/refs"))? != refs(&index).as_bytes() {
-            bail!("the repository of {name} lists other releases than its index");
-        }
+/// The repository has a tag for each release, on the commit that its report is about, and nothing that Git would run.
+fn check_repository(folder: &Folder, index: &Index, reports: &[Report]) -> Result<()> {
+    let (name, repo) = (&index.name, repository(folder, &index.name));
+    let mut files = vec![];
+    files_below(&repo, "", &mut files)?;
+    if let Some(odd) = files.iter().find(|f| !served(f)) {
+        bail!("the repository of {name} has {odd}, which doesn't belong there");
     }
-    if let Some(base) = base {
-        for name in names(base)? {
-            let old = index(base, &name)?.context("no index")?;
-            let new = index(folder, &name)?.with_context(|| format!("the Blood package `{name}` is gone, and a den never forgets a package"))?;
-            only_grew(&old, &new)?;
+    std::fs::create_dir_all(repo.join("refs/heads"))?;
+    git(&repo, &["fsck", "--full", "--strict", "--no-dangling"]).with_context(|| format!("the repository of {name} is broken"))?;
+    for found in reports {
+        if git(&repo, &["rev-parse", &format!("refs/tags/{}", found.tag)])?.trim() != found.commit {
+            bail!("the tag of the Blood package {name} {} is on another commit", found.version);
         }
+        check_files(&repo, found)?;
     }
-    Ok(many)
+    if util::read(&repo.join("info/refs"))? != refs(index).as_bytes() {
+        bail!("the repository of {name} lists other releases than its index");
+    }
+    Ok(())
 }
 
 /// Each count of a release for programs, the one that it came in with first. `why` is there if that Blood doesn't accept it.
 pub fn counted(client: &Client, proofs: &Proofs, name: &str, release: &Release) -> Result<Vec<Value>> {
     let first = numbers(client, &release.report, release.published, release.published)?;
-    let later = proofs.counted(name, &release.version).map(|c| match &c.report {
+    let version = release.version.to_string();
+    let later = proofs.counted(name, &version).map(|c| match &c.report {
         Some(hash) => numbers(client, hash, c.first, c.last),
         None => Ok(json!({"compiler": c.compiler, "first": c.first, "last": c.last, "why": c.why})),
     });
@@ -767,7 +631,7 @@ pub fn counted(client: &Client, proofs: &Proofs, name: &str, release: &Release) 
 
 /// The numbers in a report. `proved` counts overflow and bounds checks, and nothing else in a Blood package is proved.
 fn numbers(client: &Client, hash: &str, first: u64, last: u64) -> Result<Value> {
-    let r = Report::read(&client.blood_report(hash)?)?;
+    let r = shelf::fetch_report::<Blood>(client, hash)?;
     let (requires, ensures) = r.contracts();
     let known = r.safety.unavailable.is_none();
     Ok(json!({
@@ -780,7 +644,8 @@ fn numbers(client: &Client, hash: &str, first: u64, last: u64) -> Result<Value> 
 
 /// The last count of a release, for a person.
 pub fn last_count(client: &Client, proofs: &Proofs, name: &str, release: &Release) -> Result<String> {
-    let last = proofs.counted(name, &release.version).next_back();
+    let version = release.version.to_string();
+    let last = proofs.counted(name, &version).next_back();
     let (hash, at) = match last {
         Some(Count { report: None, compiler, why, last, .. }) => {
             return Ok(format!("on {}, and {compiler} doesn't accept it any more: {why}", util::date(*last)));
@@ -788,7 +653,7 @@ pub fn last_count(client: &Client, proofs: &Proofs, name: &str, release: &Releas
         Some(Count { report: Some(hash), last, .. }) => (hash, *last),
         None => (&release.report, release.published),
     };
-    let report = Report::read(&client.blood_report(hash)?)?;
+    let report = shelf::fetch_report::<Blood>(client, hash)?;
     let lines: String = report.said().iter().map(|(what, said)| format!("\n  {what}: {}", said.replace('’', "'"))).collect();
     Ok(format!("on {}, with {}:{lines}", util::date(at), report.compiler()))
 }
@@ -896,15 +761,15 @@ fn functions(report: &Report) -> String {
 /// The counts of a release after it came in, the newest first.
 fn counts(proofs: &Proofs, folder: &Folder, name: &str, release: &Release) -> Result<String> {
     let mut lines = String::new();
-    for c in proofs.counted(name, &release.version).rev() {
+    for c in proofs.counted(name, &release.version.to_string()).rev() {
         let found = match &c.report {
             Some(hash) => {
-                let safety = read_report(folder, hash)?.safety;
+                let safety = read_report::<Blood>(folder, hash)?.safety;
                 let skipped =
                     if safety.skipped_functions > 0 { format!(", {} skipped", count(safety.skipped_functions, "function")) } else { String::new() };
                 format!(
                     "<a href=\"/{}\">{} of {} proved in advance</a>{skipped}",
-                    report_path(hash),
+                    shelf::report_path::<Blood>(hash),
                     safety.proved,
                     count(safety.total, "safety check")
                 )
@@ -949,14 +814,14 @@ fn package(folder: &Folder, index: &Index, known: &Known, proofs: &Proofs) -> Re
     for (what, said) in about.said() {
         body += &format!("<dt>{what}</dt><dd>{}</dd>", e(&said));
     }
-    let refused = match proofs.counted(&index.name, &top.version).next_back() {
+    let refused = match proofs.counted(&index.name, &top.version.to_string()).next_back() {
         Some(c) if c.report.is_none() => format!(" <span class=\"no\">{} doesn’t accept it.</span>", e(&c.compiler)),
         _ => String::new(),
     };
     body += &format!(
         "<dt>Checked</dt><dd>With {}. <a href=\"/{}\">The full report</a>{refused}</dd></dl>\n{}<h2>Releases</h2>\n<ul class=\"releases\">\n",
         e(about.compiler()),
-        report_path(hash),
+        shelf::report_path::<Blood>(hash),
         functions(about)
     );
     for (n, r) in index.versions.iter().enumerate().rev() {
@@ -976,12 +841,12 @@ fn package(folder: &Folder, index: &Index, known: &Known, proofs: &Proofs) -> Re
         };
         body += &format!(
             "<li><a href=\"/{}\"><strong>{}</strong></a> <small>{}</small><p>{}</p>{yanked}{lost}{}{}<p class=\"hash\">{}</p></li>\n",
-            report_path(&r.report),
+            shelf::report_path::<Blood>(&r.report),
             r.version,
             util::date(r.published),
             note(about),
             counts(proofs, folder, &index.name, r)?,
-            proving::lines(proofs.of(&format!("{PREFIX}{}", index.name), &r.version)),
+            proving::lines(proofs.of(&format!("{}{}", Blood::PREFIX, index.name), &r.version)),
             e(&r.hash)
         );
     }
@@ -992,9 +857,9 @@ fn package(folder: &Folder, index: &Index, known: &Known, proofs: &Proofs) -> Re
 pub fn pages(folder: &Folder, proofs: &Proofs) -> Result<usize> {
     let (mut list, mut many) = (String::new(), 0);
     let (mut proved, mut total, mut skipped) = (0, 0, 0);
-    for name in names(folder)? {
-        let index = index(folder, &name)?.context("no index")?;
-        let known: Vec<(Report, &str)> = index.versions.iter().map(|r| newest(folder, proofs, &name, r)).collect::<Result<_>>()?;
+    for name in names::<Blood>(folder)? {
+        let index = index::<Blood>(folder, &name)?.context("no index")?;
+        let known: Vec<(Report, &str)> = index.versions.iter().map(|r| newest::<Blood>(folder, proofs, &name, r)).collect::<Result<_>>()?;
         let at = index.versions.iter().rposition(|r| r.yanked.is_none()).unwrap_or(index.versions.len() - 1);
         let (top, about) = (&index.versions[at], &known[at].0);
         list +=

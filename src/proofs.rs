@@ -2,13 +2,13 @@
 //!
 //! assets/proofs.json has the record, and den.signed has its hash. A run that finds what the last one found only counts up, so
 //! the record grows when the prover, a version below or the result changes. Nothing in it ever goes, a failure least of all.
-use crate::blood;
 use crate::count;
 use crate::den::{self, Folder, Index, Release};
 use crate::manifest::{Policy, ROX};
 use crate::project::Unit;
 use crate::resolve::{Fixed, Inputs, NoFit, resolve};
 use crate::rox;
+use crate::shelf;
 use crate::{prover, release, util};
 use anyhow::{Context, Result, bail};
 use semver::Version;
@@ -27,18 +27,19 @@ const LONGEST: usize = 240;
 pub struct Proofs {
     #[serde(default)]
     pub packages: BTreeMap<String, Vec<Check>>,
-    /// Blood packages that were checked again, by their names in the den for Blood.
+    /// Packages in other languages that were checked again. A Blood package is here by its bare name, and others with a prefix.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub counts: BTreeMap<String, Vec<Count>>,
 }
 
-/// Runs, one after another, in which one version of Blood found the same about a release. Blood proves some checks of a package
-/// and leaves the others to run time, so this has a report and not a yes or no.
+/// Runs, one after another, in which one version of a compiler or a prover found the same about a release. Blood proves some
+/// checks of a package and leaves the others to run time, so this has a report and not a yes or no.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Count {
-    pub version: Version,
+    /// As its language writes it.
+    pub version: String,
     pub compiler: String,
-    /// The hash of the report. None if this Blood doesn't accept the package.
+    /// The hash of the report. None if this compiler doesn't accept the package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
     /// Why it doesn't.
@@ -189,8 +190,8 @@ impl Proofs {
         Ok(())
     }
 
-    /// The counts of one release of a Blood package.
-    pub fn counted(&self, name: &str, version: &Version) -> impl DoubleEndedIterator<Item = &Count> {
+    /// The counts of one release on another language's shelf.
+    pub fn counted(&self, name: &str, version: &str) -> impl DoubleEndedIterator<Item = &Count> {
         self.counts.get(name).into_iter().flatten().filter(move |c| c.version == *version)
     }
 
@@ -242,14 +243,14 @@ impl Proofs {
         let copies =
             if self.packages.values().flatten().any(|c| c.with.keys().any(|n| n.starts_with(ROX))) { rox::copies(&folder.0)? } else { vec![] };
         for (name, checks) in &self.packages {
-            let known: Option<Vec<Version>> = match name.strip_prefix(blood::PREFIX) {
-                Some(bare) => blood::index(folder, bare)?.map(|i| i.versions.into_iter().map(|r| r.version).collect()),
-                None => folder.index(name)?.map(|i| i.versions.into_iter().map(|r| r.version).collect()),
+            let known: Option<Vec<String>> = match shelf::of(name) {
+                Some((shelf, bare)) => shelf.versions(folder, bare)?,
+                None => folder.index(name)?.map(|i| i.versions.iter().map(|r| r.version.to_string()).collect()),
             };
             let known = known.with_context(|| format!("there are checks of `{name}`, which the den doesn't have"))?;
             for (n, check) in checks.iter().enumerate() {
                 let at = format!("a check of {name} {}", check.version);
-                if !known.contains(&check.version) {
+                if !known.contains(&check.version.to_string()) {
                     bail!("{at} is about a release that the den doesn't have");
                 }
                 if check.first > check.last || check.runs == 0 || checks[..n].iter().rfind(|c| c.of_kind(check)).is_some_and(|c| c.last > check.first)
@@ -281,9 +282,10 @@ impl Proofs {
                 }
             }
         }
-        for (name, counts) in &self.counts {
+        for (key, counts) in &self.counts {
+            let (shelf, name) = shelf::of_count(key);
             for (n, count) in counts.iter().enumerate() {
-                let at = format!("a count of the Blood package {name} {}", count.version);
+                let at = format!("a count of the {} {name} {}", shelf.kind(), count.version);
                 let before = counts[..n].iter().rfind(|c| c.version == count.version);
                 if count.first > count.last || count.runs == 0 || before.is_some_and(|c| c.last > count.first) {
                     bail!("{at} isn't in order");
@@ -295,7 +297,7 @@ impl Proofs {
                 if count.why.is_empty() != count.report.is_some() || count.report.as_ref().is_some_and(|r| !util::is_sha256(r)) {
                     bail!("{at} has to have a report, or say why there is none");
                 }
-                blood::check_count(folder, name, count)?;
+                shelf.check_count(folder, name, count)?;
             }
         }
         Ok(())
@@ -482,7 +484,7 @@ mod tests {
         let count = |compiler: &str, report: Option<&str>, at: u64| {
             let why = if report.is_some() { "" } else { "no" };
             Count {
-                version: Version::new(0, 1, 0),
+                version: "0.1.0".into(),
                 compiler: compiler.into(),
                 report: report.map(Into::into),
                 why: why.into(),

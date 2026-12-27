@@ -1,13 +1,12 @@
 //! Putting a release in a den. The number has to say what changed: rat compares the contracts and refuses one that is
 //! too small. There is no way around it, because the only cost of a larger number is a larger number.
-use crate::blood;
 use crate::den::{self, Client, Folder, Index, Proof, Prover, Release, only_grew};
 use crate::iface::{self, Change, Finding};
 use crate::manifest::{self, ROX};
 use crate::pack::{self, Files};
 use crate::project::{Lock, Member, Mode, Project, Unit};
 use crate::proofs::Proofs;
-use crate::{prover, rox, util};
+use crate::{prover, rox, shelf, util};
 use anyhow::{Context, Result, bail};
 use semver::Version;
 use std::collections::BTreeMap;
@@ -264,7 +263,9 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
         }
     }
     crate::rattle_index::check(folder, base)?;
-    count += blood::check(folder, base)?;
+    for shelf in shelf::ALL {
+        count += shelf.check(folder, base)?;
+    }
     let proofs = Proofs::read(folder)?;
     proofs.check(folder)?;
     if let Some(base) = base {

@@ -1,8 +1,9 @@
 //! Who sent what, for the den's front page: the latest submitters, each with their newest packages.
+use crate::blood::Blood;
 use crate::den::{self, Folder, Index};
 use crate::rox::Copy;
 use crate::site::{e, mark};
-use crate::{blood, util};
+use crate::{shelf, util};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::cmp::Reverse;
@@ -83,7 +84,7 @@ pub fn strip(folder: &Folder, indexes: &[Index], crates: &BTreeMap<&str, Vec<&Co
             }
         }
         for name in &person.drops {
-            if let Some(top) = blood::index(folder, name)?.as_ref().and_then(blood::best) {
+            if let Some(top) = shelf::index::<Blood>(folder, name)?.as_ref().and_then(shelf::best) {
                 sent.push(Sent { published: top.published, users: 0, name, kind: Kind::Drop });
             }
         }

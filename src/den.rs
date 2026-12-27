@@ -5,11 +5,11 @@
 //!
 //! What rat reads after den.signed is under by-hash/ or never changes. So a cache that holds files of different ages
 //! can only make a den look older, and never broken. index/ and den.json have the same content for people and tools.
-use crate::blood;
 use crate::manifest::{Cap, DenAt, ROX};
 use crate::pack::{self, Files};
 use crate::proofs::{self, Proofs};
 use crate::rox::{self, Copy};
+use crate::shelf::{self, Listed};
 use crate::util;
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -39,7 +39,7 @@ pub struct Root {
     pub proofs: Option<String>,
     /// The packages for Blood, which have their own names. A den without any looks as it did before there were two languages.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub blood: BTreeMap<String, Summary>,
+    pub blood: Listed,
     /// The hash of the log: a line with the number and the hash of each list before this one. So one list stands for
     /// all of them, and a den that shows two histories has to keep them apart for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,8 +105,11 @@ impl Root {
         if let Some(gone) = self.rox.keys().find(|path| rox::record_path(path).is_some() && !later.rox.contains_key(*path)) {
             bail!("the den no longer has rox/{gone}, and a den never forgets a crate");
         }
-        if let Some(gone) = self.blood.keys().find(|name| !later.blood.contains_key(*name)) {
-            bail!("the den no longer has the Blood package `{gone}`, and a den never forgets a package");
+        for shelf in shelf::ALL {
+            let later = shelf.listed(later);
+            if let Some(gone) = shelf.listed(self).keys().find(|name| !later.contains_key(*name)) {
+                bail!("the den no longer has the {} `{gone}`, and a den never forgets a package", shelf.kind());
+            }
         }
         if self.log.is_some() && later.log.is_none() {
             bail!("the den no longer has its log");
@@ -122,15 +125,17 @@ impl Root {
         let indexes = self.packages.iter().map(|(name, p)| (format!("index/{name}.json"), p.index.as_str()));
         let copies = self.rox.iter().filter(|(p, _)| rox::record_path(p).is_some()).map(|(p, h)| (format!("rox/{p}"), h.as_str()));
         let proofs = self.proofs.iter().map(|h| (proofs::PLACE.to_string(), h.as_str()));
-        let blood = self.blood.iter().map(|(name, p)| (blood::index_path(name), p.index.as_str()));
-        indexes.chain(copies).chain(proofs).chain(blood).collect()
+        let shelves = shelf::ALL
+            .into_iter()
+            .flat_map(|shelf| shelf.listed(self).iter().map(move |(name, p)| (format!("{}/index/{name}.json", shelf.folder()), p.index.as_str())));
+        indexes.chain(copies).chain(proofs).chain(shelves).collect()
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Summary {
+pub struct Summary<V = Version> {
     pub index: String,
-    pub latest: Option<Version>,
+    pub latest: Option<V>,
     pub description: String,
 }
 
@@ -453,14 +458,9 @@ impl Client {
         self.root.as_ref().context("no den")
     }
 
-    /// The report about a Blood package that has this hash.
-    pub fn blood_report(&self, sha256: &str) -> Result<Vec<u8>> {
-        self.blob(&blood::report_path(sha256), sha256).context("can't get the den's report about a Blood package")
-    }
-
-    /// Rox's report with this hash.
-    pub fn rox_report(&self, sha256: &str) -> Result<Vec<u8>> {
-        self.blob(&rox::report_path(sha256), sha256).context("can't get Rox's report")
+    /// A file whose name has its hash, such as a report.
+    pub fn report(&self, path: &str, sha256: &str) -> Result<Vec<u8>> {
+        self.blob(path, sha256)
     }
 
     /// Every scute in the den.
@@ -491,20 +491,13 @@ impl Client {
         Ok(Some(index))
     }
 
-    /// The same for a Blood package.
-    pub fn blood(&mut self, name: &str) -> Result<Option<blood::Index>> {
-        let Some(want) = self.root()?.blood.get(name).map(|p| p.index.clone()) else { return Ok(None) };
-        let place = self.state.join(blood::index_path(name));
-        let bytes = self.blob(&by_hash(&want), &want).with_context(|| format!("can't get the index of the Blood package `{name}`"))?;
-        let index: blood::Index = serde_json::from_slice(&bytes).with_context(|| format!("can't read the index of the Blood package `{name}`"))?;
-        if index.name != name {
-            bail!("the index of the Blood package `{name}` is for `{}`", index.name);
-        }
-        if let Some(old) = std::fs::read(&place).ok().and_then(|k| serde_json::from_slice(&k).ok()) {
-            blood::only_grew(&old, &index)?;
-        }
-        util::write(&place, &bytes)?;
-        Ok(Some(index))
+    /// An index on another language's shelf, as the den signed it, and the one that this machine saw last.
+    pub fn index_file(&self, path: &str, sha256: &str) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+        Ok((self.blob(&by_hash(sha256), sha256)?, std::fs::read(self.state.join(path)).ok()))
+    }
+
+    pub fn keep_index(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        util::write(&self.state.join(path), bytes)
     }
 
     /// What the den found when it proved its releases again. Empty if it hasn't.
@@ -740,7 +733,12 @@ impl Folder {
                 },
             );
         }
-        Ok(Root { format: FORMAT, serial, time, packages, rox: crate::rox::shelf(&self.0)?, proofs, blood: blood::summaries(self)?, log: None })
+        let rox = crate::rox::shelf(&self.0)?;
+        let mut root = Root { format: FORMAT, serial, time, packages, rox, proofs, blood: Listed::new(), log: None };
+        for shelf in shelf::ALL {
+            *shelf.listed_mut(&mut root) = shelf.summaries(self)?;
+        }
+        Ok(root)
     }
 
     pub fn sign(&self, key: &SigningKey) -> Result<Option<Root>> {
