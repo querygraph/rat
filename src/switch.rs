@@ -347,15 +347,15 @@ fn add(client: &mut Client, asked: &Asked) -> Result<()> {
         if !served || (place != NEW && !asked.copies) || has.iter().any(|u| is_ours(client.url(), &u.address, place)) {
             continue;
         }
+        // Every opam file that a den serves names its archive under this address.
+        if client.url().starts_with("http") && client.url() != HOME {
+            bail!("opam gets the packages of {HOME} only, and this project uses {}. `rat opam --check` works with any den.", client.url());
+        }
         if let Some(other) = has.iter().find(|u| u.name == name) {
             bail!(
                 "this switch has another repository called `{name}`, at {}. Add the den's under a name of your own: opam repository add NAME {HOME}/{place} --rank=-1",
                 other.address
             );
-        }
-        // Every opam file that a den serves names its archive under this address.
-        if client.url().starts_with("http") && client.url() != HOME {
-            bail!("opam gets the packages of {HOME} only, and this project uses {}. `rat opam --check` works with any den.", client.url());
         }
         opam(&["repository", "add", name, &format!("{HOME}/{place}"), "--this-switch", "--rank=-1"])?;
         if !asked.json {

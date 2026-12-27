@@ -383,9 +383,9 @@ impl shelf::Report for Report {
             let clause = what.2.strip_prefix('`').and_then(|t| t.strip_suffix("` was proved"));
             clause.is_none_or(|c| is_own(c) || !fewer(&now, &was, &(what.0.clone(), what.1.clone(), c.to_string(), false)))
         };
-        // What was taken for granted and is proved now is no loss.
+        // What was taken for granted and is proved now is no loss. Of a tool's own questions only the answer is in here.
         let has = |what: &Said, text: String| now.contains_key(&(what.0.clone(), what.1.clone(), text, false));
-        let is_proved = |what: &&Said| what.3 && has(what, what.2.clone()) && has(what, format!("`{}` was proved", what.2));
+        let is_proved = |what: &&Said| what.3 && (is_own(&what.2) || has(what, what.2.clone())) && has(what, format!("`{}` was proved", what.2));
         let gone = was
             .keys()
             .filter(|what| fewer(&now, &was, what) && !is_proved(what))

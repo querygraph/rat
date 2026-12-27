@@ -437,27 +437,35 @@ impl<L: Language> Shelf for Of<L> {
                 let version = release.version().to_string();
                 if old.as_ref().is_none_or(|old| find(old, &version).is_none()) {
                     let new = read_report::<L>(folder, release.report())?;
-                    // As it was when this one came in: later counts of the one before can say more or less.
-                    let last = n.checked_sub(1).map(|before| &index.versions[before]).map(|before| {
-                        let (key, version) = (L::in_counts(&name), before.version().to_string());
-                        let then = proofs.counted(&key, &version).filter(|c| c.first < release.published()).filter_map(|c| c.report.as_deref());
-                        read_report::<L>(folder, then.last().unwrap_or(before.report()))
-                    });
-                    let last = last.transpose()?;
-                    let asks: Vec<String> = new.asks(last.as_ref()).into_iter().collect();
-                    let lost = last.as_ref().map(|l| new.lost(l)).unwrap_or_default();
+                    // As it was when this one came in: later counts of the one before can say more or less. A count of the same second
+                    // may have been there or not, so it is asked too.
+                    let mut then = vec![];
+                    if let Some(last) = n.checked_sub(1).map(|n| &index.versions[n]) {
+                        let (key, version, at) = (L::in_counts(&name), last.version().to_string(), release.published());
+                        let counts = || proofs.counted(&key, &version).filter(|c| c.report.is_some());
+                        let known = counts().rfind(|c| c.first < at).and_then(|c| c.report.as_deref());
+                        then.push(read_report::<L>(folder, known.unwrap_or(last.report()))?);
+                        for count in counts().filter(|c| c.first == at) {
+                            then.push(read_report::<L>(folder, count.report.as_deref().context("no report")?)?);
+                        }
+                    }
+                    let mut asks = if then.is_empty() { new.asks(None) } else { BTreeSet::new() };
+                    then.iter().for_each(|last| asks.extend(new.asks(Some(last))));
+                    let lost: BTreeSet<String> = then.iter().flat_map(|last| new.lost(last)).collect();
                     if !asks.is_empty() {
-                        let what = if lost.is_empty() { String::new() } else { format!(": {}", lost.join("; ")) };
-                        news.push(format!("{}{name} {version} asks for {}{what}", L::PREFIX, asks.join(", ")));
+                        let what = if lost.is_empty() { String::new() } else { format!(": {}", Vec::from_iter(lost).join("; ")) };
+                        news.push(format!("{}{name} {version} asks for {}{what}", L::PREFIX, Vec::from_iter(asks).join(", ")));
                     }
                 }
                 // Whoever checks a release again doesn't ask, and the next release is held against what came out.
                 let key = L::in_counts(&name);
-                let known: Vec<&str> = before.counted(&key, &version).filter_map(|c| c.report.as_deref()).collect();
+                // The base has the first of them. Somebody can put down an old report once more.
+                let known = before.counted(&key, &version).count();
                 let mut last = read_report::<L>(folder, release.report())?;
-                for hash in proofs.counted(&key, &version).filter_map(|c| c.report.as_deref()) {
+                for (n, count) in proofs.counted(&key, &version).enumerate() {
+                    let Some(hash) = &count.report else { continue };
                     let new = read_report::<L>(folder, hash)?;
-                    let lost = if known.contains(&hash) { vec![] } else { new.lost(&last) };
+                    let lost = if n < known { vec![] } else { new.lost(&last) };
                     if !lost.is_empty() {
                         news.push(format!("{}{name} {version}, checked again with {}, says less: {}", L::PREFIX, new.compiler(), lost.join("; ")));
                     }

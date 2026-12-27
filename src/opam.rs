@@ -395,14 +395,35 @@ pub fn applied(patches: &str, variable: &impl Fn(&str) -> Option<String>) -> Res
     for value in bare(file.field("patches").unwrap_or_default()) {
         match (value, found.last_mut()) {
             (Value::Text(name), _) => found.push((name, Some(true))),
-            (Value::Filter(condition), Some((_, is))) if *is == Some(true) => *is = holds(&condition, variable),
+            (Value::Filter(condition), Some((_, is))) if *is == Some(true) => *is = decides(&condition, variable),
             _ => bail!("rat can't read `patches`"),
         }
     }
     Ok(found)
 }
 
-/// Whether a condition holds. `|` binds least, then `&`, then `!`. None if rat can't tell.
+/// Whether a condition holds. None if rat can't tell. A variable by itself, outside of a comparison, counts for opam only if all
+/// others in the condition are set, so rat doesn't guess then.
+fn decides(all: &[Value], variable: &impl Fn(&str) -> Option<String>) -> Option<bool> {
+    /// Whether a variable stands by itself, and whether one isn't set.
+    fn look(all: &[Value], variable: &impl Fn(&str) -> Option<String>) -> (bool, bool) {
+        let compares = |v: Option<&Value>| matches!(v, Some(Value::Word(w)) if matches!(w.as_str(), "=" | "!=" | "<" | "<=" | ">" | ">="));
+        all.iter().enumerate().fold((false, false), |(alone, unset), (n, value)| match value {
+            Value::Group(inside) => {
+                let (a, u) = look(inside, variable);
+                (alone || a, unset || u)
+            }
+            Value::Word(word) if word.starts_with(|c: char| c.is_ascii_alphabetic()) && word != "true" && word != "false" => {
+                let is_compared = compares(all.get(n + 1)) || n.checked_sub(1).is_some_and(|n| compares(all.get(n)));
+                (alone || !is_compared, unset || variable(word).is_none())
+            }
+            _ => (alone, unset),
+        })
+    }
+    if look(all, variable) == (true, true) { None } else { holds(all, variable) }
+}
+
+/// `|` binds least, then `&`, then `!`.
 fn holds(all: &[Value], variable: &impl Fn(&str) -> Option<String>) -> Option<bool> {
     let at = |sign: &str| all.iter().position(|v| matches!(v, Value::Word(w) if w == sign));
     // One side can decide it, whatever the other one is.
@@ -868,7 +889,13 @@ extra-files: [["two.patch" "sha256=33"]]
             ("!os = \"macos\"", Some(true)),
             ("flag & !false", Some(true)),
             ("nobody", None),
-            ("nobody & os = \"macos\"", Some(false)),
+            ("nobody & os = \"macos\"", None),
+            ("flag | nobody", None),
+            ("!(nobody & false)", None),
+            ("nobody = \"1\" | flag", None),
+            ("!(nobody = \"1\") & os = \"macos\" | flag", None),
+            ("nobody = \"1\" & os = \"macos\"", Some(false)),
+            ("os = \"linux\" | nobody = \"1\" & os = \"linux\"", Some(true)),
             ("nobody | os = \"macos\"", None),
             ("\"%{os}%\" = \"linux\"", None),
             ("?os", None),

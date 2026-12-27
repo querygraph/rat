@@ -2368,6 +2368,40 @@ fn ocaml_packages_in_the_den() {
         said.contains("look at this: vox:tally 1.0, checked again with vox 0.9.0, says less: limit: now takes for granted: requires false"),
         "{said}"
     );
+    // That also goes for an old report that somebody puts down once more, over a better one.
+    let better = |r: &mut Value| {
+        r["checked"]["version"] = "0.9.1".into();
+        let read = &mut r["verdicts"]["functions"][1];
+        (read["verdict"], read["asked"][0]["verdict"], read["why"]) = ("proved".into(), "proved".into(), serde_json::json!([]));
+    };
+    let check = |base: &str| {
+        w.ok(".", &["den", "sign", "trial", "--key", "den.key"]);
+        w.ok(".", &["den", "site", "trial"]);
+        w.ok(".", &["den", "check", "trial", "--base", base])
+    };
+    let weak = std::fs::read_to_string(w.at(&again).join("report.json")).unwrap();
+    w.ok(".", &["den", "recount", "trial", &vox_release(&w, "tally", "1.0", "new", better)]);
+    check("den");
+    copy(&w.at("trial"), &w.at("base"));
+    std::fs::write(w.at(&again).join("report.json"), &weak).unwrap();
+    w.ok(".", &["den", "recount", "trial", &again]);
+    let said = check("base");
+    assert!(said.contains("vox:tally 1.0, checked again with vox 0.9.0, says less: read: `safe` was proved; read: it was proved; limit: now takes for granted: requires false"), "{said}");
+    assert!(!check("trial").contains("look at this"));
+    // Of a count and a release in one second nobody knows which was first.
+    std::fs::remove_dir_all(w.at("trial")).unwrap();
+    copy(&w.at("den"), &w.at("trial"));
+    w.ok(".", &["den", "recount", "trial", &vox_release(&w, "tally", "1.0", "new", better)]);
+    let (good, said) = trial(&|_| (), "1.1", &["--approve", "contracts"]);
+    assert!(good, "{said}");
+    let read = |at: &str| serde_json::from_slice::<Value>(&std::fs::read(w.at(at)).unwrap()).unwrap();
+    let mut index = read("trial/vox/index/tally.json");
+    let counts = read("trial/assets/proofs.json");
+    let first = counts["counts"]["vox:tally"].as_array().unwrap().iter().find(|c| c["compiler"] == "vox 0.9.1").unwrap()["first"].clone();
+    index["versions"].as_array_mut().unwrap().last_mut().unwrap()["published"] = first;
+    std::fs::write(w.at("trial/vox/index/tally.json"), index.to_string()).unwrap();
+    let said = check("den");
+    assert!(said.contains("look at this: vox:tally 1.1 asks for contracts: read: `safe` was proved"), "{said}");
     assert!(take(&vox_release(&w, "tally", "1.1", "new", weaken), &["--approve", "contracts"]).0);
     // Whoever checks a den that somebody changed sees what taking it in asks for.
     w.sign();

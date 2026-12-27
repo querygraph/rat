@@ -261,7 +261,8 @@ For a package that the den serves itself, it compares the whole `opam` file: dep
 repository it can compare only what the package is built from: the archive, the files beside it and which of them are patches.
 Nobody signs the rest there. It says so too, without failing, if a package below has another version than the report is about.
 
-A project in OCaml can name its own den in a `rat.toml` that has only a `[den]` table.
+A project in OCaml can name its own den in a `rat.toml` that has only a `[den]` table. If that is a folder, rat takes it for a copy of
+the public den, to try something out, and holds a switch's repositories of the public den against it.
 
 The verdicts hold for OxCaml and not for stock OCaml. The public den has no OCaml packages yet.
 
