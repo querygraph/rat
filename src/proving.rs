@@ -9,16 +9,17 @@ use crate::util;
 use std::collections::BTreeMap;
 
 pub const PAGE: &str = "assets/proving.html";
+const PAPER: &str = "https://firstpair.org/books/continuous-proving/";
 
 pub const MOTTO: &str = "<p class=\"motto\">CI tests it. CD ships it. <strong>CP keeps proving it.</strong></p>\n";
 /// What it is, and why. The front page and its own page both begin with this.
 const IDEA: &str = "<p>Few real packages are proved from end to end. And a proof can stop holding when the code, a package below it or the prover changes. So the den also takes Rust crates that are proved only in part, shows function by function what is still open, and keeps working on the rest. What is proved already gets proved again. We call this Continuous Proving.</p>\n";
 
 /// `blood`: whether the den has packages for Blood too.
-fn languages(blood: bool) -> String {
+pub fn languages(blood: bool) -> String {
     let which = if blood { "packages for Rattle and Blood, and Rust crates" } else { "Rattle packages and Rust crates today, and Blood next" };
     format!(
-        "<p>As far as we know, this is the first proving registry for more than one language: {which}. One package manager works with it, <a href=\"https://github.com/querygraph/rat\">rat</a>.</p>\n"
+        "<p>As far as we know, this is the first proving registry for more than one language: {which}. One package manager works with it, <a href=\"https://github.com/querygraph/rat\">rat</a>. The white paper <a href=\"{PAPER}\">Continuous Proving</a> on First Pair explains the idea.</p>\n"
     )
 }
 

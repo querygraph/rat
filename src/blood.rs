@@ -975,7 +975,7 @@ pub fn pages(folder: &Folder, proofs: &Proofs) -> Result<usize> {
 <p class="lead">Packages for Blood. We call one that this den has checked a <strong>drop</strong>. The den builds and tests every release itself, and says what Blood proved, what is checked while your program runs, and what was only tested. A release here can’t change.</p>
 <section id="proving" class="proving"><h2>Continuous Proving</h2>
 {motto}<p>Few real packages are proved from end to end. In Blood, a proof in part is the normal case: the compiler proves some overflow and bounds checks in advance and leaves the others to run time. So the den takes such packages, shows function by function what is still open, and counts again with every release and when a new Blood comes out. A release that drops a contract waits for a person. We call this Continuous Proving.</p>
-<p>Today {proved} of {all} are proved in advance, in {packages}{skipped}.</p></section>
+{languages}<p>Today {proved} of {all} are proved in advance, in {packages}{skipped}.</p></section>
 <section id="packages"><h2>{mark}Drops</h2>
 <p>You install them with the ordinary <code>blood</code> command, and each page has the line to paste. That a package is a drop doesn’t say that all of it is proved. Its page says what isn’t.</p>
 <ul class="list">
@@ -983,6 +983,7 @@ pub fn pages(folder: &Folder, proofs: &Proofs) -> Result<usize> {
 <section id="rattle"><h2>{rattle}Rattle packages</h2>
 <p>This den keeps another language too. <a href="https://den.rattle.fast/">Show the Rattle packages and Rust crates</a>. One signed list covers both, and a change in either has to pass the checks of the whole den.</p></section>"#,
         motto = proving::MOTTO,
+        languages = proving::languages(true),
         all = count(total, "safety check"),
         packages = count(many, "drop"),
         skipped = if skipped == 0 { String::new() } else { format!(". Blood’s prover skipped {}", count(skipped, "function")) },

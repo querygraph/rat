@@ -1643,6 +1643,7 @@ fn a_den_remembers_every_proof() {
     w.ok(".", &["den", "check", "den", "--base", "good"]);
     let (front, own) = (read("den/index.html"), read("den/p/top.html"));
     assert!(front.contains("0 of 1 scute release passed, 1 failed.") && front.contains("Not proved any more"), "{front}");
+    assert!(front.contains("rat</a>. The white paper <a href=\"https://firstpair.org/books/continuous-proving/\">Continuous Proving</a>"), "{front}");
     assert!(own.contains("Not proved any more</span>: it failed on 2027-01-17") && own.contains("error: &lt;no&gt; proof"), "{own}");
     assert!(own.contains("Proved</span> 2027-01-15, with Rattle aaaaaaaaa, base 1.0.0"), "the older check stays on the page");
     assert!(read("den/p/top.svg").contains("not proved"));
@@ -1761,6 +1762,7 @@ fn two_languages_in_one_den() {
     assert!(page.contains("Boats &lt;and&gt; seats") && page.contains("Blood proved 4 of 5 overflow and bounds checks in advance"), "{page}");
     let front = |path: &str| std::fs::read_to_string(w.at(path)).unwrap();
     assert!(front("den/index.html").contains("Show the Blood packages") && front("den/blood/index.html").contains("Show the Rattle packages"));
+    assert!(front("den/blood/index.html").contains("rat</a>. The white paper <a href=\"https://firstpair.org/books/continuous-proving/\">"));
 
     // Git reads it from a plain web server, with no Git there.
     let (at, missing) = serve_and_note(w.at("den"));
