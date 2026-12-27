@@ -126,6 +126,17 @@ pub fn archive(files: &Files) -> Result<Vec<u8>> {
     Ok(tar.into_inner()?.finish()?)
 }
 
+/// Apply the den's size limit to a local archive too, before unpacking it.
+pub fn read_archive(path: &Path) -> Result<Files> {
+    let file = std::fs::File::open(path).with_context(|| format!("can't open {}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(MOST_BYTES + 1).read_to_end(&mut bytes).with_context(|| format!("can't read {}", path.display()))?;
+    if bytes.len() as u64 > MOST_BYTES {
+        bail!("{} is too large", path.display());
+    }
+    unpack(&bytes).with_context(|| format!("in {}", path.display()))
+}
+
 /// Read an archive that a stranger made. Nothing is written, and nothing odd is let through.
 pub fn unpack(bytes: &[u8]) -> Result<Files> {
     let limited = flate2::read::GzDecoder::new(bytes).take(MOST_BYTES * 2);

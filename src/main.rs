@@ -244,11 +244,14 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Compare contracts: this project with its last release, or two releases of a package
+    /// Compare contracts with a release or a saved archive, or compare two releases
     Diff {
         name: Option<String>,
         old: Option<Version>,
         new: Option<Version>,
+        /// Compare this project with an archive made by rat pack, without consulting the den
+        #[arg(long, value_name = "ARCHIVE", conflicts_with_all = ["name", "old", "new"])]
+        against: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -587,7 +590,15 @@ fn go(cli: Cli) -> Result<()> {
         Cmd::Info { name, functions: false, json } => info(any_client(offline, &only)?, &name, json),
         Cmd::Map { patterns, json } => map::list(&open()?, &patterns, json),
         Cmd::Show { name, json } => map::show(&open()?, &name, json),
-        Cmd::Diff { name, old, new, json } => diff(offline, &only, name, old, new, json),
+        Cmd::Diff { against: Some(path), json, .. } => {
+            let current = open()?.one()?.own()?;
+            let saved = release::unit(pack::read_archive(&path)?).with_context(|| format!("in {}", path.display()))?;
+            if saved.name != current.name {
+                bail!("{} holds `{}`, but the project is `{}`", path.display(), saved.name, current.name);
+            }
+            show(&iface::compare(&saved.api()?, &current.api()?), json)
+        }
+        Cmd::Diff { name, old, new, json, .. } => diff(offline, &only, name, old, new, json),
         Cmd::Bump => {
             let project = open()?;
             let member = project.one()?;

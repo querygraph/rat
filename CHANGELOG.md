@@ -4,6 +4,7 @@
 
 - A release has ready-built programs, for Macs with either chip and for Linux on x64, with their hashes and GitHub's signed statement of which commit each was built from. `tools/package.py` makes them, and leaves no path or name of the machine in them.
 - `profile = "FILE"` in rat.toml, for programs: `build --release` and `run --release` give Rattle the profile, which says what ran most when the program was last measured. No proof depends on it, and Rattle passes over what it says about code that has changed. rat doesn't make the file.
+- `rat diff --against ARCHIVE` compares a project with a copy kept from `rat pack`, including two drafts of the same version.
 - `run --with FILE...` copies files into the folder where the program runs, under their own names. The program can change its copies, and they go when it ends.
 - With `--json`, each command prints one document, and its `format` names the form, such as `rat-prove-1`. Within a form, keys may be added and none goes or changes its meaning. `den reprove --json` and `den history --json` printed bare lists, which are now under `releases` and `lists`.
 - `info rox:NAME --functions` lists what Rox found about each function of a crate: what is proved, what isn't and why. With `--json` it prints `verdicts-1`, the form that `rox verdicts` and `vox verdicts` print too.

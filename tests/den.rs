@@ -119,6 +119,37 @@ fn copy(from: &Path, to: &Path) {
 }
 
 #[test]
+fn compare_to_the_archive_a_reviewer_kept() {
+    let w = World::new();
+    let first = format!("ghost {{ from native.List use get_or }}; {F}");
+    w.package("words", "0.1.1", &first, "");
+    w.ok("words", &["pack"]);
+    std::fs::rename(w.at("words/.rat/words-0.1.1.tar.gz"), w.at("reviewed.tar.gz")).unwrap();
+
+    // Neither package is in the den. Both have exactly the same version.
+    let args = &["diff", "--offline", "--against", "../reviewed.tar.gz"];
+    assert!(w.ok("words", args).contains("No contract changed"));
+    let changed = format!("ghost {{ from native.List use get_or, elements }}; {F}");
+    w.package("words", "0.1.1", &changed, "");
+    let said = w.ok("words", args);
+    assert!(said.contains("ghost") && said.contains("breaks"), "{said}");
+    let json = w.ok("words", &["diff", "--against", "../reviewed.tar.gz", "--json"]);
+    let _: Value = serde_json::from_str(&json).unwrap();
+    assert!(json.contains("ghost"));
+
+    w.package("other", "0.1.1", &first, "");
+    w.fails("other", args, "words");
+    w.fails("words", &["diff", "words", "0.1.0", "0.1.1", "--against", "../reviewed.tar.gz"], "cannot be used with");
+    w.fails("words", &["diff", "--against", "rat.toml"], "rat.toml");
+    w.fails("words", &["diff", "--against", "none.tar.gz"], "none.tar.gz");
+    // A large local file must be rejected before rat tries to unpack it.
+    let huge = w.at("big.tar.gz");
+    std::fs::copy(w.at("reviewed.tar.gz"), &huge).unwrap();
+    std::fs::File::options().write(true).open(&huge).unwrap().set_len((64 << 20) + 1).unwrap();
+    w.fails("words", &["diff", "--against", "../big.tar.gz"], "too large");
+}
+
+#[test]
 fn a_number_has_to_fit_its_contracts() {
     let w = World::new();
     w.publish("json", "1.0.0", F, "", 30);
