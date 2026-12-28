@@ -1,0 +1,52 @@
+-- Box and Lox define their own bit types. Convert each bit separately.
+use boxproof.Word as B
+use boxproof.CppWord as C
+use boxproof.Cpp
+
+abbrev pub to1 : B.Bit → C.Bit
+to1 B.off = C.off
+to1 B.on = C.on
+
+abbrev pub back1 : C.Bit → B.Bit
+back1 C.off = B.off
+back1 C.on = B.on
+
+abbrev pub to2 : B.W2 → C.W2
+to2 x = (to1 x.0, to1 x.1)
+
+abbrev pub back2 : C.W2 → B.W2
+back2 x = (back1 x.0, back1 x.1)
+
+abbrev pub to4 : B.W4 → C.W4
+to4 x = (to2 x.0, to2 x.1)
+
+abbrev pub back4 : C.W4 → B.W4
+back4 x = (back2 x.0, back2 x.1)
+
+abbrev pub to8 : B.W8 → C.W8
+to8 x = (to4 x.0, to4 x.1)
+
+abbrev pub back8 : C.W8 → B.W8
+back8 x = (back4 x.0, back4 x.1)
+
+abbrev pub to16 : B.W16 → C.W16
+to16 x = (to8 x.0, to8 x.1)
+
+abbrev pub back16 : C.W16 → B.W16
+back16 x = (back8 x.0, back8 x.1)
+
+abbrev pub to32 : B.W32 → C.W32
+to32 x = (to16 x.0, to16 x.1)
+
+abbrev pub back32 : C.W32 → B.W32
+back32 x = (back16 x.0, back16 x.1)
+
+abbrev pub to64 : B.W64 → C.W64
+to64 x = (to32 x.0, to32 x.1)
+
+abbrev pub back64 : C.W64 → B.W64
+back64 x = (back32 x.0, back32 x.1)
+
+-- This is the C++ implementation extracted by Lox, on the same two inputs.
+abbrev pub pair : B.W32 → B.W32 → B.W64
+pair row sub = back64 (Cpp.under (to32 row) (to32 sub))

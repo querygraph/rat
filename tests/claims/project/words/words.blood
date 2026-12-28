@@ -1,0 +1,59 @@
+namespace words
+
+/// Like BLean's pair and PluPlu's FK::under, the first word goes high.
+pub fn pair(a: u32, b: u32) -> u64
+    ensures { key => (key >> 32) == a.to_u64() && (key & 0xffff_ffff) == b.to_u64() }
+{
+    (a.to_u64() << 32) | b.to_u64()
+}
+
+/// A precondition rules out the one input where an increment could trap.
+pub fn next(x: u8) -> u8
+    requires x < 255
+    ensures { result => result > x }
+{
+    x + 1
+}
+
+/// The subtraction is only evaluated when x is positive.
+pub fn previous(x: u8) -> u8
+    ensures { result => result <= x && (x == 0 || result + 1 == x) }
+{
+    if x == 0 { x } else { x - 1 }
+}
+
+/// Conversion to u8 keeps the low bits. Conversion to u32 fills with zeros.
+pub fn low(x: u32) -> u8
+    ensures { result => result.to_u32() == (x & 255) }
+{
+    x.to_u8()
+}
+
+/// An assertion about wraparound, which differs from the checked addition above.
+pub fn cycle(x: u8) -> u8
+    ensures { result => result.wrapping_sub(1) == x }
+{
+    x.wrapping_add(1)
+}
+
+/// Short circuiting protects the subtraction.
+pub fn positive(x: u32) -> bool
+    ensures { result => result == (x != 0) }
+{
+    x != 0 && x - 1 < x
+}
+
+/// Prove that the smaller argument was returned.
+pub fn smaller(a: u8, b: u8) -> u8
+    ensures { v => (v == a || v == b) && v <= a && v <= b }
+{
+    if a < b { a } else { b }
+}
+
+/// A count supplied by the caller is checked before shifting.
+pub fn one_hot(n: u8) -> u8
+    requires n < 8
+    ensures { mask => (mask >> n) == 1 }
+{
+    1u8 << n
+}

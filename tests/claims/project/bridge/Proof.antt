@@ -1,0 +1,46 @@
+use boxproof.Word as B
+use boxproof.CppWord as C
+use boxproof.Spec as S
+use boxproof.Goals
+
+-- Neither side's OR, nor even the bit types, are identified by assumption.
+low1 : (x : B.Bit) → B.Same (B.or1 B.off x) (S.back1 (C.or1 C.off (S.to1 x)))
+low1 B.off = B.same
+low1 B.on = B.same
+
+high1 : (x : B.Bit) → B.Same x (S.back1 (S.to1 x))
+high1 B.off = B.same
+high1 B.on = B.same
+
+low2 : (x : B.W2) → B.Same (B.or2 B.zero2 x) (S.back2 (C.or2 C.zero2 (S.to2 x)))
+low2 x = λ i. (low1 x.0 i, low1 x.1 i)
+
+high2 : (x : B.W2) → B.Same x (S.back2 (S.to2 x))
+high2 x = λ i. (high1 x.0 i, high1 x.1 i)
+
+low4 : (x : B.W4) → B.Same (B.or4 B.zero4 x) (S.back4 (C.or4 C.zero4 (S.to4 x)))
+low4 x = λ i. (low2 x.0 i, low2 x.1 i)
+
+high4 : (x : B.W4) → B.Same x (S.back4 (S.to4 x))
+high4 x = λ i. (high2 x.0 i, high2 x.1 i)
+
+low8 : (x : B.W8) → B.Same (B.or8 B.zero8 x) (S.back8 (C.or8 C.zero8 (S.to8 x)))
+low8 x = λ i. (low4 x.0 i, low4 x.1 i)
+
+high8 : (x : B.W8) → B.Same x (S.back8 (S.to8 x))
+high8 x = λ i. (high4 x.0 i, high4 x.1 i)
+
+low16 : (x : B.W16) → B.Same (B.or16 B.zero16 x) (S.back16 (C.or16 C.zero16 (S.to16 x)))
+low16 x = λ i. (low8 x.0 i, low8 x.1 i)
+
+high16 : (x : B.W16) → B.Same x (S.back16 (S.to16 x))
+high16 x = λ i. (high8 x.0 i, high8 x.1 i)
+
+low32 : (x : B.W32) → B.Same (B.or32 B.zero32 x) (S.back32 (C.or32 C.zero32 (S.to32 x)))
+low32 x = λ i. (low16 x.0 i, low16 x.1 i)
+
+high32 : (x : B.W32) → B.Same x (S.back32 (S.to32 x))
+high32 x = λ i. (high16 x.0 i, high16 x.1 i)
+
+pub proof_pair : Goals.Goal_exact_pair
+proof_pair row sub = λ i. (low32 sub i, high32 row i)

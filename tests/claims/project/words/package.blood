@@ -1,0 +1,6 @@
+/// Proof fixtures for the Box command in Rox.
+Package {
+    name: "words"
+    version: "0.0.1"
+    caps: []
+}

@@ -1,0 +1,282 @@
+{
+  "format": "evidence-1",
+  "example": "Written by hand as test input. Nothing here was proved.",
+  "manifest": "rox.toml",
+  "selection": [
+    "pair_checks",
+    "pair_safe",
+    "pair_post",
+    "pair_is_under"
+  ],
+  "target": "x86_64-linux",
+  "tools": [
+    {
+      "name": "antt-new",
+      "version": "example",
+      "sha256": "901986fb40946322f8ae4a9c88152699c09a46b5ad36b86d66ebc2ee0901c5f9"
+    },
+    {
+      "name": "antt-proved",
+      "version": "example",
+      "sha256": "bb215458a4e8a36d6d74c4b960584234727fe59593dba005b34dfff41bae9d98"
+    },
+    {
+      "name": "blood",
+      "version": "0.0.25",
+      "sha256": "7b8b921abfe66c448409bff75d6d7df57c82efc6f52c64f6f0660ded7728fff7"
+    },
+    {
+      "name": "box",
+      "version": "example",
+      "sha256": "249c515a3bebb8bbafd01994c1460c2399525428a78c32bf61e6cb27c3c06bfe"
+    },
+    {
+      "name": "ftlc",
+      "version": "example",
+      "sha256": "fc2f23a1c76088ceb2b9d3d5d457f9d6988d58607507cd19e3c10f369f925648"
+    },
+    {
+      "name": "lox",
+      "version": "example",
+      "sha256": "e0a956e310960e5a5c95e976260413c429f5a641b353d88d89d3ad14021c1359"
+    }
+  ],
+  "calls": [
+    {
+      "engine": "lox",
+      "operation": "model",
+      "units": [
+        "under"
+      ],
+      "flags": [
+        "--project-root",
+        ".",
+        "--only",
+        "FK::under"
+      ],
+      "search": []
+    },
+    {
+      "engine": "box",
+      "operation": "check",
+      "units": [
+        "pair"
+      ],
+      "flags": [],
+      "search": []
+    }
+  ],
+  "inputs": [
+    {
+      "path": "bridge/Proof.antt",
+      "sha256": "bbf363116c00ae6ee068c18ddfcfb4a373298dc3fc83d7387383322443f36bce"
+    },
+    {
+      "path": "bridge/Spec.antt",
+      "sha256": "194f024ce6d3f1bfe2f8b2b6bac6a5dd80066a9c7a8a24bb5331da796f56a732"
+    },
+    {
+      "path": "bridge/under.cpp",
+      "sha256": "348ec6ed18c1a244e7e28488f9479b0315a529dda6ded5ba02b624018425b1b8"
+    },
+    {
+      "path": "rox.toml",
+      "sha256": "e1b8680fd1278e958e2efd4370bca6dd00802f5a7e246a9e1967d57668f9e242"
+    },
+    {
+      "path": "words/package.blood",
+      "sha256": "e171a7dbbdfadc322a93203d0ff8901812c7152495d40761abac41dc47968aa4"
+    },
+    {
+      "path": "words/words.blood",
+      "sha256": "c93ae2c56719db59bb31bac59ff597530785a083df800b54660354a3e64bfd13"
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "box/report.json",
+      "sha256": "b9982a8c34214af8777cdf471b55df7404e668eefb879942603d350c531f2622"
+    },
+    {
+      "path": "lox/Code.antt",
+      "sha256": "b493a96eb4f9b7673e4b2f9eaedfb476d3af7e0d00e6810beb9f9efa4b72c790"
+    },
+    {
+      "path": "lox/report.json",
+      "sha256": "327ae6dd35af26ac630aed2ed2591137d3842741fa7534ed93100ae184fa925d"
+    }
+  ],
+  "claims": [
+    {
+      "name": "pair_checks",
+      "owner": "box",
+      "kind": "checks",
+      "units": [
+        "pair"
+      ],
+      "statement": "Every overflow and bounds check that Blood lists in words.pair can't fail.",
+      "given": [
+        "a: u32",
+        "b: u32"
+      ],
+      "source": {
+        "file": "words/words.blood",
+        "line": 4
+      },
+      "verdict": "proved",
+      "counts": {
+        "proved": 1,
+        "remaining": 0
+      },
+      "inputs": [
+        "rox.toml",
+        "words/package.blood",
+        "words/words.blood"
+      ],
+      "tools": [
+        "blood",
+        "box"
+      ],
+      "checkers": [
+        {
+          "tool": "blood",
+          "verdict": "proved"
+        }
+      ],
+      "artifacts": [
+        "box/report.json"
+      ]
+    },
+    {
+      "name": "pair_safe",
+      "owner": "box",
+      "kind": "safety",
+      "units": [
+        "pair"
+      ],
+      "statement": "words.pair a b doesn't trap",
+      "given": [
+        "a: u32",
+        "b: u32"
+      ],
+      "source": {
+        "file": "words/words.blood",
+        "line": 4
+      },
+      "verdict": "proved",
+      "inputs": [
+        "rox.toml",
+        "words/package.blood",
+        "words/words.blood"
+      ],
+      "tools": [
+        "box",
+        "antt-new",
+        "antt-proved"
+      ],
+      "checkers": [
+        {
+          "tool": "antt-new",
+          "verdict": "proved"
+        },
+        {
+          "tool": "antt-proved",
+          "verdict": "proved"
+        }
+      ],
+      "artifacts": [
+        "box/report.json"
+      ]
+    },
+    {
+      "name": "pair_post",
+      "owner": "box",
+      "kind": "postcondition",
+      "units": [
+        "pair"
+      ],
+      "statement": "key => (key >> 32) == a.to_u64() && (key & 0xffff_ffff) == b.to_u64()",
+      "given": [
+        "a: u32",
+        "b: u32"
+      ],
+      "source": {
+        "file": "words/words.blood",
+        "line": 5
+      },
+      "verdict": "proved",
+      "inputs": [
+        "rox.toml",
+        "words/package.blood",
+        "words/words.blood"
+      ],
+      "tools": [
+        "box",
+        "antt-new",
+        "antt-proved"
+      ],
+      "checkers": [
+        {
+          "tool": "antt-new",
+          "verdict": "proved"
+        },
+        {
+          "tool": "antt-proved",
+          "verdict": "proved"
+        }
+      ],
+      "artifacts": [
+        "box/report.json"
+      ]
+    },
+    {
+      "name": "pair_is_under",
+      "owner": "box",
+      "kind": "equality",
+      "units": [
+        "pair",
+        "under"
+      ],
+      "statement": "words.pair a b == back64 (FK::under (to32 a) (to32 b))",
+      "given": [
+        "a: u32",
+        "b: u32"
+      ],
+      "source": {
+        "file": "words/words.blood",
+        "line": 4
+      },
+      "verdict": "proved",
+      "inputs": [
+        "bridge/Proof.antt",
+        "bridge/Spec.antt",
+        "bridge/under.cpp",
+        "rox.toml",
+        "words/package.blood",
+        "words/words.blood"
+      ],
+      "tools": [
+        "box",
+        "lox",
+        "ftlc",
+        "antt-new",
+        "antt-proved"
+      ],
+      "checkers": [
+        {
+          "tool": "antt-new",
+          "verdict": "proved"
+        },
+        {
+          "tool": "antt-proved",
+          "verdict": "proved"
+        }
+      ],
+      "artifacts": [
+        "box/report.json",
+        "lox/Code.antt",
+        "lox/report.json"
+      ]
+    }
+  ]
+}
