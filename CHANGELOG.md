@@ -2,6 +2,7 @@
 
 ## Next
 
+- A den can hold scripts: single files of Rust source, apart from crates and packages. `den script DEN FILE --name NAME --version VERSION --dialect rats --license LICENSE --about TEXT` takes one in, and `script NAME[@VERSION]` prints it to the byte, or writes it to a new file with `-o`. rat never runs one. Each release says in which dialect of Rust it is written, `den.signed` covers that, and rat refuses a dialect that it doesn't know. `rats` is the first. It is the keeper's word: rat doesn't check the text against the dialect.
 - `RAT_WORKER` gives a job its own prover. Set `RAT_WORKER_CPUS` with it for a CPU limit. `rat setup --show --json` says which container a job will use, even if Docker is down.
 - A release has ready-built programs, for Macs with either chip and for Linux on x64, with their hashes and GitHub's signed statement of which commit each was built from. `tools/package.py` makes them, and leaves no path or name of the machine in them.
 - `profile = "FILE"` in rat.toml, for programs: `build --release` and `run --release` give Rattle the profile, which says what ran most when the program was last measured. No proof depends on it, and Rattle passes over what it says about code that has changed. rat doesn't make the file.

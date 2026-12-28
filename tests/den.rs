@@ -2827,3 +2827,106 @@ fn a_profile_is_for_release_builds_and_stays_at_home() {
     tar::Archive::new(flate2::read::GzDecoder::new(packed)).unpack(w.at("unpacked")).unwrap();
     assert!(!std::fs::read_to_string(w.at("unpacked/rat.toml")).unwrap().contains("profile") && !w.at("unpacked/it.profile").exists());
 }
+
+#[test]
+fn a_script_comes_as_it_went_in() {
+    let w = World::new();
+    w.publish("base", "1.0.0", F, "", 30);
+    let before = std::fs::read_to_string(w.at("den/den.json")).unwrap();
+    assert!(!before.contains("scripts"), "a den without scripts says nothing about them");
+    copy(&w.at("den"), &w.at("bare"));
+    let text = "// caf\u{e9}\r\nfn main() { std::fs::write(\"ran\", \"\").unwrap(); }";
+    std::fs::write(w.at("one.rs"), text).unwrap();
+    let take = |name: &str, version: &str, dialect: &str| {
+        let args = ["den", "script", "den", "one.rs", "--name", name, "--version", version, "--dialect", dialect];
+        w.rat(".", &[&args[..], &["--license", "MIT", "--about", "Writes a file"]].concat())
+    };
+    for (name, version, dialect, why) in [
+        ("order_check", "0.1.0", "lux", "doesn't know the dialect `lux`"),
+        ("order_check", "0.1.0", "Rats", "doesn't know the dialect `Rats`"),
+        ("../order", "0.1.0", "rats", "can't name a package"),
+    ] {
+        let (good, said) = take(name, version, dialect);
+        assert!(!good && said.contains(why), "{said}");
+    }
+    for head in ["---\n[dependencies]\n---\n", "#!/usr/bin/env cargo\n\n--- cargo\n---\n"] {
+        std::fs::write(w.at("one.rs"), format!("{head}{text}")).unwrap();
+        let (good, said) = take("order_check", "0.1.0", "rats");
+        assert!(!good && said.contains("a header for Cargo"), "{said}");
+    }
+    std::fs::write(w.at("one.rs"), text).unwrap();
+    assert!(!w.at("den/scripts").exists(), "a refused script leaves nothing");
+    assert!(take("order_check", "0.1.0", "rats").0);
+    let (good, said) = take("order_check", "0.1.0", "rats");
+    assert!(!good && said.contains("needs a higher number"), "{said}");
+    let (good, said) = take("order_chekc", "0.1.0", "rats");
+    assert!(!good && said.contains("looks too much like"), "{said}");
+    w.fails(".", &["script", "order_check"], "has no script");
+    w.sign();
+    w.ok(".", &["den", "check", "den", "--base", "bare"]);
+
+    // Exactly the bytes, nothing else on stdout, and nobody ran it.
+    let done = w.command(w.at("den").to_str().unwrap(), ".", &["script", "order_check"]).output().unwrap();
+    assert!(done.status.success() && done.stdout == text.as_bytes() && done.stderr.is_empty());
+    w.ok(".", &["script", "order_check@0.1.0", "--dialect", "rats", "-o", "got.rs"]);
+    assert_eq!(std::fs::read_to_string(w.at("got.rs")).unwrap(), text);
+    w.fails(".", &["script", "order_check", "-o", "got.rs"], "as a new file");
+    w.fails(".", &["script", "order_check", "--dialect", "lux"], "doesn't know the dialect");
+    w.fails(".", &["script", "order_check@0.2.0"], "has no script order_check 0.2.0");
+    let (status, about) = w.told(".", &["script", "order_check"]);
+    assert_eq!((status, &about["format"], &about["dialect"], &about["source"]), (0, &"rat-script-1".into(), &"rats".into(), &text.into()));
+    assert!(!w.at("ran").exists());
+    // It is no package.
+    w.fails(".", &["info", "order_check"], "order_check");
+    assert_eq!(w.rat_at(&serve(w.at("den")), ".", &["--offline", "script", "order_check"]).1, text);
+
+    // A second release, and the first stays.
+    std::fs::write(w.at("one.rs"), "fn main() {}\n").unwrap();
+    assert!(take("order_check", "0.2.0", "rats").0);
+    w.sign();
+    assert_eq!(w.ok(".", &["script", "order_check"]), "fn main() {}\n");
+    assert_eq!(w.ok(".", &["script", "order_check@0.1.0"]), text);
+    w.ok(".", &["den", "yank", "den", "script:order_check", "0.2.0", "it does nothing"]);
+    w.sign();
+    assert_eq!(w.ok(".", &["script", "order_check"]), text);
+    w.ok(".", &["script", "order_check@0.2.0"]).contains("was yanked: it does nothing").then_some(()).unwrap();
+    w.ok(".", &["den", "check", "den", "--base", "bare"]);
+}
+
+#[test]
+fn a_den_cannot_change_a_script() {
+    let w = World::new();
+    std::fs::write(w.at("one.rs"), "fn main() {}\n").unwrap();
+    let args = ["den", "script", "den", "one.rs", "--name", "order_check", "--version", "0.1.0", "--dialect", "rats"];
+    w.ok(".", &[&args[..], &["--license", "MIT", "--about", "Does nothing"]].concat());
+    w.sign();
+    copy(&w.at("den"), &w.at("before"));
+    let index = w.at("den/scripts/index/order_check.json");
+    let good = std::fs::read_to_string(&index).unwrap();
+    let source = std::fs::read_dir(w.at("den/scripts/source")).unwrap().next().unwrap().unwrap().path();
+
+    // Another text at the same address.
+    std::fs::write(&source, "fn main() {;}\n").unwrap();
+    w.fails(".", &["den", "check", "den"], "isn't the one that the index names");
+    w.fails(".", &["script", "order_check"], "isn't what was signed");
+    std::fs::write(&source, "fn main() {}\n").unwrap();
+    std::fs::write(w.at("den/scripts/source").join(format!("{}.rs", "0".repeat(64))), "x").unwrap();
+    w.fails(".", &["den", "check", "den"], "belongs to no script");
+    std::fs::remove_file(w.at("den/scripts/source").join(format!("{}.rs", "0".repeat(64)))).unwrap();
+
+    // The dialect is under the signature, and one that nobody knows is refused even if the keeper signs it.
+    w.ok(".", &["script", "order_check"]);
+    std::fs::write(&index, good.replace("\"rats\"", "\"lux\"")).unwrap();
+    w.fails(".", &["den", "check", "den"], "doesn't know the dialect `lux`");
+    w.sign();
+    w.fails(".", &["script", "order_check"], "changed after it was published");
+    let fresh = World { dir: tempfile::tempdir().unwrap(), key: w.key.clone() };
+    let (ok, said) = fresh.rat_at(w.at("den").to_str().unwrap(), ".", &["script", "order_check"]);
+    assert!(!ok && said.contains("needs a newer rat") && said.contains("`lux`"), "{said}");
+
+    // Nor can it take a script away.
+    std::fs::remove_dir_all(w.at("den/scripts")).unwrap();
+    w.sign();
+    w.fails(".", &["den", "check", "den", "--base", "before"], "is gone");
+    w.fails(".", &["script", "order_check"], "never forgets a script");
+}

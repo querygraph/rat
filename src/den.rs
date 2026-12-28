@@ -9,6 +9,7 @@ use crate::manifest::{Cap, DenAt, ROX};
 use crate::pack::{self, Files};
 use crate::proofs::{self, Proofs};
 use crate::rox::{self, Copy};
+use crate::script;
 use crate::shelf::{self, Listed};
 use crate::util;
 use anyhow::{Context, Result, bail};
@@ -43,6 +44,9 @@ pub struct Root {
     /// The packages for OCaml, on the same terms.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub vox: Listed,
+    /// Single files of Rust source, which are neither crates nor packages.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scripts: script::Listed,
     /// The hash of the log: a line with the number and the hash of each list before this one. So one list stands for
     /// all of them, and a den that shows two histories has to keep them apart for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,6 +118,9 @@ impl Root {
                 bail!("the den no longer has the {} `{gone}`, and a den never forgets a package", shelf.kind());
             }
         }
+        if let Some(gone) = self.scripts.keys().find(|name| !later.scripts.contains_key(*name)) {
+            bail!("the den no longer has the script `{gone}`, and a den never forgets a script");
+        }
         if self.log.is_some() && later.log.is_none() {
             bail!("the den no longer has its log");
         }
@@ -131,7 +138,8 @@ impl Root {
         let shelves = shelf::ALL
             .into_iter()
             .flat_map(|shelf| shelf.listed(self).iter().map(move |(name, p)| (format!("{}/index/{name}.json", shelf.folder()), p.index.as_str())));
-        indexes.chain(copies).chain(proofs).chain(shelves).collect()
+        let scripts = self.scripts.iter().map(|(name, s)| (script::index_path(name), s.index.as_str()));
+        indexes.chain(copies).chain(proofs).chain(shelves).chain(scripts).collect()
     }
 }
 
@@ -330,7 +338,7 @@ impl Client {
         for shelf in shelf::ALL {
             shelf.grew(old, new, &read)?;
         }
-        Ok(())
+        script::grew(old, new, &read)
     }
 
     /// The last list that this machine saw, and its hash.
@@ -740,7 +748,8 @@ impl Folder {
             );
         }
         let rox = crate::rox::shelf(&self.0)?;
-        let mut root = Root { format: FORMAT, serial, time, packages, rox, proofs, blood: Listed::new(), vox: Listed::new(), log: None };
+        let scripts = script::summaries(self)?;
+        let mut root = Root { format: FORMAT, serial, time, packages, rox, proofs, blood: Listed::new(), vox: Listed::new(), scripts, log: None };
         for shelf in shelf::ALL {
             *shelf.listed_mut(&mut root) = shelf.summaries(self)?;
         }

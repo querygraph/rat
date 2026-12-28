@@ -267,6 +267,7 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
     for shelf in shelf::ALL {
         count += shelf.check(folder, base)?;
     }
+    count += crate::script::check(folder, base)?;
     let proofs = Proofs::read(folder)?;
     proofs.check(folder)?;
     if let Some(base) = base {

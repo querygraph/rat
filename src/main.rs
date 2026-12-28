@@ -20,6 +20,7 @@ mod release;
 mod resolve;
 mod rox;
 mod said;
+mod script;
 mod shelf;
 mod site;
 mod switch;
@@ -181,6 +182,20 @@ enum Cmd {
         #[arg(long, conflicts_with = "remove")]
         json: bool,
     },
+    /// Print a script from the den, to the byte. rat never runs it
+    Script {
+        /// NAME for the newest release, or NAME@VERSION
+        name: String,
+        /// Refuse it if it is in another dialect of Rust
+        #[arg(long)]
+        dialect: Option<String>,
+        /// Write it to this new file instead
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// Say all that the den says about it, for programs
+        #[arg(long)]
+        json: bool,
+    },
     /// Use the den's crates in an ordinary Cargo project, and say what is proved about each
     Cargo {
         /// Only say whether the project has what the den signed, for CI
@@ -340,7 +355,7 @@ enum DenCmd {
     /// Keep new projects off a release
     Yank {
         den: PathBuf,
-        /// A package, a roxified crate as rox:NAME, a Blood package as blood:NAME, or an OCaml package as vox:NAME
+        /// A package, a roxified crate as rox:NAME, a Blood package as blood:NAME, an OCaml package as vox:NAME, or a script as script:NAME
         name: String,
         version: String,
         why: String,
@@ -417,6 +432,23 @@ enum DenCmd {
         /// A copy of opam's repository, and one of OxCaml's. They say which names are taken
         #[arg(long, required = true)]
         repository: Vec<PathBuf>,
+    },
+    /// Take in a script: one file of Rust source
+    Script {
+        den: PathBuf,
+        file: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        version: Version,
+        /// Which dialect of Rust it is written in: `rats`. rat takes your word for it
+        #[arg(long)]
+        dialect: String,
+        #[arg(long)]
+        license: String,
+        /// What it does, in a sentence
+        #[arg(long, value_name = "TEXT")]
+        about: String,
     },
     /// Say what an `opam` file has in it that a report needs, for the program that writes the report
     OpamFile { file: PathBuf },
@@ -588,6 +620,10 @@ fn go(cli: Cli) -> Result<()> {
             bazel::write(&project, &lock, rattle.as_deref(), check)
         }
         Cmd::Opam { check, remove, copies, json } => switch::run(some_client(offline, &only)?, &switch::Asked { check, remove, copies, json }),
+        Cmd::Script { name, dialect, output, json } => {
+            let asked = script::Asked { name: &name, dialect: dialect.as_deref(), output: output.as_deref(), json };
+            script::hand_over(any_client(offline, &only)?, &asked)
+        }
         Cmd::Cargo { check, remove, dry_run, except, prove, timeout, json } => {
             let asked = cargo::Asked { check, remove, dry_run, prove: prove.then_some(timeout), except: &except, offline, json };
             cargo::run(some_client(offline, &only)?, &asked)
@@ -781,6 +817,11 @@ fn den_command(command: DenCmd) -> Result<()> {
                 println!("Yanked roxified {name} {}. Sign the den to say so.", copy.shown());
                 return Ok(());
             }
+            if let Some(name) = name.strip_prefix(script::PREFIX).filter(|_| revision.is_none()) {
+                script::yank(&folder, name, &version, why)?;
+                println!("Yanked the script {name} {version}. Sign the den to say so.");
+                return Ok(());
+            }
             if revision.is_some() {
                 bail!("only a roxified crate has revisions, and its name starts with {ROX}");
             }
@@ -857,6 +898,14 @@ fn den_command(command: DenCmd) -> Result<()> {
         DenCmd::Opam { den, checked, approve, repository } => {
             let (name, release) = vox::take(&den::Folder(den), &checked, &approve, &repository)?;
             println!("Took in the OCaml package {name} {}. Sign the den to say so.", release.version);
+        }
+        DenCmd::Script { den, file, name, version, dialect, license, about } => {
+            let new = script::New { name: &name, version, dialect: &dialect, license: &license, about: &about };
+            let release = script::take(&den::Folder(den), &file, new)?;
+            println!(
+                "Took in the script {name} {}, marked {}.\nsha256 {}\nSign the den to say so.",
+                release.version, release.dialect, release.sha256
+            );
         }
         DenCmd::OpamFile { file } => {
             let text = String::from_utf8(util::read(&file)?).with_context(|| format!("{} isn't text", file.display()))?;
