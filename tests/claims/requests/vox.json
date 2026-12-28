@@ -1,0 +1,24 @@
+{
+  "format": "engine-request-1",
+  "engine": "vox",
+  "operation": "check",
+  "root": ".",
+  "target": "x86_64-linux",
+  "units": [
+    {
+      "name": "quote",
+      "source": "postage/rate.ml",
+      "symbol": "quote"
+    }
+  ],
+  "claims": [
+    {
+      "name": "quote_standard",
+      "kind": "contract",
+      "units": [
+        "quote"
+      ]
+    }
+  ],
+  "supplied": []
+}

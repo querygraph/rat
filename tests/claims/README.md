@@ -9,3 +9,4 @@ Written by hand as test input. **Nothing here was proved**: the hashes of the to
 - `stale/`: `replay` of `passing/evidence.json` with `edited/` over the project. The equality is stale, exit 2. The old verdict is not repeated.
 
 `evidence.json` is the record. `run.json` is what `rat claims --json` prints. Numbers in a witness are strings, because JSON numbers lose digits above 2^53.
+- `requests/`: what Rat gives an engine, `ENGINE claims REQUEST.json --out DIR`, form `engine-request-1`. `/given/…` stands for folders outside the snapshot that Rat hands over; such paths never go into a result.

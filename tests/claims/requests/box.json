@@ -1,0 +1,62 @@
+{
+  "format": "engine-request-1",
+  "engine": "box",
+  "operation": "check",
+  "root": ".",
+  "target": "x86_64-linux",
+  "units": [
+    {
+      "name": "pair",
+      "source": "words/words.blood",
+      "symbol": "words.pair"
+    },
+    {
+      "name": "under",
+      "source": "bridge/under.cpp",
+      "symbol": "FK::under"
+    }
+  ],
+  "claims": [
+    {
+      "name": "pair_checks",
+      "kind": "checks",
+      "units": [
+        "pair"
+      ]
+    },
+    {
+      "name": "pair_safe",
+      "kind": "safety",
+      "units": [
+        "pair"
+      ]
+    },
+    {
+      "name": "pair_post",
+      "kind": "postcondition",
+      "units": [
+        "pair"
+      ]
+    },
+    {
+      "name": "pair_is_under",
+      "kind": "equality",
+      "units": [
+        "pair",
+        "under"
+      ],
+      "spec": "bridge/Spec.antt",
+      "proof": "bridge/Proof.antt"
+    }
+  ],
+  "supplied": [
+    {
+      "unit": "under",
+      "engine": "lox",
+      "report": "/given/lox/report.json",
+      "files": [
+        "/given/lox/Code.antt"
+      ]
+    }
+  ]
+}
