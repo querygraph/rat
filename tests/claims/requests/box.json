@@ -55,7 +55,8 @@
       "engine": "lox",
       "report": "/given/lox/report.json",
       "files": [
-        "/given/lox/Code.antt"
+        "/given/lox/Code.antt",
+        "/given/lox/Word.antt"
       ]
     }
   ]

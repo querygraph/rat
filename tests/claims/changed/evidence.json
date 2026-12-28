@@ -84,6 +84,11 @@
       "sha256": "e1b8680fd1278e958e2efd4370bca6dd00802f5a7e246a9e1967d57668f9e242"
     },
     {
+      "path": "words",
+      "listing": ".blood",
+      "sha256": "17287723ede27f40afba68c9c4b377e84dac8f1919d9225387db6a87865430f1"
+    },
+    {
       "path": "words/package.blood",
       "sha256": "e171a7dbbdfadc322a93203d0ff8901812c7152495d40761abac41dc47968aa4"
     },
@@ -99,6 +104,10 @@
     },
     {
       "path": "lox/Code.antt",
+      "sha256": "b493a96eb4f9b7673e4b2f9eaedfb476d3af7e0d00e6810beb9f9efa4b72c790"
+    },
+    {
+      "path": "lox/Word.antt",
       "sha256": "b493a96eb4f9b7673e4b2f9eaedfb476d3af7e0d00e6810beb9f9efa4b72c790"
     },
     {
@@ -130,6 +139,7 @@
       },
       "inputs": [
         "rox.toml",
+        "words",
         "words/package.blood",
         "words/words.blood"
       ],
@@ -166,6 +176,7 @@
       "verdict": "proved",
       "inputs": [
         "rox.toml",
+        "words",
         "words/package.blood",
         "words/words.blood"
       ],
@@ -207,6 +218,7 @@
       "verdict": "proved",
       "inputs": [
         "rox.toml",
+        "words",
         "words/package.blood",
         "words/words.blood"
       ],
@@ -255,13 +267,18 @@
         "results": {
           "pair": "4294967296",
           "under": "2147483648"
-        }
+        },
+        "checked_by": [
+          "antt-new",
+          "antt-proved"
+        ]
       },
       "inputs": [
         "bridge/Proof.antt",
         "bridge/Spec.antt",
         "bridge/under.cpp",
         "rox.toml",
+        "words",
         "words/package.blood",
         "words/words.blood"
       ],
@@ -285,6 +302,7 @@
       "artifacts": [
         "box/report.json",
         "lox/Code.antt",
+        "lox/Word.antt",
         "lox/report.json"
       ]
     }
