@@ -2914,15 +2914,26 @@ fn a_den_cannot_change_a_script() {
     w.fails(".", &["den", "check", "den"], "belongs to no script");
     std::fs::remove_file(w.at("den/scripts/source").join(format!("{}.rs", "0".repeat(64)))).unwrap();
 
-    // The dialect is under the signature, and one that nobody knows is refused even if the keeper signs it.
+    // The dialect is under the signature, and rat signs none that it doesn't know.
     w.ok(".", &["script", "order_check"]);
-    std::fs::write(&index, good.replace("\"rats\"", "\"lux\"")).unwrap();
+    let odd = good.replace("\"rats\"", "\"lux\"");
+    std::fs::write(&index, &odd).unwrap();
     w.fails(".", &["den", "check", "den"], "doesn't know the dialect `lux`");
-    w.sign();
-    w.fails(".", &["script", "order_check"], "changed after it was published");
+    w.fails(".", &["den", "sign", "den", "--key", "den.key"], "doesn't know the dialect `lux`");
+    // A keeper who signs it in some other way doesn't get it past a reader either.
+    copy(&w.at("den"), &w.at("odd"));
+    let hash = |bytes: &[u8]| sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    std::fs::write(w.at("odd/by-hash").join(hash(odd.as_bytes())), &odd).unwrap();
+    let list = std::fs::read_to_string(w.at("odd/den.json")).unwrap().replace(&hash(good.as_bytes()), &hash(odd.as_bytes()));
+    let seed = std::fs::read_to_string(w.at("den.key")).unwrap();
+    let seed: Vec<u8> = (0..32).map(|n| u8::from_str_radix(&seed.trim()[2 * n..2 * n + 2], 16).unwrap()).collect();
+    let signature = ed25519_dalek::Signer::sign(&ed25519_dalek::SigningKey::from_bytes(&seed.try_into().unwrap()), list.as_bytes());
+    let signature: String = signature.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(w.at("odd/den.signed"), format!("{signature}\n{list}")).unwrap();
     let fresh = World { dir: tempfile::tempdir().unwrap(), key: w.key.clone() };
-    let (ok, said) = fresh.rat_at(w.at("den").to_str().unwrap(), ".", &["script", "order_check"]);
-    assert!(!ok && said.contains("needs a newer rat") && said.contains("`lux`"), "{said}");
+    let (done, said) = fresh.rat_at(w.at("odd").to_str().unwrap(), ".", &["script", "order_check"]);
+    assert!(!done && said.contains("needs a newer rat") && said.contains("`lux`"), "{said}");
+    std::fs::write(&index, &good).unwrap();
 
     // Nor can it take a script away.
     std::fs::remove_dir_all(w.at("den/scripts")).unwrap();
