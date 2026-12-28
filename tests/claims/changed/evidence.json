@@ -149,10 +149,7 @@
         "box"
       ],
       "checkers": [
-        {
-          "tool": "blood",
-          "verdict": "proved"
-        }
+        "blood"
       ],
       "artifacts": [
         "box/report.json"
@@ -187,14 +184,8 @@
         "antt-proved"
       ],
       "checkers": [
-        {
-          "tool": "antt-new",
-          "verdict": "proved"
-        },
-        {
-          "tool": "antt-proved",
-          "verdict": "proved"
-        }
+        "antt-new",
+        "antt-proved"
       ],
       "artifacts": [
         "box/report.json"
@@ -229,14 +220,8 @@
         "antt-proved"
       ],
       "checkers": [
-        {
-          "tool": "antt-new",
-          "verdict": "proved"
-        },
-        {
-          "tool": "antt-proved",
-          "verdict": "proved"
-        }
+        "antt-new",
+        "antt-proved"
       ],
       "artifacts": [
         "box/report.json"
@@ -291,14 +276,8 @@
         "antt-proved"
       ],
       "checkers": [
-        {
-          "tool": "antt-new",
-          "verdict": "refuted"
-        },
-        {
-          "tool": "antt-proved",
-          "verdict": "refuted"
-        }
+        "antt-new",
+        "antt-proved"
       ],
       "artifacts": [
         "box/report.json",
