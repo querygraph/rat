@@ -135,7 +135,7 @@ fn scripts(folder: &Folder) -> Result<String> {
     let mut html = String::from(
         "\n<section id=\"scripts\"><h2>Scripts</h2>\n\
          <p>Each script is a single source file. The <code>rats</code> dialect is the subset of Rust used with Rattle. \
-         The signed label identifies the dialect. Check the source separately with Rattle before running it.</p>\n\
+         The label says how a script is written, not that it is proved. Read a script before you run it.</p>\n\
          <p><code>rat script</code> prints the source without running it.</p><ul class=\"list\">\n",
     );
     for (name, entry) in entries {
