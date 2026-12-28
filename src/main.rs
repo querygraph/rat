@@ -230,13 +230,16 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Find packages in the den
+    /// Find packages and scripts in the den, including scripts by dialect
     Search {
         words: Vec<String>,
+        /// Only scripts in this dialect
+        #[arg(long)]
+        dialect: Option<String>,
         #[arg(long)]
         json: bool,
     },
-    /// Show a package, or a roxified crate as rox:NAME
+    /// Show a package, a roxified crate as rox:NAME, or a script as script:NAME
     Info {
         name: String,
         /// What Rox found about each function of rox:NAME, or of rox:NAME@VERSION
@@ -630,7 +633,7 @@ fn go(cli: Cli) -> Result<()> {
         }
         Cmd::Outdated { json } => outdated::run(&open()?, json),
         Cmd::Audit { json } => audit(&open()?, json),
-        Cmd::Search { words, json } => search(any_client(offline, &only)?, &words, json),
+        Cmd::Search { words, dialect, json } => search(any_client(offline, &only)?, &words, dialect.as_deref(), json),
         Cmd::Info { name, functions: true, json } => functions(any_client(offline, &only)?, &name, json),
         Cmd::Info { name, functions: false, json } => info(any_client(offline, &only)?, &name, json),
         Cmd::Map { patterns, json } => map::list(&open()?, &patterns, json),
@@ -751,14 +754,16 @@ fn den_command(command: DenCmd) -> Result<()> {
             let signed = folder.sign(&key)?;
             site::status(&folder)?;
             match signed {
-                Some(root) => println!(
-                    "Signed list {} with {}, by {}",
-                    root.serial,
-                    count(root.packages.len(), "package")
-                        + " and "
-                        + &count(rox::copies(&folder.0)?.iter().filter(|c| c.revision == 1).count(), "Rust crate"),
-                    den::public(&key)
-                ),
+                Some(root) => {
+                    let packages = count(root.packages.len(), "package");
+                    let crates = count(rox::copies(&folder.0)?.iter().filter(|c| c.revision == 1).count(), "Rust crate");
+                    let contents = if root.scripts.is_empty() {
+                        format!("{packages} and {crates}")
+                    } else {
+                        format!("{packages}, {crates} and {}", count(root.scripts.len(), "script"))
+                    };
+                    println!("Signed list {} with {contents}, by {}", root.serial, den::public(&key));
+                }
                 None => println!("Nothing changed since the last signature"),
             }
         }
@@ -1606,19 +1611,29 @@ fn any_client(offline: bool, only: &[String]) -> Result<den::Client> {
     }
 }
 
-fn search(mut client: den::Client, words: &[String], as_json: bool) -> Result<()> {
+fn search(mut client: den::Client, words: &[String], dialect: Option<&str>, as_json: bool) -> Result<()> {
+    if let Some(d) = dialect {
+        script::check_dialect(d)?;
+    }
     let root = client.root()?;
     let words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let fits = |name: &str, about: &str| words.iter().all(|w| name.contains(w.as_str()) || about.to_lowercase().contains(w.as_str()));
-    let own = root.packages.iter().filter(|(n, p)| fits(n, &p.description));
+    let package_fits = |name: &str, about: &str| dialect.is_none() && fits(name, about);
+    let own = root.packages.iter().filter(|(n, p)| package_fits(n, &p.description));
     let mut found: Vec<_> = own.map(|(n, p)| (n.clone(), p.latest.as_ref().map(Version::to_string), p.description.clone())).collect();
     let mut others = vec![];
     for shelf in shelf::ALL {
-        let fit = shelf.listed(root).iter().filter(|(n, p)| fits(n, &p.description));
+        let fit = shelf.listed(root).iter().filter(|(n, p)| package_fits(n, &p.description));
         others.extend(fit.map(|(n, p)| (format!("{}{n}", shelf.prefix()), p.latest.clone(), p.description.clone())));
     }
+    let mut scripts = vec![];
+    for (name, entry) in &root.scripts {
+        if dialect.is_none_or(|d| d == entry.dialect) && fits(&format!("script:{name}"), &format!("{} {}", entry.dialect, entry.description)) {
+            scripts.push((name.clone(), entry.clone()));
+        }
+    }
     let copies: BTreeSet<String> = root.rox.keys().filter_map(|p| p.strip_prefix("copies/")?.split('/').next().map(str::to_string)).collect();
-    for name in copies.into_iter().filter(|n| fits(n, "")) {
+    for name in copies.into_iter().filter(|n| package_fits(n, "")) {
         if let Some(index) = client.copies(&name)? {
             let best = den::best(&index);
             found.push((format!("{ROX}{name}"), best.map(|r| r.version.to_string()), best.map_or(String::new(), |r| r.description.clone())));
@@ -1627,13 +1642,23 @@ fn search(mut client: den::Client, words: &[String], as_json: bool) -> Result<()
     found.extend(others);
     if as_json {
         let list: Vec<_> = found.iter().map(|(n, v, d)| json!({"name": n, "latest": v, "description": d})).collect();
-        return say("search-1", json!({"packages": list}));
+        let scripts: Vec<_> =
+            scripts.iter().map(|(name, s)| json!({"name":name, "latest":s.latest, "description":s.description, "dialect":s.dialect})).collect();
+        return say("search-1", json!({"packages": list, "scripts": scripts}));
     }
     for (name, latest, description) in &found {
         println!("{name} {}  {description}", latest.as_deref().unwrap_or("(yanked)"));
     }
-    if found.is_empty() {
-        println!("Nothing in the den fits. Rust crates are found only by their names.");
+    for (name, s) in &scripts {
+        let version = s.latest.as_ref().map_or_else(|| "(yanked)".to_string(), Version::to_string);
+        println!("script:{name} {version}  {}  {}", s.dialect, s.description);
+    }
+    if found.is_empty() && scripts.is_empty() {
+        if let Some(d) = dialect {
+            println!("No {d} script fits.");
+        } else {
+            println!("Nothing in the den fits. Rust crates are found only by their names.");
+        }
     }
     Ok(())
 }
@@ -1660,6 +1685,9 @@ fn blood_info(client: &mut den::Client, name: &str, as_json: bool) -> Result<()>
 }
 
 fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
+    if let Some(name) = name.strip_prefix(script::PREFIX) {
+        return script::info(&mut client, name, as_json);
+    }
     if let Some(name) = name.strip_prefix(Blood::PREFIX) {
         return blood_info(&mut client, name, as_json);
     }

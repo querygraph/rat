@@ -2865,6 +2865,28 @@ fn a_script_comes_as_it_went_in() {
     w.sign();
     w.ok(".", &["den", "check", "den", "--base", "bare"]);
 
+    // Script discovery works by name or dialect, separately from package resolution.
+    assert!(w.ok(".", &["search", "rats"]).contains("script:order_check 0.1.0  rats"));
+    let (_, only) = w.told(".", &["search", "--dialect", "rats"]);
+    assert_eq!(only["packages"], serde_json::json!([]));
+    assert_eq!(only["scripts"][0]["name"], "order_check");
+    w.fails(".", &["search", "--dialect", "unknown"], "doesn't know the dialect");
+    let (status, hits) = w.told(".", &["search", "script:order_check"]);
+    assert_eq!(status, 0);
+    assert_eq!(hits["packages"], serde_json::json!([]));
+    assert_eq!(hits["scripts"][0]["name"], "order_check");
+    assert_eq!(hits["scripts"][0]["dialect"], "rats");
+    assert!(w.ok(".", &["info", "script:order_check"]).contains("rat script order_check@0.1.0 --dialect rats"));
+    let (status, details) = w.told(".", &["info", "script:order_check"]);
+    assert_eq!(status, 0);
+    assert_eq!(details["format"], "rat-info-script-1");
+    assert_eq!(details["versions"][0]["dialect"], "rats");
+    assert!(details.get("source").is_none());
+    w.ok(".", &["den", "site", "den"]);
+    let home = std::fs::read_to_string(w.at("den/index.html")).unwrap();
+    assert!(home.contains("rat script order_check@0.1.0 --dialect rats"));
+    assert!(!home.contains("std::fs::write"));
+
     // Exactly the bytes, nothing else on stdout, and nobody ran it.
     let done = w.command(w.at("den").to_str().unwrap(), ".", &["script", "order_check"]).output().unwrap();
     assert!(done.status.success() && done.stdout == text.as_bytes() && done.stderr.is_empty());
@@ -2878,7 +2900,14 @@ fn a_script_comes_as_it_went_in() {
     assert!(!w.at("ran").exists());
     // It is no package.
     w.fails(".", &["info", "order_check"], "order_check");
-    assert_eq!(w.rat_at(&serve(w.at("den")), ".", &["--offline", "script", "order_check"]).1, text);
+    // A new reader fetches the signed index and exact source over HTTP,
+    // then can ask for the same version offline.
+    let reader = World { dir: tempfile::tempdir().unwrap(), key: w.key.clone() };
+    let url = serve(w.at("den"));
+    let (ok, got) = reader.rat_at(&url, ".", &["script", "order_check@0.1.0", "--dialect", "rats"]);
+    assert!(ok && got == text, "{got}");
+    assert_eq!(reader.rat_at(&url, ".", &["--offline", "script", "order_check"]).1, text);
+    assert!(!reader.at("ran").exists());
 
     // A second release, and the first stays.
     std::fs::write(w.at("one.rs"), "fn main() {}\n").unwrap();
