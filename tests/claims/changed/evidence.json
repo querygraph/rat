@@ -8,7 +8,6 @@
     "pair_post",
     "pair_is_under"
   ],
-  "target": "x86_64-linux",
   "tools": [
     {
       "name": "antt-new",
@@ -54,7 +53,8 @@
         "--only",
         "FK::under"
       ],
-      "search": []
+      "search": [],
+      "target": "x86_64-linux"
     },
     {
       "engine": "box",
@@ -63,7 +63,8 @@
         "pair"
       ],
       "flags": [],
-      "search": []
+      "search": [],
+      "target": "x86_64-linux"
     }
   ],
   "inputs": [
