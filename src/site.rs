@@ -8,6 +8,7 @@ use crate::proofs::Proofs;
 use crate::proving;
 use crate::rattle_index;
 use crate::rox::{self, Copy};
+use crate::script;
 use crate::util;
 use crate::vox;
 use anyhow::Result;
@@ -124,6 +125,29 @@ fn proof(proof: &Option<Proof>) -> String {
 fn caps(release: &Release) -> String {
     let words: Vec<String> = release.caps.iter().map(|c| format!("<code>{c}</code>")).collect();
     if words.is_empty() { "It asks for nothing.".into() } else { format!("Your project has to grant {}.", words.join(", ")) }
+}
+
+fn scripts(folder: &Folder) -> Result<String> {
+    let entries = script::summaries(folder)?;
+    if entries.is_empty() {
+        return Ok(String::new());
+    }
+    let mut html = String::from(
+        "\n<section id=\"scripts\"><h2>Scripts</h2>\n\
+         <p>Each script is a single source file. The <code>rats</code> dialect is the subset of Rust used with Rattle. \
+         The label says how a script is written, not that it is proved. Read a script before you run it.</p>\n\
+         <p><code>rat script</code> prints the source without running it.</p><ul class=\"list\">\n",
+    );
+    for (name, entry) in entries {
+        let (version, note) = match &entry.latest {
+            Some(v) => (v.to_string(), format!("<code>rat script {}@{v} --dialect {}</code>", e(&name), e(&entry.dialect))),
+            None => ("yanked".into(), "All versions were yanked".into()),
+        };
+        let label = format!("{} · {version}", entry.dialect);
+        html += &row(&format!("/{}", script::index_path(&name)), "", &name, &label, &entry.description, &note);
+    }
+    html += "</ul></section>\n";
+    Ok(html)
 }
 
 pub fn row(link: &str, icon: &str, name: &str, version: &str, about: &str, note: &str) -> String {
@@ -527,7 +551,7 @@ rat publish</pre>
 <section id="scutes"><h2>{}Scutes</h2>
 <p>A scute is a Rattle package, named for the plates of a snake’s armor.</p>
 <ul class="list">
-{}</ul></section>
+{}</ul></section>{}
 <section id="roxies"><h2>{}Roxies</h2>
 <p>A roxie is a Rust crate, changed by <a href="https://github.com/querygraph/rox">Rox</a> or by hand so that Rattle can read more of it. That alone doesn’t make it proved. It keeps its name and version, so that Cargo can put it in place of the original. Its page lists what was changed.</p>
 {}</section>
@@ -538,6 +562,7 @@ rat publish</pre>
         proving::section(&indexes, &proofs, &grown, view.both),
         mark("scutes", 44),
         if scutes.is_empty() { empty } else { &scutes },
+        scripts(folder)?,
         mark("crate", 44),
         section("roxies-", &shelves[1]),
         mark("crate", 44),

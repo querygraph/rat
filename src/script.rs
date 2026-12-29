@@ -6,7 +6,7 @@
 //! Each release says in which dialect of Rust it is written. The keeper says so when the script comes in, and the signature
 //! covers it. rat doesn't look into the text to see whether that is right. A dialect that rat doesn't know is refused
 //! everywhere, never guessed. And rat only hands a script over. It never runs one.
-use crate::den::{Client, Folder, Root, Summary, pretty};
+use crate::den::{Client, Folder, Root, pretty};
 use crate::manifest::check_name;
 use crate::release::lookalike;
 use crate::said::say;
@@ -25,6 +25,16 @@ const DIALECTS: [&str; 1] = ["rats"];
 const MOST_BYTES: u64 = 1 << 20;
 
 pub type Listed = BTreeMap<String, Summary>;
+
+/// Search the signed list by dialect without fetching a script or its index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Summary {
+    pub index: String,
+    pub latest: Option<Version>,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dialect: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Index {
@@ -195,9 +205,11 @@ pub fn summaries(folder: &Folder) -> Result<Listed> {
     for name in names(folder)? {
         let index = index(folder, &name)?.context("no index")?;
         let best = index.best();
-        let about = best.or(index.versions.last()).map_or(String::new(), |r| r.description.clone());
+        let shown = best.or(index.versions.last()).context("no script versions")?;
         let hash = util::sha256(&util::read(&folder.0.join(index_path(&name)))?);
-        listed.insert(name, Summary { index: hash, latest: best.map(|r| r.version.clone()), description: about });
+        let summary =
+            Summary { index: hash, latest: best.map(|r| r.version.clone()), description: shown.description.clone(), dialect: shown.dialect.clone() };
+        listed.insert(name, summary);
     }
     Ok(listed)
 }
@@ -268,6 +280,25 @@ fn fetch_index(client: &mut Client, name: &str) -> Result<Index> {
     }
     client.keep_index(&path, &bytes)?;
     Ok(index)
+}
+
+/// Read only the signed index. Retrieving source is a separate request.
+pub fn info(client: &mut Client, name: &str, json: bool) -> Result<()> {
+    check_name(name)?;
+    let index = fetch_index(client, name)?;
+    if json {
+        return say("info-script-1", serde_json::to_value(index)?);
+    }
+    println!("script:{name}");
+    for release in index.versions.iter().rev() {
+        let state = release.yanked.as_ref().map_or(String::new(), |why| format!("  yanked: {why}"));
+        println!("  {}  {}  {}  {} bytes{state}", release.version, release.dialect, release.license, release.bytes);
+        println!("  {}\n  sha256 {}", release.description, release.sha256);
+    }
+    if let Some(top) = index.best() {
+        println!("\nrat script {name}@{} --dialect {}", top.version, top.dialect);
+    }
+    Ok(())
 }
 
 /// What `rat script` was asked for.

@@ -57,6 +57,38 @@ A Rattle package is called a *scute*. [DESIGN.md](DESIGN.md) says why rat works 
 
 `rat prove` means that Rattle accepts every theorem of these packages. For a verified executable, use Bazel.
 
+## Scripts in the den
+
+A script is a single source file with its own name, version and dialect.
+The first dialect, `rats`, is the subset of Rust used with Rattle.
+Look up a script and read its source like this:
+
+```sh
+rat search --dialect rats
+rat info script:lean_checks
+rat script lean_checks@0.1.0 --dialect rats
+rat script lean_checks@0.1.0 --json
+```
+
+`rat script` writes the exact bytes to stdout. Use `-o FILE` to create a new
+file. Neither form executes the script. The signed index covers the dialect
+label and the source digest. The label by itself makes no proof claim.
+An unknown dialect fails the request.
+
+The keeper can add a self-contained UTF-8 `.rs` file of up to 1 MiB.
+The file must work without a Cargo dependency header.
+
+```sh
+rat den script den proof_set.rs --name proof_set --version 0.1.0 \
+  --dialect rats --license Apache-2.0 --about "Match requested and proved names"
+rat den sign den --key KEY
+rat den check den
+```
+
+Use `rat den yank den script:proof_set 0.1.0 "reason"` to retire a release.
+The name alone selects a live version. An exact version still identifies
+the original bytes, with a warning if it was yanked.
+
 ## Tests
 
 `rat test` compiles a package with its `#[test]` functions and runs each in a process of its own, in the container, as a user who
