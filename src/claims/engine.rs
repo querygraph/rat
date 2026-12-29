@@ -100,6 +100,15 @@ struct Model {
 /// By the name that each file has in the evidence.
 type Files = BTreeMap<String, PathBuf>;
 
+/// What one run of an engine gave, compared with the snapshot.
+struct Ran {
+    answer: Answered,
+    code: i32,
+    out: PathBuf,
+    inputs: BTreeMap<String, Input>,
+    files: Files,
+}
+
 pub struct Engines {
     tools: BTreeMap<String, Tool>,
     found: BTreeMap<String, Engine>,
@@ -272,7 +281,7 @@ impl Engines {
         snapshot: &Snapshot,
         turn: &Turn,
         saved: Option<&Path>,
-    ) -> Result<(Answered, i32, PathBuf, BTreeMap<String, Input>, Files)> {
+    ) -> Result<Ran> {
         let engine = self.engine(&unit.engine)?;
         let name = claim.map_or(&unit.name, |c| &c.name);
         let folder = format!("{}/{name}", unit.engine);
@@ -325,7 +334,7 @@ impl Engines {
             ensure!(before == known, "{} moved its toolchain during the run", engine.name);
         }
         let files = snapshot::files(&out)?.into_iter().map(|(name, path)| (format!("{folder}/{name}"), path)).collect();
-        Ok((answer, code, out, inputs, files))
+        Ok(Ran { answer, code, out, inputs, files })
     }
 
     fn setup(&self, engine: &Engine) -> String {
@@ -347,7 +356,7 @@ impl Engines {
         if let Some(model) = self.models.get(&unit.name) {
             return Ok(model.clone());
         }
-        let (answer, code, out, inputs, files) = self.ask(project, unit, None, None, snapshot, turn, None)?;
+        let Ran { answer, code, out, inputs, files } = self.ask(project, unit, None, None, snapshot, turn, None)?;
         let engine = self.engine(&unit.engine)?;
         let made = answer
             .model
@@ -375,7 +384,7 @@ impl Engines {
     pub fn answer(&mut self, project: &Project, claim: &Claim, snapshot: &Snapshot, turn: &Turn, saved: Option<&Path>) -> Result<(Part, Files)> {
         let unit = project.unit(&claim.units[0]);
         let model = claim.units.get(1).map(|name| self.model(project, project.unit(name), snapshot, turn)).transpose()?;
-        let (mut answer, code, _, mut inputs, mut files) = self.ask(project, unit, Some(claim), model.as_ref(), snapshot, turn, saved)?;
+        let Ran { mut answer, code, mut inputs, mut files, .. } = self.ask(project, unit, Some(claim), model.as_ref(), snapshot, turn, saved)?;
         let engine = self.engine(&unit.engine)?;
         let mut tools = Engines::tools(&engine, &answer)?;
         ensure!(answer.model.is_none() && answer.claims.len() == 1, "{} didn't answer exactly the claim", engine.name);

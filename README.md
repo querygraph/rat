@@ -204,6 +204,10 @@ cargo rattle update --index https://den.rattle.fast/rattle-index/     # adds wha
 are let in. List only what it accepts. It checks each archive against the hash in the index, but no den's signature, and it
 knows nothing of grants.
 
+### Projects in several languages
+
+`rat claims check PROJECT --out DIR` answers the claims that a `rox.toml` lists about functions in Rust, Blood, C++ and OxCaml, and keeps the evidence. After a change it asks again only about what the change touches. `rat claims replay` makes the evidence again and compares. [How to set it up](tests/claims/ENGINES.md).
+
 ### Blood
 
 A den can keep packages for [Blood](https://blood.fast/) beside those for Rattle, under the same signature. `den blood` takes in a
