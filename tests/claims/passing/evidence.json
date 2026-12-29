@@ -245,6 +245,7 @@
         "line": 4
       },
       "verdict": "proved",
+      "returns": "boxproof.checked_safe_pair",
       "inputs": [
         "bridge/Proof.antt",
         "bridge/Spec.antt",

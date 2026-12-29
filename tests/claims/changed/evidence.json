@@ -252,7 +252,7 @@
         },
         "results": {
           "pair": "4294967296",
-          "under": "2147483648"
+          "specification": "2147483648"
         },
         "checked_by": [
           "antt-new",
