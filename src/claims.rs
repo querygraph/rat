@@ -177,27 +177,30 @@ struct Answers {
 impl Job<'_> {
     fn answers(&mut self, chosen: &[Claim], saved: Option<&Saved>) -> Result<Answers> {
         let mut all = Answers::default();
+        let replay = self.asked.operation == Operation::Replay;
+        // What is stale already is said at once, before any engine starts. Then nothing is known about the other claims.
+        if let Some(saved) = saved.filter(|_| replay) {
+            let found: Vec<_> = saved.parts.iter().map(|part| (&part.row.name, saved.stale(part, &self.snapshot))).collect();
+            if found.iter().any(|(_, stale)| !stale.is_empty()) {
+                for (name, stale) in found {
+                    all.steps.push(Step { name: name.clone(), run: if stale.is_empty() { "not_run" } else { "stale" } });
+                    all.problems.add(name, stale);
+                }
+                return Ok(all);
+            }
+        }
         for claim in chosen {
-            let replay = self.asked.operation == Operation::Replay;
             let old = saved.and_then(|s| Some((s, s.part(&claim.name)?)));
             let mut run = if replay { "replayed" } else { "fresh" };
-            if let Some((saved, part)) = old.filter(|_| self.asked.operation != Operation::Prove) {
-                let stale = saved.stale(part, &self.snapshot);
-                if replay && !stale.is_empty() {
-                    all.problems.add(&claim.name, stale);
-                    all.steps.push(Step { name: claim.name.clone(), run: "stale" });
-                    continue;
-                }
-                if !replay
-                    && stale.is_empty()
-                    && rule::accept(&self.project, claim, part.row.clone()).is_ok()
-                    && self.engines.same(&self.project, claim, part, &self.out)
-                {
-                    all.files.extend(part.artifacts.keys().map(|path| (path.clone(), saved.dir.join(path))));
-                    all.parts.push(part.clone());
-                    all.steps.push(Step { name: claim.name.clone(), run: "reused" });
-                    continue;
-                }
+            if let Some((saved, part)) = old.filter(|_| self.asked.operation == Operation::Check)
+                && saved.stale(part, &self.snapshot).is_empty()
+                && rule::accept(&self.project, claim, part.row.clone()).is_ok()
+                && self.engines.same(&self.project, claim, part, &self.out)
+            {
+                all.files.extend(part.artifacts.keys().map(|path| (path.clone(), saved.dir.join(path))));
+                all.parts.push(part.clone());
+                all.steps.push(Step { name: claim.name.clone(), run: "reused" });
+                continue;
             }
             let from = replay.then_some(self.out.as_path());
             let (part, files) = self
@@ -312,7 +315,7 @@ fn tell(report: &Report, parts: &[Part]) {
         // A verdict that doesn't hold any more isn't repeated.
         let part = parts.iter().find(|p| p.row.name == step.name).filter(|_| step.run != "stale");
         let Some(row) = part.map(|p| &p.row) else {
-            println!("stale  {}", step.name);
+            println!("{}  {}", step.run.replace('_', " "), step.name);
             continue;
         };
         let line = row.source.line.map(|n| format!(":{n}")).unwrap_or_default();

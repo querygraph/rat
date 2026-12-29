@@ -230,8 +230,10 @@ fn an_edit_in_one_language_makes_only_the_shared_claim_stale() {
     assert_eq!(files(&p.at("proofs")), saved);
 
     p.over("bridge/under.cpp", &under(31));
+    let before = p.runs();
     let stale = p.go("replay", true, 2);
-    assert_eq!(runs(&stale), ["replayed", "replayed", "replayed", "stale"]);
+    assert_eq!(p.runs(), before, "no engine starts for evidence that is stale already");
+    assert_eq!(runs(&stale), ["not_run", "not_run", "not_run", "stale"]);
     assert_eq!(stale["problems"], json!([{"what": "stale", "path": "bridge/under.cpp", "claims": ["pair_is_under"]}]));
     assert_eq!(files(&p.at("proofs")), saved);
 

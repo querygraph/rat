@@ -15,15 +15,15 @@
   "claims": [
     {
       "name": "pair_checks",
-      "run": "replayed"
+      "run": "not_run"
     },
     {
       "name": "pair_safe",
-      "run": "replayed"
+      "run": "not_run"
     },
     {
       "name": "pair_post",
-      "run": "replayed"
+      "run": "not_run"
     },
     {
       "name": "pair_is_under",

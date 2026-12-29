@@ -4,6 +4,8 @@
     rat claims prove  PROJECT --out DIR ...
     rat claims replay PROJECT --out DIR ...
 
+A replay first looks at the saved files. If one is stale, missing or damaged, it says so at once, runs nothing and calls the other claims `not_run`.
+
 `check` keeps an answer if its files and tools are the same as before. `prove` answers everything anew. `replay` makes the saved evidence again and compares: it writes nothing. The exit status is 0 if all is proved, 1 if something was answered and isn't proved, 2 if an answer is missing or the evidence doesn't hold.
 
 `DIR` has to lie outside the project. rat replaces it as a whole, and only if everything in it is rat's.
