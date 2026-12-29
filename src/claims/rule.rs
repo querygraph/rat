@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const MANIFEST: &str = "rox.toml";
 const KERNELS: [&str; 2] = ["antt-new", "antt-proved"];
+/// The postcondition for the runs that end normally. It says nothing about whether there are any others.
+const IF_RETURNS: &str = "postcondition-if-returns";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,7 +72,7 @@ impl Project {
             }
             let equality = claim.kind == "equality";
             let known = match claim.owner.as_str() {
-                "box" => matches!(claim.kind.as_str(), "checks" | "safety" | "postcondition" | "equality"),
+                "box" => matches!(claim.kind.as_str(), "checks" | "safety" | "postcondition" | IF_RETURNS | "equality"),
                 "vox" | "rox" => matches!(claim.kind.as_str(), "contract" | "safety" | "property"),
                 _ => false,
             };
@@ -128,6 +130,9 @@ pub struct Witness {
     pub results: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traps: Option<bool>,
+    /// The result that breaks a postcondition. The engine computes it. The kernels confirm that the function returns there and that the clause fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned: Option<BTreeMap<String, String>>,
     pub checked_by: Vec<String>,
 }
 
@@ -191,6 +196,9 @@ pub fn accept(project: &Project, claim: &Claim, mut row: Row) -> Result<Row> {
     ensure!(!row.statement.trim().is_empty(), "it doesn't say what it is about");
     ensure!(row.verdict == Unknown || row.source.line.is_some_and(|line| line > 0), "it doesn't say where the function is");
     row.owner.clone_from(&claim.owner);
+    let conditional = claim.kind == IF_RETURNS;
+    let says = row.statement.contains("if the function returns normally");
+    ensure!(!conditional || row.verdict == Unknown || says, "it doesn't say that it holds only if the function returns");
     let equality = claim.kind == "equality";
 
     if claim.kind == "checks" {
@@ -229,6 +237,8 @@ pub fn accept(project: &Project, claim: &Claim, mut row: Row) -> Result<Row> {
     }
     ensure!(row.witness.is_some() == (row.verdict == Refuted), "a refutation has an input that shows it, and no other answer has");
     if let Some(witness) = &row.witness {
+        let returned = witness.returned.as_ref().map(|all| !all.is_empty() && !all.iter().any(|(name, value)| name.is_empty() || value.is_empty()));
+        ensure!(returned == conditional.then_some(true), "its counterexample has to show a returned result exactly if the claim is about one");
         ensure!(!witness.inputs.iter().any(|(name, value)| name.is_empty() || value.is_empty()), "a value of its counterexample is missing");
         if equality {
             let left = claim.units[0].as_str();
@@ -489,7 +499,7 @@ mod tests {
             ("bridge/Proof.antt", "../secret"),
             ("bridge/Spec.antt", "/tmp/rule"),
             ("words/words.blood", "words//words.blood"),
-            ("postcondition", "postcondition-if-returns"),
+            ("postcondition", "terminates"),
             ("symbol = \"words.pair\"", "symbol = \"words.pair\"\nmore = 1"),
         ] {
             assert!(Project::read(&PROJECT.replacen(old, new, 1)).is_err(), "{old} -> {new}");
@@ -574,6 +584,46 @@ mod tests {
         for (number, change) in refuted.into_iter().enumerate() {
             assert!(judged(CHANGED, 3, change).is_err(), "change {number} of a refutation");
         }
+    }
+
+    #[test]
+    fn a_result_that_is_returned_can_break_only_a_claim_about_one() {
+        let project = Project::read(&PROJECT.replace("\"postcondition\"", "\"postcondition-if-returns\"")).unwrap();
+        let ask = |change: fn(&mut Row)| {
+            let mut row = record(PASSING).claims.remove(2);
+            row.kind = IF_RETURNS.into();
+            row.statement = "words.pair: if the function returns normally, the result satisfies ensures { r => r != 10 }".into();
+            change(&mut row);
+            accept(&project, &project.claim[2], row)
+        };
+        fn refute(row: &mut Row) {
+            let one = |name: &str, value: &str| BTreeMap::from([(name.to_string(), value.to_string())]);
+            row.verdict = Verdict::Refuted;
+            let checked_by = row.checkers.clone();
+            row.witness = Some(Witness { inputs: one("n", "9"), results: None, traps: None, returned: Some(one("result", "10")), checked_by });
+        }
+        assert_eq!(ask(|_| ()).unwrap().verdict, Verdict::Proved);
+        assert_eq!(ask(refute).unwrap().verdict, Verdict::Refuted);
+        let wrong: [fn(&mut Row); 5] = [
+            |r| r.statement = "words.pair: the result satisfies ensures { r => r != 10 }".into(),
+            |r| r.kind = "postcondition".into(),
+            |r| {
+                refute(r);
+                r.witness.as_mut().unwrap().returned = None;
+            },
+            |r| {
+                refute(r);
+                r.witness.as_mut().unwrap().returned = Some(BTreeMap::new());
+            },
+            |r| {
+                refute(r);
+                r.witness.as_mut().unwrap().traps = Some(true);
+            },
+        ];
+        for (number, change) in wrong.into_iter().enumerate() {
+            assert!(ask(change).is_err(), "change {number}");
+        }
+        assert!(judged(PASSING, 2, refute).is_err(), "the plain postcondition has no such result");
     }
 
     #[test]

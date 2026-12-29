@@ -36,3 +36,4 @@ An engine gets only `PATH`, `HOME`, `TMPDIR`, `USER` and `LANG` of your environm
 - Digests with `measured_by` come from the engine. rat can't check them, for these tools may run in a container. `check` trusts them as long as the engine's own program, its settings and its `toolchain:` files are the same. `prove` and `replay` run everything.
 - rat doesn't record the system's shared libraries.
 - `.git` and folders with a `CACHEDIR.TAG` aren't copied, so an engine can't read them.
+- `postcondition-if-returns` (Box) says that the result is right if the function returns normally. It doesn't say that the function ends or that it can't trap. Its counterexample shows the result under `returned`. The engine computed that value; the kernels confirm that the function returns there and that the clause fails.
