@@ -245,6 +245,7 @@
         "line": 4
       },
       "verdict": "proved",
+      "theorem": "boxproof.checked_exact_pair",
       "returns": "boxproof.checked_safe_pair",
       "inputs": [
         "bridge/Proof.antt",
