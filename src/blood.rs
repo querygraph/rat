@@ -234,6 +234,16 @@ fn plain_signature(signature: &str) -> String {
     plain + rest
 }
 
+/// A signature without the package in front of the item. Blood writes `pub fn demo.a()` since 0.0.26, and `pub fn a()` before.
+fn without_package(signature: &str, package: &str) -> String {
+    let path = signature.find(|c: char| !(c.is_alphanumeric() || "_. ".contains(c))).unwrap_or(signature.len());
+    let start = signature[..path].trim_end().rfind(' ').map_or(0, |at| at + 1);
+    match signature[start..path].strip_prefix(package).and_then(|rest| rest.strip_prefix('.')) {
+        Some(rest) => format!("{}{rest}{}", &signature[..start], &signature[path..]),
+        None => signature.to_string(),
+    }
+}
+
 /// Where the first block in braces ends. Braces in a string don't count.
 fn end_of_braces(text: &str) -> Option<usize> {
     let (mut deep, mut string, mut escaped) = (0usize, false, false);
@@ -316,8 +326,9 @@ impl shelf::Report for Report {
         if self.author_url != last.author_url {
             bail!("{} comes from {}, and this release doesn't", self.name, last.author_url);
         }
-        let now: BTreeSet<String> = self.api.iter().map(|a| plain_signature(a)).collect();
-        if let Some(gone) = last.api.iter().find(|a| !now.contains(&plain_signature(a))).filter(|_| !breaking(&last.version, &self.version)) {
+        let plain = |a: &String| without_package(&plain_signature(a), &self.name);
+        let now: BTreeSet<String> = self.api.iter().map(plain).collect();
+        if let Some(gone) = last.api.iter().find(|a| !now.contains(&plain(a))).filter(|_| !breaking(&last.version, &self.version)) {
             bail!("{} {} changes or removes `{gone}`, so its number has to say that it breaks something", self.name, self.version);
         }
         Ok(())
@@ -944,6 +955,20 @@ mod tests {
             assert!(said.contains(why), "{at} {value}: {said}");
         }
         assert!(report(|r| r["tests"]["vm"] = serde_json::json!({"stopped_after_seconds": 60})).is_ok());
+    }
+
+    #[test]
+    fn the_package_in_front_of_a_name_is_no_change() {
+        let with = |version: &str, api: &[&str]| {
+            report(|r| (r["version"], r["tag"], r["api"]) = (version.into(), format!("v{version}").into(), api.into())).unwrap()
+        };
+        let was = with("0.1.0", &["pub const SIZE: u32", "pub fn Seat.take(mut s: Seat) -> bool"]);
+        let now = ["pub const ferry.SIZE: u32", "pub fn ferry.Seat.take(mut s: Seat) -> bool ensures { b => b }", "pub fn ferry.new()"];
+        assert!(with("0.1.1", &now).follows(&was).is_ok());
+        // Something that is really gone or different is still found, and so is another package's name.
+        assert!(with("0.1.1", &now[1..]).follows(&was).is_err());
+        assert!(with("0.1.1", &["pub const ferry.SIZE: u64", now[1]]).follows(&was).is_err());
+        assert!(with("0.1.1", &["pub const boat.SIZE: u32", now[1]]).follows(&was).is_err());
     }
 
     #[test]
