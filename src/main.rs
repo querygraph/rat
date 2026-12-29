@@ -3,6 +3,7 @@ mod backlog;
 mod bazel;
 mod blood;
 mod cargo;
+mod claims;
 mod den;
 mod iface;
 mod manifest;
@@ -180,6 +181,24 @@ enum Cmd {
         copies: bool,
         /// Say it for programs
         #[arg(long, conflicts_with = "remove")]
+        json: bool,
+    },
+    /// Have the claims of a project in several languages checked, as its rox.toml lists them, and keep the evidence
+    Claims {
+        operation: claims::Operation,
+        /// The folder with rox.toml
+        project: PathBuf,
+        /// Only this claim, by its name in rox.toml
+        #[arg(long = "claim", value_name = "NAME")]
+        claims: Vec<String>,
+        /// Read the files of this folder over those of the project, for text that isn't saved yet
+        #[arg(long, value_name = "DIR")]
+        overlay: Option<PathBuf>,
+        /// Where the evidence goes, or for a replay where it is. It has to lie outside the project
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+        /// Say it for programs
+        #[arg(long)]
         json: bool,
     },
     /// Print a script from the den, to the byte. rat never runs it
@@ -620,6 +639,10 @@ fn go(cli: Cli) -> Result<()> {
             bazel::write(&project, &lock, rattle.as_deref(), check)
         }
         Cmd::Opam { check, remove, copies, json } => switch::run(some_client(offline, &only)?, &switch::Asked { check, remove, copies, json }),
+        Cmd::Claims { operation, project, claims, overlay, out, json } => {
+            let asked = claims::Asked { operation, project: &project, claims: &claims, overlay: overlay.as_deref(), out: &out, json };
+            std::process::exit(claims::run(&asked).into())
+        }
         Cmd::Script { name, dialect, output, json } => {
             let asked = script::Asked { name: &name, dialect: dialect.as_deref(), output: output.as_deref(), json };
             script::hand_over(any_client(offline, &only)?, &asked)
