@@ -2884,7 +2884,7 @@ fn a_script_comes_as_it_went_in() {
     assert!(details.get("source").is_none());
     w.ok(".", &["den", "site", "den"]);
     let home = std::fs::read_to_string(w.at("den/index.html")).unwrap();
-    assert!(home.contains("rat script order_check@0.1.0 --dialect rats"));
+    assert!(home.contains("<!--email_off--><code>rat script order_check@0.1.0 --dialect rats</code><!--/email_off-->"));
     assert!(!home.contains("std::fs::write"));
 
     // Exactly the bytes, nothing else on stdout, and nobody ran it.

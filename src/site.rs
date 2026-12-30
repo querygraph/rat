@@ -140,7 +140,10 @@ fn scripts(folder: &Folder) -> Result<String> {
     );
     for (name, entry) in entries {
         let (version, note) = match &entry.latest {
-            Some(v) => (v.to_string(), format!("<code>rat script {}@{v} --dialect {}</code>", e(&name), e(&entry.dialect))),
+            // Cloudflare takes NAME@VERSION for an email address and hides it, unless these comments say not to.
+            Some(v) => {
+                (v.to_string(), format!("<!--email_off--><code>rat script {}@{v} --dialect {}</code><!--/email_off-->", e(&name), e(&entry.dialect)))
+            }
             None => ("yanked".into(), "All versions were yanked".into()),
         };
         let label = format!("{} · {version}", entry.dialect);
