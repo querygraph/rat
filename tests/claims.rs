@@ -374,6 +374,20 @@ fn an_engine_that_fails_or_cheats_gives_no_answer() {
 }
 
 #[test]
+fn an_engine_finds_the_same_docker_and_little_else() {
+    let p = Place::new();
+    let ask = |engines: &str| {
+        p.engines(&format!("EDIT = {:?}\n{engines}", "echo \"$DOCKER_HOST $DOCKER_CONTEXT $MY_SECRET.\" > \"$KIT/../seen\""));
+        let mut command = p.command(&["check", "project", "--out", "proofs"]);
+        command.env("DOCKER_HOST", "unix:///tmp/a.sock").env("DOCKER_CONTEXT", "mine").env("MY_SECRET", "hidden");
+        assert_eq!(command.output().unwrap().status.code(), Some(0));
+        std::fs::read_to_string(p.at("seen")).unwrap()
+    };
+    assert_eq!(ask(""), "unix:///tmp/a.sock mine .\n");
+    assert_eq!(ask("DOCKER_HOST = \"unix:///tmp/b.sock\""), "unix:///tmp/b.sock mine .\n");
+}
+
+#[test]
 fn another_tool_answers_anew() {
     let p = Place::new();
     p.go("check", false, 0);

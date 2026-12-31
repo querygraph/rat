@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 const TOOLCHAIN: &str = "toolchain:";
 /// What an engine gets of the user's environment. All else it needs stands in the configuration, where it can be seen.
-const PASSED: [&str; 5] = ["PATH", "HOME", "TMPDIR", "USER", "LANG"];
+/// The two of Docker only say which Docker to ask. Without them an engine doesn't find one that the user's own shell does.
+const PASSED: [&str; 7] = ["PATH", "HOME", "TMPDIR", "USER", "LANG", "DOCKER_HOST", "DOCKER_CONTEXT"];
 
 /// A newer request for the same project ended this one.
 #[derive(Debug)]

@@ -27,7 +27,7 @@ rat runs `box`, `lox`, `vox` and `rox` from the `PATH`, or as `~/.config/rat/eng
     [box.env]
     BOX_BLOOD = "/path/to/box-blood"
 
-An engine gets only `PATH`, `HOME`, `TMPDIR`, `USER` and `LANG` of your environment. Everything else it needs has to stand under `env`. A `target` in `rox.toml` goes before the one here. For Rust it is always `x86_64-linux` unless `rox.toml` says otherwise.
+An engine gets only `PATH`, `HOME`, `TMPDIR`, `USER`, `LANG`, `DOCKER_HOST` and `DOCKER_CONTEXT` of your environment. An `env` in the file goes before them. Everything else it needs has to stand under `env`. A `target` in `rox.toml` goes before the one here. For Rust it is always `x86_64-linux` unless `rox.toml` says otherwise.
 
 ## What the evidence holds
 
