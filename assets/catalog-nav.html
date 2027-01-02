@@ -1,22 +1,42 @@
+<style>
+.den-list[data-den-list]{--ink:#fff0d1;--paper:#0b2130;--muted:#c0d0d8;--line:#37505d;--lime:#8a3a12;--green:#66cebf;--open:#fac475;--bad:#ff9d8a;--soft:#1b3a49;--edge:#4d6875;--field:#0f2b3c}
+.plain-catalog{display:none;overflow-wrap:anywhere}
+@media print{
+  .den-list[data-den-list]{--ink:#000;--paper:#fff;--muted:#000;--green:#000;--open:#000;--bad:#000;--soft:#fff;--field:#fff;display:none}
+  .plain-catalog{display:block}
+}
+</style>
 <script type="module">
 import {load, mount} from 'https://den.typesafe.io/v1/list.js';
-const root = document.querySelector('[data-den-list]');
-const links = new Map([['#scutes','scute'], ['#roxies','roxie'], ['#rox','crate'], ['#scripts','script'], ['#soundness','moxie']]);
+const plain = document.querySelector('[data-den-list]');
+const links = new Map([['scutes','scute'], ['roxies','roxie'], ['rox','crate'], ['scripts','script'], ['soundness','moxie']]);
+const groups = new Map([['proved','proved'], ['unproved','part'], ['nothing','nothing'], ['macros','macro']]);
 load().then(all => {
-  mount(root, all);
+  // Keep the complete sections for printing and for links from other pages.
+  const root = plain.cloneNode(false);
+  const states = [...all.states];
+  for (const [id, name] of [['nothing','nothing to prove'], ['macro','procedural macros']]) {
+    if (!states.some(s => s.id === id)) states.push({id, name});
+  }
+  mount(root, {...all, states});
   const kinds = root.dataset.kinds.split(' ');
   const order = all.kinds.filter(k => kinds.includes(k.id));
   function follow() {
-    const kind = links.get(location.hash);
-    if (!kind) return;
+    const id = location.hash.slice(1);
+    if (!id || !plain.contains(document.getElementById(id))) return;
+    const group = groups.get(id.replace(/^roxies-/, ''));
+    const kind = group ? (id.startsWith('roxies-') ? 'roxie' : 'crate') : links.get(id);
     const at = order.findIndex(k => k.id === kind);
     if (at < 0) return;
     root.querySelector('input').value = '';
     const state = root.querySelector('select');
-    if (state) state.value = '';
+    if (state) state.value = group || '';
     root.querySelectorAll('.kinds button')[at + 1]?.click();
     root.scrollIntoView();
   }
+  plain.before(root);
+  plain.removeAttribute('data-den-list');
+  plain.classList.add('plain-catalog');
   window.addEventListener('hashchange', follow);
   follow();
 }).catch(error => console.warn('The plain list stays.', error));
