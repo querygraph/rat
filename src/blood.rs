@@ -899,6 +899,7 @@ pub fn pages(folder: &Folder, proofs: &Proofs) -> Result<usize> {
     if many == 0 {
         return Ok(0);
     }
+    let catalog = folder.serves_home_catalog()?;
     let body = format!(
         r#"<h1>The Blood den</h1>
 <p class="lead">Packages for Blood. We call one that this den has checked a <strong>drop</strong>. The den builds and tests every release itself, and says what Blood proved, what is checked while your program runs, and what was only tested. A release here can’t change.</p>
@@ -907,10 +908,12 @@ pub fn pages(folder: &Folder, proofs: &Proofs) -> Result<usize> {
 {languages}<p>Today {proved} of {all} are proved in advance, in {packages}{skipped}.</p></section>
 <section id="packages"><h2>{mark}Drops</h2>
 <p>You install them with the ordinary <code>blood</code> command, and each page has the line to paste. That a package is a drop doesn’t say that all of it is proved. Its page says what isn’t.</p>
-<ul class="list">
-{list}</ul></section>
+{start}<ul class="list">
+{list}</ul>{end}</section>
 <section id="rattle"><h2>{rattle}Rattle packages</h2>
 <p>This den keeps another language too. <a href="https://den.rattle.fast/">Show the Rattle packages and Rust crates</a>. One signed list covers both, and a change in either has to pass the checks of the whole den.</p></section>"#,
+        start = if catalog { "<div data-den-list data-kinds=\"drop\">\n" } else { "" },
+        end = if catalog { "\n</div>" } else { "" },
         motto = proving::MOTTO,
         languages = proving::languages(true),
         all = count(total, "safety check"),
@@ -919,7 +922,8 @@ pub fn pages(folder: &Folder, proofs: &Proofs) -> Result<usize> {
         mark = site::mark("blood", 44),
         rattle = site::mark("rattle", 44),
     );
-    let html = site::page(View::BLOOD, "den.blood.fast", "Packages for Blood, with what was proved and what was checked", &body);
+    let head = if catalog { site::BLOOD_HEAD } else { "" };
+    let html = site::page_with_head(View::BLOOD, "den.blood.fast", "Packages for Blood, with what was proved and what was checked", &body, head);
     util::write(&folder.0.join("blood/index.html"), html.as_bytes())?;
     Ok(many + 1)
 }

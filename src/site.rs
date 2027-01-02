@@ -91,6 +91,14 @@ impl View {
 }
 
 pub fn page(view: View, title: &str, about: &str, body: &str) -> String {
+    page_with_head(view, title, about, body, "")
+}
+
+pub(crate) const BLOOD_HEAD: &str =
+    concat!(include_str!("../assets/catalog.html"), "<script type=\"module\" src=\"https://den.typesafe.io/v1/list.js\"></script>\n");
+const CATALOG_HEAD: &str = concat!(include_str!("../assets/catalog.html"), include_str!("../assets/catalog-nav.html"));
+
+pub(crate) fn page_with_head(view: View, title: &str, about: &str, body: &str, head: &str) -> String {
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -101,7 +109,7 @@ pub fn page(view: View, title: &str, about: &str, body: &str) -> String {
 <meta name="description" content="{about}">
 <link rel="icon" href="/assets/rat.svg">
 <link rel="stylesheet" href="/assets/den.css">{style}
-</head>
+{head}</head>
 <body>
 <header>{header}</header>
 <main>
@@ -553,23 +561,29 @@ pub fn write(folder: &Folder) -> Result<usize> {
     let section = |of: &str, shelves: &[(usize, String); 4]| {
         if shelves.iter().all(|(many, _)| *many == 0) { format!("<ul class=\"list\">\n{empty}</ul>") } else { groups(of, shelves, &more) }
     };
+    let catalog = folder.serves_home_catalog()?;
     let intro = if view.soundness {
         "Packages for Rattle, Rust crates checked by Rox and moxies from Soundness."
     } else {
         "Packages for Rattle, and Rust crates that Rattle proved or Rox checked, some of them changed for that."
     };
+    let (early_modules, start, end) = if catalog {
+        ("", "<div data-den-list data-by-hand data-kinds=\"scute crate roxie moxie script\">", format!("{modules}</div>"))
+    } else {
+        (modules.as_str(), "", String::new())
+    };
     let body = format!(
         r#"<h1>The den</h1>
 <p class="lead">{intro} A release here can’t change, and its number has to fit what its contracts say.</p>
 <pre>cargo install --git https://github.com/querygraph/rat
-rat new hello --bin && cd hello && rat run</pre>{modules}
+rat new hello --bin && cd hello && rat run</pre>{early_modules}
 {}{}<section id="publish"><h2>Publish</h2>
 <p>Log in at <a href="https://publish.rattle.fast/">publish.rattle.fast</a> with GitHub or Google and make a token. Then, in your package:</p>
 <pre>rat login
 rat publish</pre>
 <p><a class="guide" href="https://github.com/querygraph/rat/blob/main/guide/5-publishing.md#the-public-den">How to publish, step by step</a> · <a href="https://firstpair.org/books/rat/">The whole Rat Guide</a> · <a href="https://github.com/querygraph/den#rules">The rules</a></p>
 <p>rat proves it and sends it, and the den proves it again. A keeper reads an author’s first package, which can take some days. What you publish after that goes in by itself if it passes every check, unless it <a href="https://github.com/querygraph/den#what-a-keeper-reads">needs a keeper too</a>. <a href="https://github.com/querygraph/den">A pull request</a> works as well.</p></section>
-<section id="scutes"><h2>{}Scutes</h2>
+{start}<section id="scutes"><h2>{}Scutes</h2>
 <p>A scute is a Rattle package, named for the plates of a snake’s armor.</p>
 <ul class="list">
 {}</ul></section>{}
@@ -578,7 +592,7 @@ rat publish</pre>
 {}</section>
 <section id="rox"><h2>{}Rust crates</h2>
 <p>These are as their authors published them, byte for byte. rat proved them or Rox checked them. The changed ones are the <a href="/#roxies">roxies</a>.</p>
-{}</section>{}{}"#,
+{}</section>{end}{}{}"#,
         people::strip(folder, &indexes, &by_name)?,
         proving::section(&indexes, &proofs, &grown, view.both),
         mark("scutes", 44),
@@ -605,7 +619,9 @@ rat publish</pre>
             String::new()
         },
     );
-    util::write(&folder.0.join("index.html"), page(view, "den.rattle.fast", "The package registry for Rattle", &body).as_bytes())?;
+    let head = if catalog { CATALOG_HEAD } else { "" };
+    let html = page_with_head(view, "den.rattle.fast", "The package registry for Rattle", &body, head);
+    util::write(&folder.0.join("index.html"), html.as_bytes())?;
     let assets: [(&str, &[u8]); 19] = [
         ("den.css", include_bytes!("../assets/den.css")),
         ("den-blood.css", include_bytes!("../assets/den-blood.css")),

@@ -718,6 +718,17 @@ impl Folder {
         util::read(&self.0.join(archive_path(name, &release.version)))
     }
 
+    /// Only the public den's front pages should load the public catalog.
+    pub(crate) fn serves_home_catalog(&self) -> Result<bool> {
+        let path = self.0.join(SIGNED);
+        if HOME_KEY.trim().is_empty() || !path.try_exists()? || !self.root()?.is_some_and(|root| root.units.is_some()) {
+            return Ok(false);
+        }
+        let signed = util::read(&path)?;
+        let (signature, bytes) = halves(&signed)?;
+        Ok(parse_key(HOME_KEY.trim())?.verify_strict(bytes, &signature).is_ok() && bytes == util::read(&self.0.join("den.json"))?)
+    }
+
     pub fn root(&self) -> Result<Option<Root>> {
         let path = self.0.join("den.json");
         if !path.exists() {

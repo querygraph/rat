@@ -3117,6 +3117,7 @@ fn units_check_waits_for_the_signature_on_pending_additions() {
     w.ok(".", &site);
     w.sign();
     let old = std::fs::read(&path).unwrap();
+    assert!(!std::fs::read_to_string(w.at("den/index.html")).unwrap().contains("den.typesafe.io"));
     copy(&w.at("den"), &w.at("before"));
     assert!(!w.ok(".", &check).contains("Unsigned changes"));
 

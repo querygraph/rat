@@ -1,0 +1,23 @@
+<script type="module">
+import {load, mount} from 'https://den.typesafe.io/v1/list.js';
+const root = document.querySelector('[data-den-list]');
+const links = new Map([['#scutes','scute'], ['#roxies','roxie'], ['#rox','crate'], ['#scripts','script'], ['#soundness','moxie']]);
+load().then(all => {
+  mount(root, all);
+  const kinds = root.dataset.kinds.split(' ');
+  const order = all.kinds.filter(k => kinds.includes(k.id));
+  function follow() {
+    const kind = links.get(location.hash);
+    if (!kind) return;
+    const at = order.findIndex(k => k.id === kind);
+    if (at < 0) return;
+    root.querySelector('input').value = '';
+    const state = root.querySelector('select');
+    if (state) state.value = '';
+    root.querySelectorAll('.kinds button')[at + 1]?.click();
+    root.scrollIntoView();
+  }
+  window.addEventListener('hashchange', follow);
+  follow();
+}).catch(error => console.warn('The plain list stays.', error));
+</script>
