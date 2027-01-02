@@ -24,6 +24,7 @@ mod said;
 mod script;
 mod shelf;
 mod site;
+mod soundness;
 mod switch;
 mod util;
 mod vox;
@@ -39,6 +40,7 @@ use said::{found, say};
 use semver::{Version, VersionReq};
 use serde_json::json;
 use shelf::Language as _;
+use soundness::Soundness;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
@@ -258,7 +260,10 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Show a package, a roxified crate as rox:NAME, or a script as script:NAME
+    /// Retrieve Soundness modules and evidence without executing them
+    #[command(subcommand)]
+    Soundness(SoundnessCmd),
+    /// Show a package, rox:NAME, soundness:NAME or script:NAME
     Info {
         name: String,
         /// What Rox found about each function of rox:NAME, or of rox:NAME@VERSION
@@ -327,6 +332,18 @@ enum Cmd {
     Den(DenCmd),
 }
 
+#[derive(Subcommand)]
+enum SoundnessCmd {
+    /// Verify and copy the signed release into a new folder
+    Fetch {
+        name: String,
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
+
 #[derive(clap::Args)]
 struct Add {
     #[arg(required = true)]
@@ -377,7 +394,7 @@ enum DenCmd {
     /// Keep new projects off a release
     Yank {
         den: PathBuf,
-        /// A package, a roxified crate as rox:NAME, a Blood package as blood:NAME, an OCaml package as vox:NAME, or a script as script:NAME
+        /// A package, a roxified crate as rox:NAME, a Blood package as blood:NAME, an OCaml package as vox:NAME, a Soundness module as soundness:NAME, or a script as script:NAME
         name: String,
         version: String,
         why: String,
@@ -436,6 +453,14 @@ enum DenCmd {
         #[arg(long, default_value = den::HOME)]
         url: String,
     },
+    /// Admit a checked Soundness module from a folder with report.json and files/
+    Soundness {
+        den: PathBuf,
+        checked: PathBuf,
+        /// Allow reviewed changes to previous claims
+        #[arg(long, value_delimiter = ',')]
+        approve: Vec<String>,
+    },
     /// Take in a Blood package that was checked in a container: a folder with report.json and source.bundle
     Blood {
         den: PathBuf,
@@ -474,7 +499,7 @@ enum DenCmd {
     },
     /// Say what an `opam` file has in it that a report needs, for the program that writes the report
     OpamFile { file: PathBuf },
-    /// Put down what the same checks of a Blood or an OCaml package find with a newer compiler or prover: folders with a report.json about a release of the den
+    /// Put down what the same checks of a Blood package, OCaml package or Soundness module find with a newer compiler or prover: folders with a report.json about a release of the den
     Recount {
         den: PathBuf,
         #[arg(required = true)]
@@ -646,6 +671,9 @@ fn go(cli: Cli) -> Result<()> {
             let asked = claims::Asked { operation, project: &project, claims: &claims, overlay: overlay.as_deref(), out: &out, json };
             std::process::exit(claims::run(&asked).into())
         }
+        Cmd::Soundness(SoundnessCmd::Fetch { name, version, out }) => {
+            soundness::fetch(&mut any_client(offline, &only)?, &name, version.as_deref(), &out)
+        }
         Cmd::Script { name, dialect, output, json } => {
             let asked = script::Asked { name: &name, dialect: dialect.as_deref(), output: output.as_deref(), json };
             script::hand_over(any_client(offline, &only)?, &asked)
@@ -785,7 +813,9 @@ fn den_command(command: DenCmd) -> Result<()> {
                     } else {
                         format!("{packages}, {crates} and {}", count(root.scripts.len(), "script"))
                     };
-                    println!("Signed list {} with {contents}, by {}", root.serial, den::public(&key));
+                    let extra =
+                        if root.soundness.is_empty() { String::new() } else { format!(", {}", count(root.soundness.len(), "Soundness module")) };
+                    println!("Signed list {} with {contents}{extra}, by {}", root.serial, den::public(&key));
                 }
                 None => println!("Nothing changed since the last signature"),
             }
@@ -919,6 +949,10 @@ fn den_command(command: DenCmd) -> Result<()> {
                 println!("For Cargo only: Rattle can't compile it yet. {why}");
             }
         }
+        DenCmd::Soundness { den, checked, approve } => {
+            let (name, release) = shelf::take::<Soundness>(&den::Folder(den), &checked, &approve)?;
+            println!("Took in soundness:{name} {} ({}). Sign the den to say so.", release.version, release.module);
+        }
         DenCmd::Blood { den, checked, approve } => {
             let (name, release) = shelf::take::<Blood>(&den::Folder(den), &checked, &approve)?;
             println!("Took in the Blood package {name} {}, {}. Sign the den to say so.", release.version, release.hash);
@@ -942,7 +976,13 @@ fn den_command(command: DenCmd) -> Result<()> {
         DenCmd::Recount { den, checked } => {
             for from in &checked {
                 let den = den::Folder(den.clone());
-                let found = if vox::is_report(from) { shelf::recount::<Vox>(&den, from) } else { shelf::recount::<Blood>(&den, from) };
+                let found = if soundness::is_report(from)? {
+                    shelf::recount::<Soundness>(&den, from)
+                } else if vox::is_report(from) {
+                    shelf::recount::<Vox>(&den, from)
+                } else {
+                    shelf::recount::<Blood>(&den, from)
+                };
                 let (name, c) = found.with_context(|| format!("in {}", from.display()))?;
                 println!("{name} {} with {}: {}", c.version, c.compiler, if c.report.is_some() { "counted" } else { c.why.as_str() });
             }
@@ -1646,8 +1686,12 @@ fn search(mut client: den::Client, words: &[String], dialect: Option<&str>, as_j
     let mut found: Vec<_> = own.map(|(n, p)| (n.clone(), p.latest.as_ref().map(Version::to_string), p.description.clone())).collect();
     let mut others = vec![];
     for shelf in shelf::ALL {
-        let fit = shelf.listed(root).iter().filter(|(n, p)| package_fits(n, &p.description));
-        others.extend(fit.map(|(n, p)| (format!("{}{n}", shelf.prefix()), p.latest.clone(), p.description.clone())));
+        for (name, entry) in shelf.listed(root) {
+            let full = format!("{}{name}", shelf.prefix());
+            if package_fits(&full, &entry.description) {
+                others.push((full, entry.latest.clone(), entry.description.clone()));
+            }
+        }
     }
     let mut scripts = vec![];
     for (name, entry) in &root.scripts {
@@ -1708,6 +1752,9 @@ fn blood_info(client: &mut den::Client, name: &str, as_json: bool) -> Result<()>
 }
 
 fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
+    if let Some(name) = name.strip_prefix(Soundness::PREFIX) {
+        return soundness::info(&mut client, name, as_json);
+    }
     if let Some(name) = name.strip_prefix(script::PREFIX) {
         return script::info(&mut client, name, as_json);
     }
@@ -1825,6 +1872,9 @@ fn info(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
 
 /// What Rox or Vox found about each function. With `--json` it is `verdicts-1`, which `rox verdicts` and `vox verdicts` print too.
 fn functions(mut client: den::Client, name: &str, as_json: bool) -> Result<()> {
+    if name.starts_with(Soundness::PREFIX) {
+        bail!("see `rat info {name}` for the model claims. Soundness reports have no per-function verdicts");
+    }
     if let Some(name) = name.strip_prefix(Blood::PREFIX) {
         bail!("the functions of a Blood package are on its page: {}/blood/p/{name}.html", den::HOME);
     }

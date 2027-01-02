@@ -44,6 +44,9 @@ pub struct Root {
     /// The packages for OCaml, on the same terms.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub vox: Listed,
+    /// Soundness library modules, with evidence for each version.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub soundness: Listed,
     /// Single files of Rust source, which are neither crates nor packages.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scripts: script::Listed,
@@ -749,7 +752,19 @@ impl Folder {
         }
         let rox = crate::rox::shelf(&self.0)?;
         let scripts = script::summaries(self)?;
-        let mut root = Root { format: FORMAT, serial, time, packages, rox, proofs, blood: Listed::new(), vox: Listed::new(), scripts, log: None };
+        let mut root = Root {
+            format: FORMAT,
+            serial,
+            time,
+            packages,
+            rox,
+            proofs,
+            blood: Listed::new(),
+            vox: Listed::new(),
+            soundness: Listed::new(),
+            scripts,
+            log: None,
+        };
         for shelf in shelf::ALL {
             *shelf.listed_mut(&mut root) = shelf.summaries(self)?;
         }

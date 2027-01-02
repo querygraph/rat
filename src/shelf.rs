@@ -519,7 +519,8 @@ impl<L: Language> Shelf for Of<L> {
 }
 
 /// Every shelf that this rat knows. A new language is one more here, with its part of den.json.
-pub const ALL: [&dyn Shelf; 2] = [&Of::<crate::blood::Blood>(PhantomData), &Of::<crate::vox::Vox>(PhantomData)];
+pub const ALL: [&dyn Shelf; 3] =
+    [&Of::<crate::blood::Blood>(PhantomData), &Of::<crate::vox::Vox>(PhantomData), &Of::<crate::soundness::Soundness>(PhantomData)];
 
 /// The shelf of a package that is named with its prefix, and the name without it.
 pub fn of(name: &str) -> Option<(&'static dyn Shelf, &str)> {

@@ -8,8 +8,9 @@ A den can hold packages that other tools checked. They have names of their own, 
 | `rox:atoi` | a Rust crate. If it was changed so that more of it can be checked, we call it a *roxie*. | Rox and Rattle | Cargo |
 | `blood:ferry` | a *drop*, a package for Blood | Blood | `blood pkg` |
 | `vox:tally` | a *voxie*, a package for OxCaml | Vox | opam |
+| `soundness:vacuous-core` | a Soundness module | Lean on a model, tests on the JVM | `rat soundness fetch` gets the files |
 
-rat proves every scute in full before it builds with it, unless your project lets it in unproved. The other three may be proved only in part. Then the den says which part, and later checks can add to it.
+rat proves every scute in full before it builds with it, unless your project lets it in unproved. For the other languages, read which claims the checks cover. Later checks can add to them.
 
 ## Look one up
 
@@ -55,6 +56,32 @@ The public den has no voxies yet. In a project for OxCaml, `rat opam` adds the p
 
 What Vox proves holds for OxCaml. It says nothing about the same code under stock OCaml.
 
+## Soundness
+
+The example den has two modules from the [Soundness](https://soundness.dev/) project `vacuous`, both at 0.88.0. Put this build of rat on your `PATH`. In a checkout of the [den's Soundness branch](https://github.com/querygraph/den/tree/soundness-poc), give the [replay worker](https://github.com/querygraph/den/blob/soundness-poc/tools/soundness.py) a new directory.
+
+```console
+$ python3 tools/soundness.py --demo /path/to/new-directory
+$ python3 tools/soundness.py --input /path/to/new-directory/fetched
+```
+
+The first command makes a local den. The second checks the two modules fetched from it. With neither option, the worker checks the copies in the repository.
+
+Set `RAT_DEN` to the den's folder and `RAT_DEN_KEY` to its public key, as in [Your own den](8-your-own-den.md#use-it).
+
+```console
+$ rat search vacuous
+$ rat info soundness:vacuous-core
+$ rat info soundness:vacuous-optional
+$ rat soundness fetch soundness:vacuous-core --version 0.88.0 --out core
+```
+
+Choose a new folder for `--out`. rat checks the den's signature and the hashes of the release report and files. It writes `core/report.json` and `core/files/` without running anything. Omit `--version` to get the newest release that hasn't been yanked.
+
+In `vacuous/core`, can you combine `let` and `lay` into one call to `lay` and get the same value? Lean proves that rule for a model with pure, total functions. In `vacuous/optional`, the model shows why you can't tell “keep” from “clear” once both have become `Unset`. Applying either result to the library requires trusting the model. The JVM tests exercise the actual library on the listed cases. Neither proof covers the compiled JAR.
+
+A keeper runs the checks away from the signing key and reviews the report before admitting a module with `rat den soundness den checked`. Here `checked` holds `report.json` and `files/`. For a fresh check of the same release, use `rat den recount den checked`. Then [check the den, write the pages and sign](8-your-own-den.md#the-keepers-work). rat keeps the original report. `rat info` shows the latest successful report and the history of rechecks, including failures.
+
 ## For programs
 
 With `--json`, rat prints one document, and its `format` names the form:
@@ -67,3 +94,5 @@ $ rat info rox:percent-encoding --functions --json | grep '"format"'
 ```
 
 `verdicts-1` is the form that Rox and Vox print themselves, so one program can read all three.
+
+`rat info soundness:vacuous-core --json` returns `rat-info-soundness-1`. Look for `proof_scope`, `latest_report` and each version's `counts`.

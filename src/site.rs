@@ -1,4 +1,6 @@
 //! The den's pages: plain HTML with no scripts, made from the same files that rat reads.
+mod soundness;
+
 use crate::backlog::{self, Backlog};
 use crate::blood;
 use crate::count;
@@ -61,10 +63,11 @@ pub struct View {
     blood: bool,
     /// Whether there is anything in the other language to link to.
     both: bool,
+    soundness: bool,
 }
 
 impl View {
-    pub const BLOOD: View = View { blood: true, both: true };
+    pub const BLOOD: View = View { blood: true, both: true, soundness: false };
 
     fn header(self) -> String {
         let rat = mark("rat", 40);
@@ -75,7 +78,10 @@ impl View {
                 mark("blood", 24)
             );
         }
-        let other = if self.both { format!("<a href=\"/blood/index.html\">{}Blood packages</a>", mark("blood", 24)) } else { String::new() };
+        let mut other = if self.both { format!("<a href=\"/blood/index.html\">{}Blood packages</a>", mark("blood", 24)) } else { String::new() };
+        if self.soundness {
+            other += "<a href=\"/soundness/index.html\">Soundness</a>";
+        }
         format!(
             "<a class=\"brand\" href=\"/\">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href=\"/#publish\">Publish</a><a href=\"https://firstpair.org/books/rat/\">Guide</a><a href=\"/#scutes\">Scutes</a><a href=\"/#roxies\">Roxies</a><a href=\"/#rox\">Crates</a>{other}<a href=\"https://rattle.fast/\">{}Rattle.fast</a></nav>",
             mark("rattle", 24)
@@ -485,9 +491,11 @@ pub fn write(folder: &Folder) -> Result<usize> {
     let proofs = Proofs::read(folder)?;
     let grown = proving::grown(&by_name);
     let blood = blood::pages(folder, &proofs)?;
-    let view = View { blood: false, both: blood > 0 };
+    let names = crate::shelf::names::<crate::soundness::Soundness>(folder)?;
+    let view = View { blood: false, both: blood > 0, soundness: !names.is_empty() };
+    let (modules, module_pages) = soundness::pages(folder, &proofs, view, &names)?;
     let voxies = vox::pages(folder, &proofs, view)?;
-    let mut pages = 1 + blood + voxies;
+    let mut pages = 1 + blood + voxies + module_pages;
     let mut scutes = String::new();
     // Proved, not proved, with nothing to prove, and macros: first the crates as published, then the roxies.
     let mut shelves: [[(usize, String); 4]; 2] = Default::default();
@@ -540,11 +548,16 @@ pub fn write(folder: &Folder) -> Result<usize> {
     let section = |of: &str, shelves: &[(usize, String); 4]| {
         if shelves.iter().all(|(many, _)| *many == 0) { format!("<ul class=\"list\">\n{empty}</ul>") } else { groups(of, shelves, &more) }
     };
+    let intro = if view.soundness {
+        "Packages for Rattle, Rust crates checked by Rox and Soundness modules with their evidence."
+    } else {
+        "Packages for Rattle, and Rust crates that Rattle proved or Rox checked, some of them changed for that."
+    };
     let body = format!(
         r#"<h1>The den</h1>
-<p class="lead">Packages for Rattle, and Rust crates that Rattle proved or Rox checked, some of them changed for that. A release here can’t change, and its number has to fit what its contracts say.</p>
+<p class="lead">{intro} A release here can’t change, and its number has to fit what its contracts say.</p>
 <pre>cargo install --git https://github.com/querygraph/rat
-rat new hello --bin && cd hello && rat run</pre>
+rat new hello --bin && cd hello && rat run</pre>{modules}
 {}{}<section id="publish"><h2>Publish</h2>
 <p>Log in at <a href="https://publish.rattle.fast/">publish.rattle.fast</a> with GitHub or Google and make a token. Then, in your package:</p>
 <pre>rat login

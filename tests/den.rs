@@ -2052,6 +2052,133 @@ fn two_languages_in_one_den() {
     w.fails(".", &["den", "sign", "den", "--key", "den.key"], "there are checks of `blood:ferry`, which the den doesn't have");
 }
 
+/// A worker's output, with inert bytes in place of a JAR and its proof source. Rat only handles the registry here.
+fn soundness_release(w: &World) -> Value {
+    let dir = w.at("worker/files");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut files = serde_json::json!({});
+    for (file, contents) in [("ferry.jar", "compiled fixture"), ("Model.lean", "model fixture")] {
+        std::fs::write(dir.join(file), contents).unwrap();
+        files[file] = sha2::Sha256::digest(contents).iter().map(|b| format!("{b:02x}")).collect::<String>().into();
+    }
+    serde_json::json!({
+        "format": "rat-soundness-1", "name": "ferry", "module": "ferry/core", "version": "1.0.0",
+        "description": "Last seat", "origin": "https://example.org/ferry", "license": "Apache-2.0",
+        "compiler": "Proscala 1", "checker": "Lean 4", "files": files, "tests": 256,
+        "claims": [{"name": "exact_fit", "statement": "No seats remain", "scope": "Model of a full boarding", "evidence": "Model.lean"}]
+    })
+}
+
+#[test]
+fn soundness_separate_name_signed_fetch_and_rechecks() {
+    let w = World::new();
+    w.publish("ferry", "1.0.0", F, "", 1);
+    let save = |r: &Value| std::fs::write(w.at("worker/report.json"), r.to_string()).unwrap();
+    let mut report = soundness_release(&w);
+    save(&report);
+    w.ok(".", &["den", "soundness", "den", "worker"]);
+    assert!(!w.ok(".", &["search", "ferry"]).contains("soundness:"), "a reader still sees the previous signed list");
+    w.sign();
+    w.ok(".", &["den", "check", "den"]);
+    assert_eq!(w.ok(".", &["search", "ferry"]), "ferry 1.0.0  About ferry\nsoundness:ferry 1.0.0  Last seat\n");
+    assert_eq!(w.ok(".", &["search", "soundness:ferry"]), "soundness:ferry 1.0.0  Last seat\n");
+    let info = ["info", "soundness:ferry"];
+    w.fails(".", &["info", "soundness:ferry", "--functions"], "model claims");
+    let (status, first) = w.told(".", &info);
+    assert_eq!(status, 0);
+    assert_eq!(first["format"], "rat-info-soundness-1");
+    assert_eq!(first["proof_scope"], "model");
+    assert_eq!(first["latest_report"], report);
+    assert_eq!(first["versions"][0]["counts"], serde_json::json!([]));
+
+    // Change a file before it has ever been fetched. No partial module should be left for the caller.
+    let jar = w.at("den/soundness/pkg/ferry/1.0.0/ferry.jar");
+    let fetch = ["soundness", "fetch", "soundness:ferry", "--version", "1.0.0", "--out", "got"];
+    std::fs::write(&jar, "changed").unwrap();
+    w.fails(".", &fetch, "isn't what was signed");
+    assert!(!w.at("got").exists());
+    w.fails(".", &["den", "check", "den"], "differs from the Soundness report");
+    std::fs::copy(w.at("worker/files/ferry.jar"), &jar).unwrap();
+    w.ok(".", &fetch);
+    w.fails(".", &fetch, "already exists");
+    w.ok(".", &["soundness", "fetch", "soundness:ferry", "--out", "offline", "--offline"]);
+    for path in ["report.json", "files/ferry.jar", "files/Model.lean"] {
+        let original = std::fs::read(w.at("worker").join(path)).unwrap();
+        for dir in ["got", "offline"] {
+            assert_eq!(original, std::fs::read(w.at(dir).join(path)).unwrap());
+        }
+    }
+
+    // Each observation is about the original files. A failed one doesn't erase the last good report.
+    let recount = ["den", "recount", "den", "worker"];
+    let mut unknown = report.clone();
+    unknown["format"] = "rat-soundness-2".into();
+    save(&unknown);
+    w.fails(".", &recount, "expected rat-soundness-1");
+    let mut changed = report.clone();
+    changed["files"]["ferry.jar"] = "0".repeat(64).into();
+    save(&changed);
+    w.fails(".", &recount, "other files");
+    report["checker"] = "Lean 5".into();
+    save(&report);
+    w.ok(".", &recount);
+    w.ok(".", &recount);
+    assert_eq!(w.told(".", &info).1, first);
+    save(&serde_json::json!({
+        "format": "rat-soundness-1", "name": "ferry", "module": "ferry/core", "version": "1.0.0",
+        "origin": report["origin"], "files": report["files"], "compiler": "Lean 6",
+        "with": {"proscala":"Proscala 2"}, "failed": "timeout"
+    }));
+    w.ok(".", &recount);
+    w.sign();
+    w.ok(".", &["den", "check", "den"]);
+    let (_, now) = w.told(".", &info);
+    let counts = now["versions"][0]["counts"].as_array().unwrap();
+    assert_eq!(counts.len(), 2);
+    assert_eq!(counts[0]["runs"], 2);
+    assert_eq!(counts[0]["compiler"], "Lean 5");
+    assert_eq!(counts[0]["on"], "Proscala 1");
+    assert_eq!(counts[1]["why"], "timeout");
+    assert!(counts[1]["report"].is_null());
+    assert_eq!(now["versions"][0]["report"], first["versions"][0]["report"]);
+    assert_eq!(now["latest_report"], report);
+}
+
+#[test]
+fn soundness_intake_binds_evidence_and_holds_a_lost_claim() {
+    let w = World::new();
+    let take = ["den", "soundness", "den", "worker"];
+    let save = |r: &Value| std::fs::write(w.at("worker/report.json"), r.to_string()).unwrap();
+    let mut report = soundness_release(&w);
+    let mut bad = report.clone();
+    bad["claims"][0]["evidence"] = "missing.lean".into();
+    save(&bad);
+    w.fails(".", &take, "no evidence file");
+    save(&report);
+    let extra = w.at("worker/files/unlisted");
+    std::fs::write(&extra, "extra").unwrap();
+    w.fails(".", &take, "unlisted files");
+    assert!(!w.at("den/soundness/pkg/ferry").exists());
+    std::fs::remove_file(extra).unwrap();
+    w.ok(".", &take);
+    w.fails(".", &take, "isn't newer");
+    report["version"] = "2.0.0".into();
+    report["claims"] = serde_json::json!([]);
+    save(&report);
+    assert!(w.fails(".", &take, "--approve contracts").contains("exact_fit"));
+    assert!(!w.at("den/soundness/pkg/ferry/2.0.0").exists());
+    w.ok(".", &["den", "soundness", "den", "worker", "--approve", "contracts"]);
+    w.sign();
+    let (_, said) = w.told(".", &["info", "soundness:ferry"]);
+    assert_eq!(said["latest_report"]["claims"], serde_json::json!([]));
+    assert_eq!(said["versions"].as_array().unwrap().len(), 2);
+    w.ok(".", &["den", "yank", "den", "soundness:ferry", "2.0.0", "missing claim"]);
+    w.sign();
+    w.fails(".", &["soundness", "fetch", "soundness:ferry", "--version", "2.0.0", "--out", "yanked"], "was yanked");
+    let (_, reverted) = w.told(".", &["info", "soundness:ferry"]);
+    assert_eq!(reverted["latest_report"]["version"], "1.0.0");
+}
+
 /// What the checks of an OCaml package leave: the report, and what the den serves to opam.
 fn vox_release(w: &World, name: &str, version: &str, kind: &str, change: impl FnOnce(&mut Value)) -> String {
     let folder = format!("vox-{name}-{version}");
