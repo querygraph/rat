@@ -49,7 +49,8 @@ pub struct Report {
     pub origin: String,
     pub license: String,
     pub description: String,
-    pub compiler: String,
+    #[serde(rename = "compiler")]
+    pub built_with: String,
     pub checker: String,
     pub files: BTreeMap<String, String>,
     pub claims: Vec<Claim>,
@@ -111,7 +112,7 @@ impl shelf::Report for Report {
         ensure!(Soundness::is_name(&r.name), "invalid Soundness module name `{}`", r.name);
         ensure!(r.module.split_once('/').is_some_and(|(p, m)| Soundness::is_name(p) && Soundness::is_name(m)), "expected project/module");
         ensure!(r.version.build.is_empty(), "a module release cannot carry SemVer build metadata");
-        ensure!([&r.origin, &r.description, &r.license, &r.compiler, &r.checker].iter().all(|s| plain(s)), "missing or invalid module metadata");
+        ensure!([&r.origin, &r.description, &r.license, &r.built_with, &r.checker].iter().all(|s| plain(s)), "missing or invalid module metadata");
         ensure!(r.checker.len() <= 80, "checker name is too long for a Den count");
         ensure!(!r.files.is_empty(), "a Soundness module needs files");
         let mut seen = BTreeSet::new();
@@ -141,7 +142,7 @@ impl shelf::Report for Report {
     }
 
     fn on(&self) -> String {
-        self.compiler.clone()
+        self.built_with.clone()
     }
 
     fn release(&self, report: String, published: u64) -> Release {
@@ -347,7 +348,7 @@ pub fn info(client: &mut Client, name: &str, as_json: bool) -> Result<()> {
         let yanked = r.yanked.as_ref().map_or(String::new(), |why| format!("  yanked: {why}"));
         println!("  {}  {}  report {}{yanked}", r.version, util::date(r.published), r.report);
     }
-    println!("Latest successful report {hash}\n  Built with {}\n  Checker {}\n  {} test cases", report.compiler, report.checker, report.tests);
+    println!("Latest successful report {hash}\n  Built with {}\n  Checker {}\n  {} test cases", report.built_with, report.checker, report.tests);
     println!("  {}. No proof of the JVM executable.", crate::count(report.claims.len(), "model claim"));
     for c in &report.claims {
         println!("  {}  {}\n    Scope {}\n    Evidence {}", c.name, c.statement, c.scope, c.evidence);

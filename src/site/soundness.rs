@@ -28,7 +28,7 @@ fn release(folder: &Folder, name: &str, r: &Release, proofs: &Proofs) -> Result<
          <dt>At release</dt><dd><a href=\"/{}\">{}</a></dd></dl>\n",
         e(&r.module),
         e(&r.license),
-        e(&report.compiler),
+        e(&report.built_with),
         e(&report.checker),
         shelf::report_path::<Soundness>(&r.report),
         summary(&report)
