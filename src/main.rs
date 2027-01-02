@@ -260,7 +260,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Retrieve Soundness modules and evidence without executing them
+    /// Retrieve moxies (Soundness modules) and evidence without executing them
     #[command(subcommand)]
     Soundness(SoundnessCmd),
     /// Show a package, rox:NAME, soundness:NAME or script:NAME
@@ -394,7 +394,7 @@ enum DenCmd {
     /// Keep new projects off a release
     Yank {
         den: PathBuf,
-        /// A package, a roxified crate as rox:NAME, a Blood package as blood:NAME, an OCaml package as vox:NAME, a Soundness module as soundness:NAME, or a script as script:NAME
+        /// A package, a roxified crate as rox:NAME, a Blood package as blood:NAME, an OCaml package as vox:NAME, a moxie as soundness:NAME, or a script as script:NAME
         name: String,
         version: String,
         why: String,
@@ -453,7 +453,7 @@ enum DenCmd {
         #[arg(long, default_value = den::HOME)]
         url: String,
     },
-    /// Admit a checked Soundness module from a folder with report.json and files/
+    /// Admit a checked moxie (Soundness module) from a folder with report.json and files/
     Soundness {
         den: PathBuf,
         checked: PathBuf,
@@ -499,7 +499,7 @@ enum DenCmd {
     },
     /// Say what an `opam` file has in it that a report needs, for the program that writes the report
     OpamFile { file: PathBuf },
-    /// Put down what the same checks of a Blood package, OCaml package or Soundness module find with a newer compiler or prover: folders with a report.json about a release of the den
+    /// Put down what the same checks of a Blood package, OCaml package or moxie find with a newer compiler or prover: folders with a report.json about a release of the den
     Recount {
         den: PathBuf,
         #[arg(required = true)]
@@ -813,8 +813,7 @@ fn den_command(command: DenCmd) -> Result<()> {
                     } else {
                         format!("{packages}, {crates} and {}", count(root.scripts.len(), "script"))
                     };
-                    let extra =
-                        if root.soundness.is_empty() { String::new() } else { format!(", {}", count(root.soundness.len(), "Soundness module")) };
+                    let extra = if root.soundness.is_empty() { String::new() } else { format!(", {}", count(root.soundness.len(), "moxie")) };
                     println!("Signed list {} with {contents}{extra}, by {}", root.serial, den::public(&key));
                 }
                 None => println!("Nothing changed since the last signature"),
@@ -951,7 +950,7 @@ fn den_command(command: DenCmd) -> Result<()> {
         }
         DenCmd::Soundness { den, checked, approve } => {
             let (name, release) = shelf::take::<Soundness>(&den::Folder(den), &checked, &approve)?;
-            println!("Took in soundness:{name} {} ({}). Sign the den to say so.", release.version, release.module);
+            println!("Took in the moxie soundness:{name} {} ({}). Sign the den to say so.", release.version, release.module);
         }
         DenCmd::Blood { den, checked, approve } => {
             let (name, release) = shelf::take::<Blood>(&den::Folder(den), &checked, &approve)?;

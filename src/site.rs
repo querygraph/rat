@@ -80,7 +80,7 @@ impl View {
         }
         let mut other = if self.both { format!("<a href=\"/blood/index.html\">{}Blood packages</a>", mark("blood", 24)) } else { String::new() };
         if self.soundness {
-            other += "<a href=\"/soundness/index.html\">Soundness</a>";
+            other += "<a href=\"/soundness/index.html\">Moxies</a>";
         }
         format!(
             "<a class=\"brand\" href=\"/\">{rat}<b>den<span>.rattle.fast</span></b></a><nav><a href=\"/#publish\">Publish</a><a href=\"https://firstpair.org/books/rat/\">Guide</a><a href=\"/#scutes\">Scutes</a><a href=\"/#roxies\">Roxies</a><a href=\"/#rox\">Crates</a>{other}<a href=\"https://rattle.fast/\">{}Rattle.fast</a></nav>",
@@ -549,7 +549,7 @@ pub fn write(folder: &Folder) -> Result<usize> {
         if shelves.iter().all(|(many, _)| *many == 0) { format!("<ul class=\"list\">\n{empty}</ul>") } else { groups(of, shelves, &more) }
     };
     let intro = if view.soundness {
-        "Packages for Rattle, Rust crates checked by Rox and Soundness modules with their evidence."
+        "Packages for Rattle, Rust crates checked by Rox and moxies from Soundness."
     } else {
         "Packages for Rattle, and Rust crates that Rattle proved or Rox checked, some of them changed for that."
     };

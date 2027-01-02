@@ -23,7 +23,7 @@ fn release(folder: &Folder, name: &str, r: &Release, proofs: &Proofs) -> Result<
     }
     let origin = if r.origin.starts_with("https://") { format!("<a rel=\"nofollow\" href=\"{0}\">{0}</a>", e(&r.origin)) } else { e(&r.origin) };
     body += &format!(
-        "<dl><dt>Module</dt><dd><code>{}</code></dd><dt>Source</dt><dd>{origin}</dd><dt>Licence</dt><dd>{}</dd>\
+        "<dl><dt>Soundness module</dt><dd><code>{}</code></dd><dt>Source</dt><dd>{origin}</dd><dt>Licence</dt><dd>{}</dd>\
          <dt>Compiler</dt><dd>{}</dd><dt>Checker</dt><dd>{}</dd>\
          <dt>At release</dt><dd><a href=\"/{}\">{}</a></dd></dl>\n",
         e(&r.module),
@@ -97,7 +97,7 @@ pub(super) fn pages(folder: &Folder, proofs: &Proofs, view: View, names: &[Strin
             preview += &item;
         }
         let mut body = format!(
-            "<p><a href=\"/soundness/index.html\">Soundness modules</a></p><h1>{}</h1>\n<p class=\"lead\">{}</p>\n\
+            "<p><a href=\"/soundness/index.html\">Moxies</a></p><h1>{}</h1>\n<p class=\"lead\">{}</p>\n\
              <pre>rat info {}</pre>\n<p>Each theorem covers its stated model. The test count describes runs against the implementation.</p>\n",
             e(name),
             e(&top.description),
@@ -110,15 +110,15 @@ pub(super) fn pages(folder: &Folder, proofs: &Proofs, view: View, names: &[Strin
         util::write(&folder.0.join(&link[1..]), html.as_bytes())?;
     }
     let body = format!(
-        "<h1>Soundness modules</h1>\n<p class=\"lead\">Open a module for its source, downloads and evidence.</p>\n\
+        "<h1>Moxies</h1>\n<p class=\"lead\">A moxie is a Soundness module in the den. Open one for its source, downloads and evidence.</p>\n\
          <p>Model theorems cover specific claims. Test counts refer to cases run against the implementation.</p>\n<ul class=\"list\">{list}</ul>"
     );
-    let html = page(view, "Soundness modules · den.rattle.fast", "Soundness modules, model theorems and test results", &body);
+    let html = page(view, "Moxies · den.rattle.fast", "Moxies from Soundness, model theorems and test results", &body);
     util::write(&folder.0.join("soundness/index.html"), html.as_bytes())?;
     let section = format!(
-        "\n<section id=\"soundness\"><h2>Soundness modules</h2>\n\
-         <p>Each module links its release files, model theorems and test results.</p><ul class=\"list\">{preview}</ul>\n\
-         <p><a href=\"/soundness/index.html\">Browse the Soundness shelf</a></p></section>"
+        "\n<section id=\"soundness\"><h2>Moxies</h2>\n\
+         <p>Moxies are Soundness modules. Each links to its release files, model theorems and test results.</p><ul class=\"list\">{preview}</ul>\n\
+         <p><a href=\"/soundness/index.html\">Browse all moxies</a></p></section>"
     );
     Ok((section, names.len() + 1))
 }
@@ -147,7 +147,10 @@ mod tests {
         crate::site::write(&folder)?;
         assert!(html("index.html")?.contains("href=\"/soundness/index.html\""));
         assert!(html("soundness/index.html")?.contains("href=\"/soundness/p/example-core.html\""));
+        assert!(html("index.html")?.contains("<h2>Moxies</h2>"));
+        assert!(html("soundness/index.html")?.contains("<h1>Moxies</h1>"));
         let detail = html("soundness/p/example-core.html")?;
+        assert!(detail.contains(">Moxies</a>"));
         assert!(detail.contains("A &amp; B") && detail.contains("x &lt; y"));
         assert!(detail.contains("1 model theorem · 4 test cases") && detail.contains("model only"));
         assert!(detail.contains("href=\"/soundness/pkg/example-core/1.0.0/Proof.lean\"") && detail.contains("Rechecks"));

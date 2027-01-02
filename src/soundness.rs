@@ -1,4 +1,4 @@
-//! Soundness modules. The worker compiles and checks them away from the signing key.
+//! Moxies are Soundness modules in the den. The worker compiles and checks them away from the signing key.
 //! Rat checks the report against the files and serves both as published. Theorems
 //! concern the named models. None is a certificate for the JAR or its compiler.
 use crate::den::{Client, Folder, Root};
@@ -107,14 +107,14 @@ impl shelf::Report for Report {
     type Release = Release;
 
     fn read(bytes: &[u8]) -> Result<Self> {
-        let r: Report = serde_json::from_slice(bytes).context("can't read the Soundness module report")?;
+        let r: Report = serde_json::from_slice(bytes).context("can't read the moxie report")?;
         ensure!(r.format == FORMAT, "expected {FORMAT}");
-        ensure!(Soundness::is_name(&r.name), "invalid Soundness module name `{}`", r.name);
+        ensure!(Soundness::is_name(&r.name), "invalid moxie name `{}`", r.name);
         ensure!(r.module.split_once('/').is_some_and(|(p, m)| Soundness::is_name(p) && Soundness::is_name(m)), "expected project/module");
         ensure!(r.version.build.is_empty(), "a module release cannot carry SemVer build metadata");
         ensure!([&r.origin, &r.description, &r.license, &r.built_with, &r.checker].iter().all(|s| plain(s)), "missing or invalid module metadata");
         ensure!(r.checker.len() <= 80, "checker name is too long for a Den count");
-        ensure!(!r.files.is_empty(), "a Soundness module needs files");
+        ensure!(!r.files.is_empty(), "a moxie needs files");
         let mut seen = BTreeSet::new();
         for (name, hash) in &r.files {
             let file = name.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -222,7 +222,7 @@ fn check(at: &Path, files: &BTreeMap<String, String>, copy_to: Option<&Path>) ->
 impl Language for Soundness {
     const PREFIX: &'static str = "soundness:";
     const FOLDER: &'static str = "soundness";
-    const KIND: &'static str = "Soundness module";
+    const KIND: &'static str = "moxie";
     type Release = Release;
     type Report = Report;
 
@@ -271,7 +271,7 @@ impl Language for Soundness {
     fn check_rest(folder: &Folder) -> Result<()> {
         let at = folder.0.join("soundness/pkg");
         if at.try_exists()? {
-            ensure!(entries(&at)?.into_iter().eq(shelf::names::<Self>(folder)?), "unlisted Soundness modules");
+            ensure!(entries(&at)?.into_iter().eq(shelf::names::<Self>(folder)?), "unlisted moxies");
         }
         Ok(())
     }
@@ -288,8 +288,8 @@ pub fn is_report(from: &Path) -> Result<bool> {
 }
 
 fn find(client: &mut Client, name: &str) -> Result<Index> {
-    ensure!(Soundness::is_name(name), "invalid Soundness module name");
-    shelf::fetch::<Soundness>(client, name)?.with_context(|| format!("the den has no Soundness module `{name}`"))
+    ensure!(Soundness::is_name(name), "invalid moxie name");
+    shelf::fetch::<Soundness>(client, name)?.with_context(|| format!("the den has no moxie `{name}`"))
 }
 
 /// Fetch a byte-for-byte intake directory. Rat never runs code from the release.
@@ -313,7 +313,7 @@ pub fn fetch(client: &mut Client, name: &str, version: Option<&str>, destination
         }
         Ok(())
     })?;
-    println!("Fetched soundness:{name} {} to {}", release.version, destination.display());
+    println!("Fetched moxie soundness:{name} {} to {}", release.version, destination.display());
     Ok(())
 }
 
@@ -343,7 +343,7 @@ pub fn info(client: &mut Client, name: &str, as_json: bool) -> Result<()> {
         said["proof_scope"] = json!("model");
         return crate::said::say("info-soundness-1", said);
     }
-    println!("{key} {version}  {}\n  {}\n  {}  {}", report.module, report.description, report.origin, report.license);
+    println!("{key} {version}  moxie  {}\n  {}\n  {}  {}", report.module, report.description, report.origin, report.license);
     for r in index.versions.iter().rev() {
         let yanked = r.yanked.as_ref().map_or(String::new(), |why| format!("  yanked: {why}"));
         println!("  {}  {}  report {}{yanked}", r.version, util::date(r.published), r.report);
