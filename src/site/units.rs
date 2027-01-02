@@ -186,6 +186,15 @@ impl Catalog {
 /// Check the served copy, not only the immutable object in by-hash.
 pub(crate) fn check(folder: &Folder, root: &den::Root) -> Result<()> {
     if let Some(hash) = &root.units {
+        // Before signing, the served catalog may still describe the last list
+        // or already reflect pending edits from "den site". Neither is final.
+        let mut current = folder.summary(root.serial, root.time)?;
+        current.units.clone_from(&root.units);
+        current.log.clone_from(&root.log);
+        if &current != root {
+            eprintln!("Unsigned changes in the den. Skipping the unit catalog check until signing.");
+            return Ok(());
+        }
         let bytes = util::read(&folder.0.join(PLACE))?;
         anyhow::ensure!(util::sha256(&bytes) == *hash, "assets/units.json differs from its signed digest");
         let mut catalog = Catalog::collect(folder)?;

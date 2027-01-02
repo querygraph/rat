@@ -3108,6 +3108,36 @@ fn a_den_cannot_change_a_script() {
 }
 
 #[test]
+fn units_check_waits_for_the_signature_on_pending_additions() {
+    let w = World::new();
+    w.publish("first", "1.0.0", F, "", 0);
+    let site = ["den", "site", "den"];
+    let check = ["den", "check", "den"];
+    let path = w.at("den/assets/units.json");
+    w.ok(".", &site);
+    w.sign();
+    let old = std::fs::read(&path).unwrap();
+    copy(&w.at("den"), &w.at("before"));
+    assert!(!w.ok(".", &check).contains("Unsigned changes"));
+
+    w.package("second", "1.0.0", F, "");
+    w.ok("second", &["publish", "--to", "../den", "--unproved"]);
+    assert!(w.ok(".", &check).contains("Unsigned changes"));
+    assert!(w.ok(".", &["den", "check", "den", "--base", "before"]).contains("Unsigned changes"));
+    w.ok(".", &site);
+    let preview = std::fs::read(&path).unwrap();
+    assert_ne!(old, preview);
+    assert!(w.ok(".", &check).contains("Unsigned changes"));
+
+    w.sign();
+    assert!(!w.ok(".", &check).contains("Unsigned changes"));
+    for stale in [old, preview, b"{}".to_vec()] {
+        std::fs::write(&path, stale).unwrap();
+        w.fails(".", &check, "signed digest");
+    }
+}
+
+#[test]
 fn units_signed_catalog_is_complete_and_stable() {
     let w = World::new();
     let read = |path| serde_json::from_slice::<Value>(&std::fs::read(w.at(path)).unwrap()).unwrap();
