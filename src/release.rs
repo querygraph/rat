@@ -331,6 +331,10 @@ pub fn check_den(folder: &Folder, base: Option<&Folder>) -> Result<usize> {
         }
         if let Some(old) = base.map(|b| b.root()).transpose()?.flatten() {
             old.kept_by(&root)?;
+            // Catch an older keeper dropping the catalog without blocking clients.
+            if old.units.is_some() && root.units.is_none() {
+                bail!("the den lost its signed unit catalog");
+            }
             let hash = util::sha256(&util::read(&base.context("no base")?.0.join("den.json"))?);
             // A den from before there were logs has none, until it is signed again.
             let kept = if old.serial == root.serial { old == root } else { root.log.is_none() || lists.contains(&(old.serial, hash)) };

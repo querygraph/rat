@@ -110,11 +110,8 @@ impl Root {
         Ok(())
     }
 
-    /// A later list still has all that this one has.
+    /// Readers require release continuity. The display catalog is optional.
     pub fn kept_by(&self, later: &Root) -> Result<()> {
-        if self.units.is_some() && later.units.is_none() {
-            bail!("the den lost its signed unit catalog");
-        }
         if let Some(gone) = self.packages.keys().find(|name| !later.packages.contains_key(*name)) {
             bail!("the den no longer has `{gone}`, and a den never forgets a package");
         }

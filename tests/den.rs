@@ -3202,3 +3202,53 @@ fn units_signed_catalog_is_complete_and_stable() {
     assert_eq!(yanked["units"][0]["state"], "part");
     assert!(yanked["units"][0]["note"].as_str().unwrap().contains("yanked"));
 }
+
+#[test]
+fn units_are_required_by_the_keeper_but_not_by_returning_clients() {
+    let w = World::new();
+    let add = |version: &str, contents: &str| {
+        std::fs::write(w.at("example.rs"), contents).unwrap();
+        w.ok(
+            ".",
+            &[
+                "den",
+                "script",
+                "den",
+                "example.rs",
+                "--name",
+                "check_rows",
+                "--version",
+                version,
+                "--dialect",
+                "rats",
+                "--license",
+                "MIT",
+                "--about",
+                "Checks rows",
+            ],
+        );
+    };
+    add("1.0.0", "fn main() {}");
+    w.ok(".", &["den", "site", "den"]);
+    w.sign();
+    copy(&w.at("den"), &w.at("before"));
+    assert_eq!(w.ok(".", &["script", "check_rows"]).trim(), "fn main() {}");
+
+    // Model a later list signed by a keeper that doesn't know the display field.
+    // Keep the previous signed list in the log and use the same client cache.
+    add("1.1.0", "fn main() { /* new */ }");
+    w.sign();
+    let mut list: Value = serde_json::from_slice(&std::fs::read(w.at("den/den.json")).unwrap()).unwrap();
+    assert!(list.as_object_mut().unwrap().remove("units").is_some());
+    let bytes = serde_json::to_vec_pretty(&list).unwrap();
+    let seed = std::fs::read_to_string(w.at("den.key")).unwrap();
+    let seed = std::array::from_fn(|i| u8::from_str_radix(&seed.trim()[2 * i..2 * i + 2], 16).unwrap());
+    let signature = ed25519_dalek::Signer::sign(&ed25519_dalek::SigningKey::from_bytes(&seed), &bytes);
+    let signature: String = signature.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(w.at("den/den.json"), &bytes).unwrap();
+    std::fs::write(w.at("den/den.signed"), [format!("{signature}\n").as_bytes(), &bytes].concat()).unwrap();
+    std::fs::remove_file(w.at("den/assets/units.json")).unwrap();
+    w.fails(".", &["den", "check", "den", "--base", "before"], "lost its signed unit catalog");
+    assert_eq!(w.ok(".", &["script", "check_rows"]).trim(), "fn main() { /* new */ }");
+    w.ok(".", &["den", "history"]);
+}
