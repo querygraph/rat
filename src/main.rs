@@ -823,6 +823,9 @@ fn den_command(command: DenCmd) -> Result<()> {
             let den = den::Folder(den);
             let base = base.map(den::Folder);
             let releases = release::check_den(&den, base.as_ref())?;
+            if let Some(root) = den.root()? {
+                site::units::check(&den, &root)?;
+            }
             if let Some(base) = &base {
                 for shelf in shelf::ALL {
                     shelf.news(&den, base)?.iter().for_each(|news| eprintln!("look at this: {news}"));

@@ -1,5 +1,6 @@
 //! The den's pages: plain HTML with no scripts, made from the same files that rat reads.
 mod soundness;
+pub(crate) mod units;
 
 use crate::backlog::{self, Backlog};
 use crate::blood;
@@ -376,6 +377,18 @@ fn copies(name: &str, list: &[&Copy], reports: &Path) -> Result<String> {
     Ok(body)
 }
 
+fn crate_row(top: &Copy) -> (usize, String) {
+    let as_is = top.as_published();
+    let changes = if as_is { "as published".into() } else { count(top.origin.changes.len(), "change") };
+    let (at, known) = match top.best_proof() {
+        Some(p) if p.covers_code == Some(false) => (2, String::new()),
+        Some(_) => (0, String::new()),
+        None if top.is_macro => (3, String::new()),
+        None => (1, top.standing().last().map(checked).unwrap_or_default()),
+    };
+    (at, format!("{changes}{known}"))
+}
+
 /// What Rox could say about the functions of a crate that isn't proved.
 fn checked(record: &rox::Record) -> String {
     let callers = if record.for_callers > 0 { ", some only for careful callers" } else { "" };
@@ -522,18 +535,10 @@ pub fn write(folder: &Folder) -> Result<usize> {
     }
     for (name, list) in &by_name {
         let as_is = list[0].as_published();
-        let changes = if as_is { "as published".into() } else { count(list[0].origin.changes.len(), "change") };
-        let top = list[0];
-        let (at, known) = match top.best_proof() {
-            Some(p) if p.covers_code == Some(false) => (2, String::new()),
-            Some(_) => (0, String::new()),
-            None if top.is_macro => (3, String::new()),
-            None => (1, top.standing().last().map(checked).unwrap_or_default()),
-        };
+        let (at, note) = crate_row(list[0]);
         let shelf = &mut shelves[usize::from(!as_is)][at];
         shelf.0 += 1;
-        shelf.1 +=
-            &row(&format!("/c/{}.html", e(name)), &mark("crate", 44), name, &list[0].shown(), &list[0].description, &format!("{changes}{known}"));
+        shelf.1 += &row(&format!("/c/{}.html", e(name)), &mark("crate", 44), name, &list[0].shown(), &list[0].description, &note);
         let body = copies(name, list, &reports)? + &backlog.as_ref().map_or(String::new(), |b| b.line(name));
         let html = if as_is {
             page(view, &format!("{name} · den.rattle.fast"), &format!("{name} as published, with what was proved or checked about it"), &body)
@@ -639,6 +644,7 @@ rat publish</pre>
         util::write(&folder.0.join(proving::PAGE), page(view, "Continuous Proving · den.rattle.fast", about, &body).as_bytes())?;
         pages += 1;
     }
+    units::Catalog::collect(folder)?.write(folder, folder.root()?.map_or(0, |root| root.serial))?;
     status(folder)?;
     Ok(pages)
 }

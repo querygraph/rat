@@ -7,7 +7,7 @@ use crate::soundness::{Release, Report, Soundness, path};
 use crate::{count, util};
 use anyhow::{Context, Result};
 
-fn summary(report: &Report) -> String {
+pub(super) fn summary(report: &Report) -> String {
     let tests = if report.tests == 1 { "case" } else { "cases" };
     format!("{} · {} test {tests}", count(report.claims.len(), "model theorem"), report.tests)
 }

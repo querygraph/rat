@@ -688,7 +688,7 @@ pub fn command(name: &str, release: &Release) -> String {
     format!("blood pkg add {HOME}/{name}.git --name {name} --tag v{} --hash {}{grants}", release.version, release.hash)
 }
 
-fn about(release: &Release) -> &str {
+pub(crate) fn about(release: &Release) -> &str {
     if release.description.is_empty() { "Its author didn’t say what it is for." } else { &release.description }
 }
 
@@ -802,13 +802,17 @@ fn counts(proofs: &Proofs, folder: &Folder, name: &str, release: &Release) -> Re
     Ok(if lines.is_empty() { lines } else { format!("<ul class=\"checks\">\n{lines}</ul>\n") })
 }
 
-fn note(report: &Report) -> String {
+pub(crate) fn all_checked(report: &Report) -> bool {
+    report.safety.total > 0 && report.safety.proved == report.safety.total && report.skipped() == 0
+}
+
+pub(crate) fn note(report: &Report) -> String {
     let (safety, skipped) = (&report.safety, report.skipped());
     let safe = match safety.total {
         0 => String::new(),
         n => format!(
             "<span class=\"{}\">{} of {}</span> proved in advance · ",
-            if safety.proved == n && skipped == 0 { "yes" } else { "no" },
+            if all_checked(report) { "yes" } else { "no" },
             safety.proved,
             count(n, "safety check")
         ),

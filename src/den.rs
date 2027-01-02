@@ -38,6 +38,9 @@ pub struct Root {
     /// The hash of the record of what was proved again since it was published.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proofs: Option<String>,
+    /// Digest of the complete unit catalog for this list, when pages are built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<String>,
     /// The packages for Blood, which have their own names. A den without any looks as it did before there were two languages.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub blood: Listed,
@@ -109,6 +112,9 @@ impl Root {
 
     /// A later list still has all that this one has.
     pub fn kept_by(&self, later: &Root) -> Result<()> {
+        if self.units.is_some() && later.units.is_none() {
+            bail!("the den lost its signed unit catalog");
+        }
         if let Some(gone) = self.packages.keys().find(|name| !later.packages.contains_key(*name)) {
             bail!("the den no longer has `{gone}`, and a den never forgets a package");
         }
@@ -138,11 +144,12 @@ impl Root {
         let indexes = self.packages.iter().map(|(name, p)| (format!("index/{name}.json"), p.index.as_str()));
         let copies = self.rox.iter().filter(|(p, _)| rox::record_path(p).is_some()).map(|(p, h)| (format!("rox/{p}"), h.as_str()));
         let proofs = self.proofs.iter().map(|h| (proofs::PLACE.to_string(), h.as_str()));
+        let units = self.units.iter().map(|h| (crate::site::units::PLACE.to_string(), h.as_str()));
         let shelves = shelf::ALL
             .into_iter()
             .flat_map(|shelf| shelf.listed(self).iter().map(move |(name, p)| (format!("{}/index/{name}.json", shelf.folder()), p.index.as_str())));
         let scripts = self.scripts.iter().map(|(name, s)| (script::index_path(name), s.index.as_str()));
-        indexes.chain(copies).chain(proofs).chain(shelves).chain(scripts).collect()
+        indexes.chain(copies).chain(proofs).chain(units).chain(shelves).chain(scripts).collect()
     }
 }
 
@@ -759,6 +766,7 @@ impl Folder {
             packages,
             rox,
             proofs,
+            units: None,
             blood: Listed::new(),
             vox: Listed::new(),
             soundness: Listed::new(),
@@ -776,10 +784,20 @@ impl Folder {
         let (serial, time) = old.as_ref().map_or((0, 0), |r| (r.serial, r.time));
         let mut root = self.summary(serial, time)?;
         root.log = old.as_ref().and_then(|r| r.log.clone());
+        // Compare at the existing serial first. Incrementing it unconditionally
+        // would change the catalog digest on every otherwise empty signing run.
+        let catalog = self.0.join(crate::site::units::PLACE).try_exists()? || old.as_ref().is_some_and(|r| r.units.is_some());
+        let mut data = catalog.then(|| crate::site::units::Catalog::collect(self)).transpose()?;
+        if let Some(data) = &mut data {
+            root.units = Some(data.write(self, serial)?);
+        }
         if old.as_ref() == Some(&root) {
             return Ok(None);
         }
         root.serial = serial + 1;
+        if let Some(data) = &mut data {
+            root.units = Some(data.write(self, root.serial)?);
+        }
         root.time = util::now();
         for (path, sha256) in root.files() {
             let place = self.0.join(by_hash(sha256));

@@ -3097,3 +3097,99 @@ fn a_den_cannot_change_a_script() {
     w.fails(".", &["den", "check", "den", "--base", "before"], "is gone");
     w.fails(".", &["script", "order_check"], "never forgets a script");
 }
+
+#[test]
+fn units_signed_catalog_is_complete_and_stable() {
+    let w = World::new();
+    let read = |path| serde_json::from_slice::<Value>(&std::fs::read(w.at(path)).unwrap()).unwrap();
+    let report = soundness_release(&w);
+    let save = |r: &Value| std::fs::write(w.at("worker/report.json"), r.to_string()).unwrap();
+    save(&report);
+    w.ok(".", &["den", "soundness", "den", "worker"]);
+    w.sign();
+    assert!(read("den/den.json").get("units").is_none());
+    std::fs::write(w.at("example.rs"), "fn main() {}").unwrap();
+    w.ok(
+        ".",
+        &[
+            "den",
+            "script",
+            "den",
+            "example.rs",
+            "--name",
+            "check_rows",
+            "--version",
+            "1.0.0",
+            "--dialect",
+            "rats",
+            "--license",
+            "MIT",
+            "--about",
+            "Checks rows",
+        ],
+    );
+    w.ok(
+        ".",
+        &[
+            "den",
+            "script",
+            "den",
+            "example.rs",
+            "--name",
+            "check_rows",
+            "--version",
+            "1.1.0",
+            "--dialect",
+            "rats",
+            "--license",
+            "MIT",
+            "--about",
+            "Withdrawn",
+        ],
+    );
+    w.ok(".", &["den", "yank", "den", "script:check_rows", "1.1.0", "withdrawn"]);
+    let site = ["den", "site", "den"];
+    w.ok(".", &site);
+    w.sign();
+    let root = read("den/den.json");
+    let units = read("den/assets/units.json");
+    assert_eq!(units["format"], "den-units-1");
+    assert_eq!(units["list"], root["serial"]);
+    let bytes = std::fs::read(w.at("den/assets/units.json")).unwrap();
+    let digest: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(root["units"], digest);
+    let rows = units["units"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["name"], "ferry");
+    assert_eq!(rows[0]["note"], "1 model theorem · 256 test cases");
+    assert_eq!(rows[0]["state"], "model");
+    assert!(rows[0]["checked"].is_null());
+    assert!(rows[0].get("dialect").is_none());
+    assert_eq!(rows[1]["dialect"], "rats");
+    assert_eq!(rows[1]["state"], "none");
+    assert_eq!(rows[1]["note"], "rat script check_rows@1.0.0 --dialect rats");
+    w.ok(".", &site);
+    w.sign();
+    assert_eq!(root, read("den/den.json"));
+    std::fs::write(w.at("den/assets/units.json"), "{}").unwrap();
+    w.fails(".", &["den", "check", "den"], "signed digest");
+    w.sign();
+    assert_eq!(root, read("den/den.json"));
+    save(&serde_json::json!({
+        "format":"rat-soundness-1", "name":"ferry", "module":"ferry/core", "version":"1.0.0",
+        "origin":report["origin"], "files":report["files"], "compiler":"Lean 6", "with":{"proscala":"Proscala 2"}, "failed":"timeout"
+    }));
+    w.ok(".", &["den", "recount", "den", "worker"]);
+    w.sign();
+    let after = read("den/assets/units.json");
+    assert_eq!(after["list"].as_u64(), Some(root["serial"].as_u64().unwrap() + 1));
+    assert_eq!(after["units"][0]["state"], "part");
+    assert!(after["units"][0]["checked"].is_number());
+    assert_eq!(after["units"][0]["note"], "Latest check failed · timeout");
+    w.ok(".", &["den", "yank", "den", "soundness:ferry", "1.0.0", "withdrawn"]);
+    w.ok(".", &site);
+    w.sign();
+    let yanked = read("den/assets/units.json");
+    assert_eq!(yanked["units"][0]["state"], "part");
+    assert!(yanked["units"][0]["note"].as_str().unwrap().contains("yanked"));
+}

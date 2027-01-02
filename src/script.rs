@@ -96,7 +96,7 @@ impl Index {
     }
 
     /// The newest release that wasn't yanked, and a finished one if there is any.
-    fn best(&self) -> Option<&Release> {
+    pub(crate) fn best(&self) -> Option<&Release> {
         let live = || self.versions.iter().rev().filter(|r| r.yanked.is_none());
         live().find(|r| r.version.pre.is_empty()).or_else(|| live().next())
     }
@@ -131,11 +131,11 @@ fn stems(folder: &Folder, dir: &str, ending: &str) -> Result<Vec<String>> {
     Ok(stems)
 }
 
-fn names(folder: &Folder) -> Result<Vec<String>> {
+pub(crate) fn names(folder: &Folder) -> Result<Vec<String>> {
     stems(folder, "index", ".json")
 }
 
-fn index(folder: &Folder, name: &str) -> Result<Option<Index>> {
+pub(crate) fn index(folder: &Folder, name: &str) -> Result<Option<Index>> {
     check_name(name)?;
     let path = folder.0.join(index_path(name));
     path.exists().then(|| Index::read(&util::read(&path)?, name)).transpose()

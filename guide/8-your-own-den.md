@@ -71,6 +71,12 @@ pkg
 
 `site` writes the pages for people. Upload the folder, and `den.signed` last: until that arrives, readers see the old den, whole.
 
+### Reading the catalog
+
+`rat den site` also writes `assets/units.json`. Signing assigns it the final list number and puts its SHA-256 in `den.json` as `units`. Upload the catalog and its copy under `by-hash/` before the signed list. Older lists may have no catalog.
+
+Read and verify `den.signed` first. Hash the exact catalog bytes before parsing, require format `den-units-1` and compare `list` with the signed serial. On a mismatch keep the previous verified catalog. Each row names the newest usable release of a scute, crate, roxie, drop, moxie or script. A fully yanked unit remains visible as `part`. Times are Unix seconds. A null `checked` means there is no dated check for that version. Treat descriptions and notes as plain text and resolve page paths against the Den origin.
+
 ## Keep proving
 
 A proof is about exact versions. When a package below gets a new release, new projects get that one, and nobody has proved the pair yet. So prove the den again from time to time, and after every new release:
