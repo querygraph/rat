@@ -25,6 +25,8 @@ struct Unit {
     checked: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dialect: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<u32>,
 }
 
 impl Unit {
@@ -72,8 +74,19 @@ fn language<L: Language>(
         let last = proofs.counted(&id, &version).next_back();
         let (description, state, note) = describe(top, &shelf::newest::<L>(folder, proofs, &name, top)?.0);
         let page = format!("/{}/p/{name}.html", L::FOLDER);
-        let unit =
-            Unit { kind, name, version, description, state, note, page, published: top.published(), checked: last.map(|c| c.last), dialect: None };
+        let unit = Unit {
+            kind,
+            name,
+            version,
+            description,
+            state,
+            note,
+            page,
+            published: top.published(),
+            checked: last.map(|c| c.last),
+            revision: None,
+            dialect: None,
+        };
         units.push(unit.status(top.yanked().is_some(), last.filter(|c| c.report.is_none()).map(|c| c.why.as_str())));
     }
     Ok(())
@@ -103,6 +116,7 @@ impl Catalog {
                 page: format!("/p/{name}.html"),
                 published: top.published,
                 checked: last.map(|c| c.last),
+                revision: None,
                 dialect: None,
                 name,
             };
@@ -127,6 +141,7 @@ impl Catalog {
                 page: format!("/c/{name}.html"),
                 published: top.published,
                 checked: None,
+                revision: (top.revision > 1).then_some(top.revision),
                 dialect: None,
                 name,
             };
@@ -150,6 +165,7 @@ impl Catalog {
                 page: format!("/{}", script::index_path(&name)),
                 published: top.published,
                 checked: None,
+                revision: None,
                 dialect: Some(top.dialect.clone()),
                 name,
             };

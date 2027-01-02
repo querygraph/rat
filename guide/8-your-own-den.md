@@ -75,7 +75,7 @@ pkg
 
 `rat den site` also writes `assets/units.json`. Signing assigns it the final list number and puts its SHA-256 in `den.json` as `units`. Upload the catalog and its copy under `by-hash/` before the signed list. Older lists may have no catalog.
 
-Read and verify `den.signed` first. Hash the exact catalog bytes before parsing, require format `den-units-1` and compare `list` with the signed serial. On a mismatch keep the previous verified catalog. Each row names the newest usable release of a scute, crate, roxie, drop, moxie or script. A fully yanked unit remains visible as `part`. Times are Unix seconds. A null `checked` means there is no dated check for that version. Treat descriptions and notes as plain text and resolve page paths against the Den origin.
+Read and verify `den.signed` first. Hash the exact catalog bytes before parsing, require format `den-units-1` and compare `list` with the signed serial. On a mismatch keep the previous verified catalog. Each row names the newest usable release of a scute, crate, roxie, drop, moxie or script. A copy above revision 1 has a numeric `revision` field separate from `version`. A fully yanked unit remains visible as `part`. Times are Unix seconds. A null `checked` means there is no dated check for that version. Treat descriptions and notes as plain text and resolve page paths against the Den origin.
 
 ## Keep proving
 

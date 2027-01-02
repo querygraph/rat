@@ -1025,6 +1025,13 @@ fn a_better_copy() {
     let html = std::fs::read_to_string(w.at("den/c/some-crate.html")).unwrap();
     assert!(html.contains("rox/r2/\"") && html.contains("registry = \"den-r2\"") && html.contains("registry = \"den\""), "{html}");
 
+    let catalog_row = || {
+        let data: Value = serde_json::from_slice(&std::fs::read(w.at("den/assets/units.json")).unwrap()).unwrap();
+        data["units"].as_array().unwrap().iter().find(|row| row["name"] == "some-crate").unwrap().clone()
+    };
+    assert_eq!(catalog_row()["version"], "1.2.0");
+    assert_eq!(catalog_row()["revision"], 2);
+
     // One that Rattle can't compile gives way to one that it can, however new.
     record("r2/", &|c| c["published"] = (c["published"].as_u64().unwrap() + 9 * DAY).into());
     record("", &|c| c["unfit"] = "no".into());
@@ -1039,6 +1046,8 @@ fn a_better_copy() {
         c.as_object_mut().unwrap().remove("unfit");
     });
     w.sign();
+    assert_eq!(catalog_row()["version"], "1.2.0");
+    assert!(catalog_row().get("revision").is_none());
     assert!(!w.rat("third", &["audit"]).0);
     w.ok("third", &["update"]);
     assert!(w.lock("third").contains(&one));
